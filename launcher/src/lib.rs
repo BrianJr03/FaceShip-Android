@@ -9,6 +9,7 @@ pub mod app;
 pub mod audio;
 pub mod capture;
 pub mod extract;
+pub mod framelog;
 pub mod hdpack;
 pub mod icns;
 #[cfg(test)]

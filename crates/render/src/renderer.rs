@@ -44,6 +44,12 @@ const COLOR_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
 /// a float one: sums stop at its top and differences at zero, as the console's do, and GX's
 /// logic operations still apply to it.
 const DEEP_FORMAT: vk::Format = vk::Format::R16G16B16A16_UNORM;
+
+/// A picture between two of the upscaler's costs at most this share of a traced one (the start of
+/// `Renderer::between_share`), and what none made is taken to cost of the least it has: this
+/// much more.
+const BETWEEN_SHARE: f32 = 0.2;
+const BETWEEN_KEPT: f32 = 1.15;
 pub(crate) const DEPTH_FORMAT: vk::Format = vk::Format::D32_SFLOAT;
 
 /// How the render target keeps colour.
@@ -380,6 +386,13 @@ const QUERIES: u32 = 6;
 
 /// Compiled from `shaders/uber.wgsl` by `cargo run -p sb4-shaders`.
 static SHADER: &[u8] = include_bytes!("../shaders/uber.spv");
+
+/// What the saved pipelines were made of: the drawing's shader and the tracer's two, whose
+/// pipelines are in the file as well. (Told by the drawing's alone, the file kept the pipelines
+/// of every tracer shader there had been.)
+fn cache_shaders() -> Vec<u8> {
+    [SHADER, trace::shaders()[0], trace::shaders()[1]].concat()
+}
 /// Compiled from `shaders/copy.wgsl` the same way.
 static COPY_SHADER: &[u8] = include_bytes!("../shaders/copy.spv");
 /// And from `shaders/present.wgsl`.
@@ -1262,6 +1275,7 @@ fn alpha_test_drops(test: u32) -> bool {
 /// What a draw's texture units show (see [`Renderer::units`]): the image views and samplers,
 /// and bits of the units whose mip levels are painted (as `Blocks::native_lod` has them), that
 /// hold copies of an HDR render target, and that hold framebuffer copies.
+#[derive(Clone, Copy)]
 struct Units {
     views: [vk::ImageView; 8],
     samplers: [vk::Sampler; 8],
@@ -1550,6 +1564,56 @@ pub trait Blend {
     /// Word `at` of the blended blocks, as [`Blend::fill`] writes it (where it does), worked out
     /// alone: for the few the processor reads (the camera's), as the GPU's memory is not read back.
     fn word(&self, at: usize) -> Option<u32>;
+}
+
+/// A [`Blend`] that keeps the words it has worked out. A picture asks for the same ones many times
+/// (a draw's projection type, whether it is mirrored, where its model is: by the draw, by what
+/// finds the scene, by what lights it), and each is worked out from the two frames it is blended
+/// from, which was most of what a picture between game frames took the drawing thread.
+struct Remembering<'a> {
+    blend: &'a dyn Blend,
+    /// (the word's place + 1, the word); 0 for nothing yet. Mapped by the place alone: a word
+    /// worked out later in the picture takes the place of one that shares its slot.
+    words: std::cell::RefCell<Box<[(u32, u32); REMEMBERED]>>,
+}
+
+/// How many words a [`Remembering`] keeps.
+const REMEMBERED: usize = 2048;
+
+impl<'a> Remembering<'a> {
+    fn new(blend: &'a dyn Blend) -> Self {
+        Remembering { blend, words: std::cell::RefCell::new(Box::new([(0, 0); REMEMBERED])) }
+    }
+}
+
+impl Blend for Remembering<'_> {
+    fn words(&self) -> usize {
+        self.blend.words()
+    }
+
+    fn fill(&self, out: &mut [u32]) {
+        self.blend.fill(out);
+    }
+
+    fn blocks(&self) -> &[Blocks] {
+        self.blend.blocks()
+    }
+
+    fn layout(&self) -> u32 {
+        self.blend.layout()
+    }
+
+    fn word(&self, at: usize) -> Option<u32> {
+        let Some(tag) = u32::try_from(at).ok().and_then(|at| at.checked_add(1)) else { return self.blend.word(at) };
+        let slot = (at ^ at >> 11) & (REMEMBERED - 1);
+        let mut words = self.words.borrow_mut();
+        if words[slot].0 == tag {
+            return Some(words[slot].1);
+        }
+        let word = self.blend.word(at)?;
+        words[slot] = (tag, word);
+        Some(word)
+    }
 }
 
 /// What a frame is drawn for.
@@ -1895,6 +1959,15 @@ pub struct Renderer {
     traced_for_reconstruction: bool,
     /// A picture was drawn by the last light traced since it was (see `trace_scene`).
     light_drawn_again: bool,
+    /// How the draws of the game frame last found a scene in were lit (its number and its
+    /// commands' count, and `trace_scene`'s answer): the pictures after that one, which are not
+    /// traced, are lit the same way and do not find the scene again.
+    traced_kept: Option<((u64, usize), Vec<Traced>)>,
+    /// What each set of textures a draw binds shows (see [`Renderer::units`]): worked out once
+    /// until something it goes by changes (a picture begins, a copy of the framebuffer is made,
+    /// the textures' bias is not the one they were worked out with).
+    units_cache: FastMap<([TextureBinding; 8], u8), Units>,
+    units_bias: u32,
     /// The last picture upscaled had the settings menu over it: frame generation made nothing
     /// from it (see `upscale_picture`).
     generation_paused: bool,
@@ -1908,6 +1981,9 @@ pub struct Renderer {
     picture_ms: Option<f32>,
     /// The card's time for one between two of the upscaler's, likewise (see [`Upscale::plan`]).
     between_ms: Option<f32>,
+    /// How much of a traced picture's time one between two cost at least lately: what none made
+    /// goes back to (see `read_gpu_time`).
+    between_share: f32,
     camera: Option<Camera>,
     camera_at: Option<u32>,
     /// The projection words `camera` was last worked out from in this frame.
@@ -2267,7 +2343,7 @@ fn save_pipeline_cache(device: &ash::Device, cache: vk::PipelineCache, path: Opt
     match data {
         Ok(data) if specialize::unchanged(read, &data) => sb4_perf::slow("pipeline cache unchanged", writing),
         Ok(data) => {
-            if let Err(e) = specialize::save_cache(path, SHADER, &data) {
+            if let Err(e) = specialize::save_cache(path, &cache_shaders(), &data) {
                 eprintln!("[render] could not write {}: {e}", path.display());
             }
             sb4_perf::slow("pipeline cache written", writing);
@@ -2458,8 +2534,12 @@ fn texture_placing(blocks: &Blocks, consts: &[u32], blended: Option<&dyn Blend>)
 fn centred_on_eye(blocks: &Blocks, consts: &[u32], blended: Option<&dyn Blend>) -> bool {
     let m = |r: u32, c: u32| word_at(consts, blended, blocks.matrices + r * 4 + c).map(f32::from_bits);
     let (Some(x), Some(y), Some(z)) = (m(0, 3), m(1, 3), m(2, 3)) else { return false };
+    // (Most are far from the eye: the rest is not asked for them.)
+    if !(x.abs() + y.abs() + z.abs() < 0.01) {
+        return false;
+    }
     let across = (0..3).filter_map(|r| m(r, 0)).map(|v| v * v).sum::<f32>();
-    x.abs() + y.abs() + z.abs() < 0.01 && across > 1e-6
+    across > 1e-6
 }
 
 /// Whether a draw's position matrices turn the model inside out, as a mirror does: the game's
@@ -2576,7 +2656,7 @@ fn sample_count(wanted: u8, limits: &vk::PhysicalDeviceLimits) -> vk::SampleCoun
 }
 
 /// The kinds of draw the game makes: the parts of a [`PipelineKey`] but the material, as [`blend_kind`]
-/// leaves them. Seen in the story and 41 galaxies, the commonest first; a kind that is not here
+/// leaves them. Seen in the story and 41 galaxies (and the hub's arrival and Rightside Down since, and 31 more galaxies, the world maps and some scenarios 2 and 3: the last six), the commonest first; a kind that is not here
 /// works too, but holds the picture up for a moment (a third of a second) the first time.
 #[rustfmt::skip]
 const KINDS: &[(u32, bool, Topology, bool, bool)] = &[
@@ -2616,7 +2696,62 @@ const KINDS: &[(u32, bool, Topology, bool, bool)] = &[
     (0x209, false, Topology::Triangles, false, false),
     (0x229, false, Topology::Triangles, false, false),
     (0x819, false, Topology::Triangles, false, false),
+    (0x289, false, Topology::Triangles, false, false),
+    (CONSTANT_ALPHA | 0x819, false, Topology::Triangles, false, false),
+    // Seen on 18 December in the 31 galaxies from Kachikochi Lava on, the world maps and the scenarios 2 and 3 of five big ones: the
+    // fifth world map (`WorldMap05Galaxy`) 0x1a9, Sky Station's scenario 3 and Puzzle Plank's 2 and 3 0x589 (and 0x109, drawn
+    // lit by the light traced, in Puzzle Plank's 3), the Twister Tower and Koopa Jr.'s battles the constant-alpha 0x111, 0x179 and 0x639.
+    (0x1a9, false, Topology::Triangles, false, false),
+    (0x589, false, Topology::Triangles, false, false),
+    (0x109, false, Topology::Triangles, false, false),
+    (CONSTANT_ALPHA | 0x111, false, Topology::Triangles, false, false),
+    (CONSTANT_ALPHA | 0x179, false, Topology::Triangles, false, false),
+    (CONSTANT_ALPHA | 0x639, true, Topology::Triangles, false, false),
 ];
+
+/// What the title, the file select and the hub's arrival draw first, in the order they ask for it: a kind of draw
+/// with the motion pass its pipeline is for (see [`PipelineKey::motion`]). `make_ahead` has these made before all
+/// the others: they are what the drawing thread would otherwise stand still for, one after the other, as the first
+/// pictures of a start with the driver's cache cold (a new program, a new driver) need them (about a second each,
+/// 6.3 s in all, measured). A kind that is not here is made as it was, in the order of [`KINDS`].
+#[rustfmt::skip]
+const FIRST: &[((u32, bool, Topology, bool, bool), u8)] = &[
+    ((0x018, false, Topology::Triangles, true, false), MOTION_SOLID),
+    ((0x018, false, Topology::Triangles, false, false), MOTION_SOLID),
+    ((0x000, false, Topology::Triangles, true, false), MOTION_LEFT),
+    ((0x008, false, Topology::Triangles, true, false), MOTION_SOLID),
+    ((0x008, false, Topology::Triangles, false, false), MOTION_SOLID),
+    ((0x4b9, false, Topology::Triangles, false, false), MOTION_LEFT),
+    ((0x4b9, false, Topology::Triangles, false, false), MOTION_PASS),
+    ((CONSTANT_ALPHA | 0x4b9, false, Topology::Triangles, false, false), MOTION_LEFT),
+    ((0x4a9, false, Topology::Triangles, false, false), MOTION_LEFT),
+    ((0x809, false, Topology::Triangles, false, false), MOTION_LEFT),
+    ((0x611, true, Topology::Triangles, false, false), MOTION_LEFT),
+    ((0x7d9, true, Topology::Triangles, false, false), MOTION_LEFT),
+    ((0x731, true, Topology::Triangles, false, false), MOTION_LEFT),
+    ((0x811, false, Topology::Triangles, false, false), MOTION_LEFT),
+    ((0x429, false, Topology::Triangles, false, false), MOTION_LEFT),
+    ((0x131, false, Topology::Triangles, false, false), MOTION_LEFT),
+    ((0x4a9, false, Topology::Triangles, false, false), MOTION_PASS),
+    ((0x010, false, Topology::Triangles, false, false), MOTION_LEFT),
+    ((0x129, false, Topology::Triangles, false, false), MOTION_LEFT),
+];
+
+/// The place of a pipeline `make_ahead` makes in the order it is made in (lowest first): for the kinds in `FIRST` what the first pictures
+/// draw with (their own, by their order in `FIRST`; and the passes after them for HDR's coverage and ceiling, which they ask for as soon),
+/// then the rest of the kinds in `FIRST`, then all else, those lit by the light traced last of all.
+fn ahead_rank(kind: (u32, bool, Topology, bool, bool), key: &PipelineKey) -> usize {
+    let first = FIRST.iter().position(|&(k, _)| k == kind);
+    match first {
+        Some(_) if key.traced => FIRST.len() + 1,
+        Some(n) => match FIRST.iter().position(|&(k, motion)| k == kind && motion == key.motion) {
+            Some(exact) if !key.cover && !key.ceiling => exact,
+            _ if key.cover || key.ceiling || key.motion == 0 => n,
+            _ => FIRST.len(),
+        },
+        None => FIRST.len() + 1,
+    }
+}
 
 /// A blend-mode register with its logic operation taken out, for a GPU that has none: the draw
 /// writes its colour as it is, as a copy does.
@@ -3082,7 +3217,7 @@ impl Renderer {
         let shader = unsafe { d.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&code), None) }
             .map_err(vk_err("create shader module"))?;
         let cache_path = settings.cache_dir.as_ref().map(|dir| dir.join("pipelines.bin"));
-        let saved = cache_path.as_ref().map(|path| specialize::load_cache(path, &gpu.cache_id, SHADER)).unwrap_or_default();
+        let saved = cache_path.as_ref().map(|path| specialize::load_cache(path, &gpu.cache_id, &cache_shaders())).unwrap_or_default();
         let cache_read = saved.guarded;
         // The driver may turn down data its checks pass (another driver version): then none.
         let new_cache = || {
@@ -3227,12 +3362,16 @@ impl Renderer {
             scenes: 0,
             traced_for_reconstruction: false,
             light_drawn_again: false,
+            traced_kept: None,
+            units_cache: FastMap::default(),
+            units_bias: 0,
             generation_paused: false,
             metadata_due: None,
             trace_cut: true,
             gpu_ms: None,
             picture_ms: None,
             between_ms: None,
+            between_share: BETWEEN_SHARE,
             camera: None,
             camera_at: None,
             camera_words: None,
@@ -4100,6 +4239,22 @@ impl Renderer {
             let waiting = sb4_perf::timing();
             let made = self.wait_for(generic);
             sb4_perf::slow_over("render thread waited for a generic pipeline", waiting, Duration::from_millis(1));
+            if sb4_perf::logging() && waiting.is_some_and(|at| at.elapsed() > Duration::from_millis(50)) {
+                // For the frame log: what the first pictures wait for, which `FIRST` has made first.
+                eprintln!(
+                    "[render] waited {:.0} ms for the pipeline: blend {:#x}, alpha {}, {:?}, depth from texture {}, cutout {}, motion {}, cover {}, ceiling {}, traced {}",
+                    waiting.map_or(0.0, |at| at.elapsed().as_secs_f32() * 1000.0),
+                    generic.blend,
+                    generic.has_alpha,
+                    generic.topology,
+                    generic.depth_from_texture,
+                    generic.cutout,
+                    generic.motion,
+                    generic.cover,
+                    generic.ceiling,
+                    generic.traced
+                );
+            }
             if let Some(p) = made {
                 return Ok(p);
             }
@@ -4109,6 +4264,22 @@ impl Renderer {
         let pipeline = self.builder.build(&generic, None, self.cache)?;
         self.turn_to(Stage::Recording);
         sb4_perf::slow_over("render thread made a generic pipeline", sb4_perf::logging().then_some(started), Duration::from_millis(1));
+        if sb4_perf::logging() {
+            // For the frame log: which kind of draw is missing from `KINDS` (or from what `make_ahead` makes for the settings in use).
+            eprintln!(
+                "[render] pipeline made on the drawing thread ({:.0} ms): blend {:#x}, alpha {}, {:?}, depth from texture {}, cutout {}, motion {}, cover {}, ceiling {}, traced {}",
+                started.elapsed().as_secs_f32() * 1000.0,
+                generic.blend,
+                generic.has_alpha,
+                generic.topology,
+                generic.depth_from_texture,
+                generic.cutout,
+                generic.motion,
+                generic.cover,
+                generic.ceiling,
+                generic.traced
+            );
+        }
         if let Some(log) = self.log.as_mut() {
             log.now.pipelines_made += 1;
             log.now.pipeline_us += stats::us(started.elapsed());
@@ -4149,6 +4320,7 @@ impl Renderer {
         let traced = self.settings.path_tracing.on && self.gpu.ray_tracing.is_some() && self.picture_size.is_none();
         // HDR: those that hold a flat draw's light under white (see `draw`).
         let hdr = self.color == Color::Hdr;
+        let mut made: Vec<(usize, PipelineKey)> = Vec::new();
         for &(blend, has_alpha, topology, depth_from_texture, cutout) in KINDS {
             if cutout && self.samples == vk::SampleCountFlags::TYPE_1 {
                 continue;
@@ -4175,15 +4347,27 @@ impl Renderer {
             let plain = PipelineKey { motion: 0, ..key };
             let ui = (with_motion && (depth_from_texture || hud_kind(blend) != 0) && !split_off()).then_some(plain);
             let over = [ui, ui.filter(|k| self.cover_wanted() && !k.depth_from_texture).map(|k| PipelineKey { cover: true, ..k }), ui.filter(|_| hdr && adds_light(blend)).map(|k| PipelineKey { ceiling: true, ..k })];
+            // (Ranked: the draws of the first pictures (`FIRST`); then what else those kinds are made as, but what
+            // is lit by the light traced; then the rest.)
+            let kind = (blend, has_alpha, topology, depth_from_texture, cutout);
+            let rank = |k: &PipelineKey| ahead_rank(kind, k);
             for key in [Some(key), more[0], more[1], cover].into_iter().chain(lit).chain(ceiling).chain(over).flatten() {
                 if self.pipelines.contains_key(&key) || self.wanted.contains_key(&key) {
                     continue;
                 }
-                // Before any specialised one.
-                let need = Arc::new(AtomicU32::new(1 << 24));
-                self.wanted.insert(key, need.clone());
-                compiler.push(Job { key, words: None, need });
+                made.push((rank(&key), key));
             }
+        }
+        // (A stable sort: the kinds stay in the order of `KINDS` within each rank.)
+        made.sort_by_key(|&(rank, _)| rank);
+        for (rank, key) in made {
+            if self.wanted.contains_key(&key) {
+                continue;
+            }
+            // Before any specialised one, and the first before the others.
+            let need = Arc::new(AtomicU32::new(if rank <= FIRST.len() { 1 << 25 } else { 1 << 24 }));
+            self.wanted.insert(key, need.clone());
+            compiler.push(Job { key, words: None, need });
         }
     }
 
@@ -5335,6 +5519,9 @@ impl Renderer {
     }
 
     fn render_pass_now(&mut self, frame: &Frame, blended: Option<&dyn Blend>, show: bool, pass: Pass) -> Result<()> {
+        self.units_cache.clear();
+        let remembered = blended.map(Remembering::new);
+        let blended: Option<&dyn Blend> = remembered.as_ref().map(|r| r as &dyn Blend);
         // (For the frame log, the picture begins with the wait for its place.)
         let waited_before = std::mem::take(&mut self.waited_for_place);
         let entered = Instant::now();
@@ -5816,6 +6003,7 @@ impl Renderer {
             self.depth_saved = kept.depth_saved;
             self.camera = kept.camera_at.and_then(|at| camera_of(&frame.consts, blended, at)).or(kept.camera);
             self.copied_in_pass.extend(&kept.copied);
+            self.units_cache.clear();
             if let Some(log) = self.log.as_mut() {
                 log.now.draws += draws;
             }
@@ -6815,6 +7003,7 @@ impl Renderer {
     /// Copies a framebuffer region into the texture `copy.id`, at the internal resolution or the
     /// console's (`copy.detail`). Called outside a render pass.
     fn copy_to_texture(&mut self, cmd: vk::CommandBuffer, f: usize, copy: &TextureCopy) -> Result<()> {
+        self.units_cache.clear();
         let d = self.gpu.device.clone();
         let [across, down] = self.efb_scale;
         let extent = match copy.detail {
@@ -7558,19 +7747,30 @@ impl Renderer {
         if timed {
             let average = if self.frames[f].between { &mut self.between_ms } else { &mut self.gpu_ms };
             *average = Some(average.map_or(ms as f32, |was| 0.9 * was + 0.1 * ms as f32));
-            // (While none is made between, what one cost goes back to what it usually is, a fifth of a
-            // traced one: measured as a level loads, it was far more, and none was made again.)
             if !self.frames[f].between {
+                // (The most a traced one has cost lately, and how many have been timed: for the
+                // count of the pictures of a game frame that fit, with no upscaler.)
                 self.gpu_most = Some(self.gpu_most.map_or(ms as f32, |most| (most * 0.997).max(ms as f32)));
-            }
-            // (With no upscaler one costs less of a traced one: it is drawn, and that is all.)
-            // (And with none it wears off slowly: while one picture of a game frame is shown, what
-            // one lit again cost in this scene is what the next try goes by, some seconds on.)
-            let (usual, wears) = if self.upscale.is_none() { (LIT_AGAIN_COST, 0.003) } else { (0.2, 0.02) };
-            if !self.frames[f].between {
                 self.shown_timed = self.shown_timed.saturating_add(1);
             }
-            if !self.frames[f].between && let (Some(traced), Some(between)) = (self.gpu_ms, self.between_ms.as_mut()) {
+            if self.frames[f].between {
+                // (The least share it has been lately, quickly down and slowly up: measured as a
+                // level loads, one costs far more.)
+                if let (Some(traced), Some(between)) = (self.gpu_ms, self.between_ms) {
+                    let share = (between / traced.max(0.1)).clamp(0.05, BETWEEN_SHARE);
+                    self.between_share += if share < self.between_share { share - self.between_share } else { 0.002 * (share - self.between_share) };
+                }
+            } else if let (Some(traced), Some(between)) = (self.gpu_ms, self.between_ms.as_mut()) {
+                // (While none is made between, what one cost goes back to what it usually is: a
+                // fifth of a traced one at most, 0.12 on a Radeon RX 7900 XT in Cosmic Cove's pool
+                // and in Starship Mario. At a fifth, the pool's 10 ms for a picture was taken for
+                // too much for frames between for good, though three pictures took 77% of the
+                // time between game frames.)
+                // (With no upscaler one costs less of a traced one: it is drawn, and that is all.
+                // And with none it wears off slowly: while one picture of a game frame is shown,
+                // what one lit again cost in this scene is what the next try goes by, some seconds
+                // on.)
+                let (usual, wears) = if self.upscale.is_none() { (LIT_AGAIN_COST, 0.003) } else { (BETWEEN_KEPT * self.between_share, 0.02) };
                 *between += wears * (usual * traced - *between);
             }
         }
@@ -7613,6 +7813,7 @@ impl Renderer {
             // (Its pictures and the scene's buffers are let go of once the frames that used them
             // are done: turned off, they are of no use, and they are large. The pipelines stay.)
             self.untraced = self.untraced.saturating_add(1);
+            self.traced_kept = None;
             if let Some(tracer) = &mut self.tracer {
                 tracer.forget();
                 if self.untraced == FRAMES_IN_FLIGHT as u32 + 2 && tracer.holds() {
@@ -7665,7 +7866,7 @@ impl Renderer {
         reconstruct: bool,
     ) -> Vec<Traced> {
         if self.tracer.is_none() {
-            match trace::Tracer::new(&self.gpu) {
+            match trace::Tracer::new(&self.gpu, self.compiler_caches.first().copied().unwrap_or_default()) {
                 Ok(tracer) => self.tracer = Some(tracer),
                 Err(e) => {
                     eprintln!("[render] path tracing is off: {e}");
@@ -7684,8 +7885,26 @@ impl Renderer {
                 return Vec::new();
             }
         }
+        // A picture that is not traced and comes after one of the same game frame is lit the same
+        // way: the draws' kinds are not worked out again (that was the most of what a picture
+        // between two game frames took the drawing thread).
+        let extent = self.efb_extent();
+        if !seen
+            && frame.number != 0
+            && let Some(tracer) = self.tracer.as_ref()
+            && self.traced_kept.as_ref().is_some_and(|(key, _)| *key == (frame.number, frame.commands.len()))
+            && tracer.extent() == Some(extent)
+            && let Some(views) = tracer.between_views().or_else(|| tracer.light_views())
+        {
+            // (Taken and set again, as below: what a picture that is traced is told.)
+            self.light_drawn_again = true;
+            self.traced_views = Some(views);
+            self.light_before = before.is_some();
+            return self.traced_kept.as_ref().map(|(_, traced)| traced.clone()).unwrap_or_default();
+        }
         match self.find_scene(f, frame, blocks, blended, before) {
             Ok(Some((scene, traced))) => {
+                self.traced_kept = (frame.number != 0).then(|| ((frame.number, frame.commands.len()), traced.clone()));
                 // Development aids, read once: `SB4_PT_DEBUG` (what to show instead of the light),
                 // `SB4_PT_FLIP=0`, `SB4_PT_LIGHT` and `SB4_PT_SKY` (gains), `SB4_PT_DENOISE=0`,
                 // `SB4_PT_PATHS` (paths a pixel, 1 to 4), `SB4_PT_RATE=1` (the light from around
@@ -7809,6 +8028,11 @@ impl Renderer {
         // The game's own shadows, not drawn where the light is traced. (Other volumes are drawn
         // as they are, with the colour added by their alpha: taking them for shadows, the line
         // under Yoshi's aiming arrow was added over the whole of its box.)
+        // (Draws of one model share its blocks: what comes of them is worked out once. And from the
+        // frame's own words, which are there to read: a model does not turn inside out, or go to
+        // the eye, between two game frames, and blended words each cost a search.)
+        let mut mirrored_blocks: FastMap<(u32, u32), bool> = FastMap::default();
+        let mut centred_blocks: FastMap<u32, bool> = FastMap::default();
         let (shadows, cut) = game_shadows(shading(&frame.commands));
         // (The cut is by a copy of the framebuffer.)
         let shows_copy = |draw: &Draw| draw.textures.iter().any(|t| t.id != 0 && (t.id & COPY_ID != 0 || self.copies.contains(&t.id)));
@@ -7843,7 +8067,7 @@ impl Renderer {
             // the light traced reflects the scene for real. Of the 3D scene alone: the
             // interface's may be drawn flat with any matrix.)
             let b = blocks.and_then(|b| b.get(i)).copied().unwrap_or(draw.blocks);
-            if xf_word(&b, consts, blended, 0x26) == Some(0) && mirrored(&b, consts, blended) {
+            if xf_word(&b, consts, blended, 0x26) == Some(0) && *mirrored_blocks.entry((draw.blocks.matrices, draw.blocks.xf_regs)).or_insert_with(|| mirrored(&draw.blocks, consts, None)) {
                 left[7] += 1;
                 mirrors.push(i);
                 continue;
@@ -7896,7 +8120,7 @@ impl Renderer {
             let (Some(p0), Some(p1), Some(p2), Some(p3)) = (xf(0x20), xf(0x21), xf(0x22), xf(0x23)) else { continue };
             let camera = [s.viewport[0], s.viewport[1], s.viewport[2], s.viewport[3], p0, p1, p2, p3];
             let solid = s.depth & 1 != 0 && s.depth >> 4 & 1 != 0;
-            let centred = centred_on_eye(&b, consts, blended);
+            let centred = *centred_blocks.entry(draw.blocks.matrices).or_insert_with(|| centred_on_eye(&draw.blocks, consts, None));
             // (What is seen through or glows round the camera, a sky's clouds or sun, is drawn as
             // it is.)
             // (Nor at all with `SB4_PT_DEBUG` 128, to time them: see `trace::Options::debug`.)
@@ -7946,6 +8170,8 @@ impl Renderer {
         let mut from_there: FastMap<(u64, u32), u32> = FastMap::default();
         // What the pack says each texture's surface is made of, where the surfaces are lit by it.
         let materials = self.settings.materials.as_ref().filter(|_| self.settings.path_tracing.materials && self.map_loader.is_some()).map(|(_, list)| list.clone());
+        // The slots of a set of textures' views and samplers (the same wherever it comes again).
+        let mut slots_of: FastMap<([TextureBinding; 8], u8), [u32; 8]> = FastMap::default();
         for &(i, part, _, lit, tested) in found.iter().filter(|x| x.2 == main) {
             let Command::Draw(draw) = &frame.commands[i] else { continue };
             let (vertex_buffer, index_buffer, first_vertex, first_index) = if draw.geometry == 0 {
@@ -7964,28 +8190,35 @@ impl Renderer {
             let b = blocks.and_then(|b| b.get(i)).copied().unwrap_or(draw.blocks);
             let data = if self.settings.texture_filter == TextureFilter::Game { 0 } else { data_units(draw, &b, consts) };
             let units = self.units(draw, data)?;
-            let mut slots = [0u32; 8];
-            for (u, slot) in slots.iter_mut().enumerate() {
-                let next = views.len() as u32;
-                let tex = *view_slots.entry(units.views[u]).or_insert_with(|| {
-                    if next < TRACED_TEXTURES {
-                        views.push(units.views[u]);
-                        next
-                    } else {
-                        0
+            let slots = match slots_of.get(&(draw.textures, data)) {
+                Some(&slots) => slots,
+                None => {
+                    let mut slots = [0u32; 8];
+                    for (u, slot) in slots.iter_mut().enumerate() {
+                        let next = views.len() as u32;
+                        let tex = *view_slots.entry(units.views[u]).or_insert_with(|| {
+                            if next < TRACED_TEXTURES {
+                                views.push(units.views[u]);
+                                next
+                            } else {
+                                0
+                            }
+                        });
+                        let next = samplers.len() as u32;
+                        let smp = *sampler_slots.entry(units.samplers[u]).or_insert_with(|| {
+                            if next < TRACED_SAMPLERS {
+                                samplers.push(units.samplers[u]);
+                                next
+                            } else {
+                                0
+                            }
+                        });
+                        *slot = tex | smp << 16;
                     }
-                });
-                let next = samplers.len() as u32;
-                let smp = *sampler_slots.entry(units.samplers[u]).or_insert_with(|| {
-                    if next < TRACED_SAMPLERS {
-                        samplers.push(units.samplers[u]);
-                        next
-                    } else {
-                        0
-                    }
-                });
-                *slot = tex | smp << 16;
-            }
+                    slots_of.insert((draw.textures, data), slots);
+                    slots
+                }
+            };
             // What its surface is made of beside its colour, where the pack says (see
             // `materials`): of what is solid alone. Glass, water and what is seen through are as
             // they were.
@@ -8097,7 +8330,7 @@ impl Renderer {
             if matches!(part, trace::ONE_SIDED | trace::TWO_SIDED | trace::CUT_OFF) && !tested && !lit && blended_by_alpha(&draw.state, draw.six_bits) == 2 {
                 flags |= trace::MIXED;
             }
-            let reflects = reflect_only.contains(&i);
+            let reflects = reflect_only.binary_search(&i).is_ok();
             if reflects {
                 flags |= trace::REFLECTS_ONLY;
             }
@@ -8115,8 +8348,9 @@ impl Renderer {
                 record_blocks.prev_xf_regs = was.xf_regs;
                 flags |= trace::KNOWN_BEFORE;
             }
-            // (Its corners' vertex work, made once a frame for the tracer: its colours, normal, and
-            // the texture coordinates it makes, transform register 0x3F.)
+            // (Its corners' vertex work, made once a frame for the tracer: its colours, normal, the
+            // texture coordinates it makes, transform register 0x3F, and last where it was in the picture
+            // before.)
             let made = xf_word(&record_blocks, consts, blended, 0x3F).map_or(8, |n| n.min(8));
             parts[part].push(trace::Record {
                 blocks: record_blocks,
@@ -8127,7 +8361,7 @@ impl Renderer {
                 first_corner: 0,
                 corners: draw.index_count / 3 * 3,
                 first_made: 0,
-                made_words: 11 + 3 * made,
+                made_words: 14 + 3 * made,
                 units: slots,
                 flags,
                 material,
@@ -8343,6 +8577,21 @@ impl Renderer {
     /// What `draw`'s texture units show, with `data` the units it reads as data (see
     /// [`data_units`]).
     fn units(&mut self, draw: &Draw, data: u8) -> Result<Units> {
+        // (The samplers go by the upscaler's bias, which the interface's draws leave off.)
+        let bias = self.upscale_now.bias.to_bits();
+        if self.units_bias != bias {
+            (self.units_bias, self.units_cache) = (bias, FastMap::default());
+        }
+        if let Some(&units) = self.units_cache.get(&(draw.textures, data)) {
+            return Ok(units);
+        }
+        let units = self.units_now(draw, data)?;
+        self.units_cache.insert((draw.textures, data), units);
+        Ok(units)
+    }
+
+    /// [`Renderer::units`], worked out afresh.
+    fn units_now(&mut self, draw: &Draw, data: u8) -> Result<Units> {
         let mut u = Units { views: [self.white.view; 8], samplers: [vk::Sampler::null(); 8], native_lod: 0, hdr_units: 0, copy_units: 0 };
         for (i, t) in draw.textures.iter().enumerate() {
             // A unit with nothing bound (no texture or copy has id 0) shows the white
@@ -9901,5 +10150,23 @@ mod tests {
             assert_eq!(blend_kind(blend, has_alpha), (blend, has_alpha));
             assert!(KINDS[..n].iter().all(|&k| k != (blend, has_alpha, topology, ztex, cutout)), "twice: {blend:#x}");
         }
+        // What is made first is among what is made.
+        for (n, &(kind, motion)) in FIRST.iter().enumerate() {
+            assert!(KINDS.contains(&kind), "not a kind: {:#x}", kind.0);
+            assert!(FIRST[..n].iter().all(|&f| f != (kind, motion)), "twice: {:#x}", kind.0);
+            assert!([MOTION_LEFT, MOTION_PASS, MOTION_SOLID].contains(&motion));
+        }
+        let key = |motion, cover, traced| PipelineKey { blend: 0x018, has_alpha: false, topology: Topology::Triangles, depth_from_texture: true, cutout: false, material: 0, ceiling: false, motion, cover, traced };
+        let kind = (0x018, false, Topology::Triangles, true, false);
+        assert_eq!(ahead_rank(kind, &key(MOTION_SOLID, false, false)), 0);
+        // (The coverage pass of the kind with the kind's own; a motion it is not asked for in, after those.)
+        assert_eq!(ahead_rank(kind, &key(MOTION_LEFT, true, false)), 0);
+        assert_eq!(ahead_rank(kind, &key(MOTION_LEFT, false, false)), FIRST.len());
+        assert_eq!(ahead_rank(kind, &key(MOTION_SOLID, false, true)), FIRST.len() + 1);
+        assert_eq!(ahead_rank((0x6f1, true, Topology::Triangles, false, false), &key(MOTION_LEFT, false, false)), FIRST.len() + 1);
+        // Two motions of one kind each have their place.
+        let two = (0x4b9, false, Topology::Triangles, false, false);
+        let places: Vec<usize> = [MOTION_LEFT, MOTION_PASS].iter().map(|&m| ahead_rank(two, &PipelineKey { blend: 0x4b9, depth_from_texture: false, ..key(m, false, false) })).collect();
+        assert_eq!(places, vec![FIRST.iter().position(|&f| f == (two, MOTION_LEFT)).unwrap(), FIRST.iter().position(|&f| f == (two, MOTION_PASS)).unwrap()]);
     }
 }

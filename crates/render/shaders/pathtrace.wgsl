@@ -160,6 +160,8 @@ struct Met {
     prim: u32,
     bary: u32,
     around: u32,
+    // How far along the pixel's ray it is.
+    t: f32,
 }
 @group(0) @binding(21) var<storage, read_write> met: array<Met>;
 // How much of what is seen the game's lights reach (see `LEAST_AROUND`): `lit` and `seen` add up
@@ -206,8 +208,15 @@ struct Emits {
 @group(0) @binding(25) var out_highlight: texture_storage_2d<rgba16float, write>;
 
 // The texture units of the draw being shaded: their textures and samplers.
-var<private> unit_tex: array<u32, 8>;
-var<private> unit_smp: array<u32, 8>;
+var<private> cur_record: u32;
+
+fn unit_tex_of(map: u32) -> u32 {
+    return records[cur_record].units[map] & 0xFFFFu;
+}
+
+fn unit_smp_of(map: u32) -> u32 {
+    return records[cur_record].units[map] >> 16u;
+}
 
 // Instance masks: solid surfaces, alpha tested ones, the sky, and what is seen through.
 const MASK_SOLID: u32 = 1u;
@@ -367,10 +376,7 @@ fn use_record(r: u32) {
     pc.motion = 0u;
     pc.out_scale = 0u;
     pc.hdr_units = 0u;
-    for (var i = 0u; i < 8u; i++) {
-        unit_tex[i] = rec.units[i] & 0xFFFFu;
-        unit_smp[i] = rec.units[i] >> 16u;
-    }
+    cur_record = r;
 }
 
 fn vword(buffer: u32, i: u32) -> u32 {
@@ -464,7 +470,15 @@ fn cs_scene(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroup
     made[at + 8u] = dot(nrow(pm, 0u), v.normal);
     made[at + 9u] = dot(nrow(pm, 1u), v.normal);
     made[at + 10u] = dot(nrow(pm, 2u), v.normal);
-    let count = min(sp_tgcount(), (rec.made_words - 11u) / 3u);
+    if ((rec.flags & 4u) != 0u) {
+        // (Where it was in the picture before, for the motion the upscalers are given: found once
+        // for the corner here, not for each ray that meets its triangle.)
+        let was = clip_position_before(v.position, pm);
+        made[at + rec.made_words - 3u] = was.x;
+        made[at + rec.made_words - 2u] = was.y;
+        made[at + rec.made_words - 1u] = was.w;
+    }
+    let count = min(sp_tgcount(), (rec.made_words - 14u) / 3u);
     for (var i = 0u; i < count; i++) {
         made[at + 11u + i * 3u] = gen[i].x;
         made[at + 12u + i * 3u] = gen[i].y;
@@ -524,7 +538,60 @@ fn corner_weights(bary: vec2<f32>) -> vec3<f32> {
 // detail): its texture stages' result, 0-1, as the display's signal. (Only where the colour is
 // wanted: a path's surfaces past its first are met for their light alone, and a ray's candidates
 // for their alpha test.)
+// What the texture coordinates of the triangle being shaded are made of (see `coordinate`): where
+// its corners' words are, the weights of its corners, how many coordinates the draw makes, its
+// area, the cone's width there and the slant its surface is seen at.
+struct TriangleCoords {
+    at: u32,
+    stride: u32,
+    w: vec3<f32>,
+    count: u32,
+    area: f32,
+    width: f32,
+    slant: f32,
+}
+
+var<private> coords_of: TriangleCoords;
+
+// Texture coordinate `i` there. (Those not made are 0, 0, 1 at each corner, as the game's vertex
+// stage leaves them: 0, 0 here, with no texels.) Found where a stage takes it: not kept for all
+// eight, which a thread's registers had no room for.
+fn coordinate(i: u32) -> vec2<f32> {
+    if (i >= coords_of.count) {
+        return vec2<f32>(0.0);
+    }
+    let b = coords_of.at + 11u + i * 3u;
+    let s = coords_of.stride;
+    let m0 = vec3<f32>(made[b], made[b + 1u], made[b + 2u]);
+    let m1 = vec3<f32>(made[b + s], made[b + s + 1u], made[b + s + 2u]);
+    let m2 = vec3<f32>(made[b + 2u * s], made[b + 2u * s + 1u], made[b + 2u * s + 2u]);
+    return project(m0 * coords_of.w.x + m1 * coords_of.w.y + m2 * coords_of.w.z);
+}
+
+// How much of texture coordinate `i` the ray's cone takes in: the triangle's texels per unit of
+// its area, times the cone's width, over the slant.
+fn coordinate_step(i: u32) -> f32 {
+    if (i >= coords_of.count) {
+        return 0.0;
+    }
+    let b = coords_of.at + 11u + i * 3u;
+    let s = coords_of.stride;
+    let s0 = project(vec3<f32>(made[b], made[b + 1u], made[b + 2u]));
+    let d1 = project(vec3<f32>(made[b + s], made[b + s + 1u], made[b + s + 2u])) - s0;
+    let d2 = project(vec3<f32>(made[b + 2u * s], made[b + 2u * s + 1u], made[b + 2u * s + 2u])) - s0;
+    let texels = abs(d1.x * d2.y - d1.y * d2.x);
+    return coords_of.width * sqrt(texels / coords_of.area) / coords_of.slant;
+}
+
 fn stages_color(prim: u32, w: vec3<f32>, dir: vec3<f32>, width: f32) -> vec4<f32> {
+    let colors = stages_setup(prim, w, dir, width);
+    return vec4<f32>(stages_lean(colors[0], colors[1], true)) / 255.0;
+}
+
+// What the stages start from at the triangle's place `w` for a ray going `dir`: its two colours,
+// as the rasteriser gives them (the stages' own colours are the draw's), and the triangle's
+// texture coordinates left in `coords_of`.
+fn stages_setup(prim: u32, w: vec3<f32>, dir: vec3<f32>, width: f32) -> array<vec4<f32>, 2> {
     // The triangle's corners (in the scene's order, which its area does not mind), and their
     // vertex work, which `cs_scene` did (in the draw's order, as `w` weighs them).
     var pos: array<vec3<f32>, 3>;
@@ -545,30 +612,265 @@ fn stages_color(prim: u32, w: vec3<f32>, dir: vec3<f32>, width: f32) -> vec4<f32
     let cross_e = cross(pos[1] - pos[0], pos[2] - pos[0]);
     let area = length(cross_e);
     let slant = select(max(abs(dir.z), 0.25), max(abs(dot(cross_e, dir)) / area, 0.25), area > 0.0);
-    let count = min(sp_tgcount(), (stride - 11u) / 3u);
-    for (var i = 0u; i < 8u; i++) {
-        if (i >= count) {
-            st[i] = vec2<f32>(0.0);
-            ddx[i] = vec2<f32>(0.0);
-            ddy[i] = vec2<f32>(0.0);
-            continue;
-        }
-        let b = at + 11u + i * 3u;
-        let m0 = vec3<f32>(made[b], made[b + 1u], made[b + 2u]);
-        let m1 = vec3<f32>(made[b + stride], made[b + stride + 1u], made[b + stride + 2u]);
-        let m2 = vec3<f32>(made[b + 2u * stride], made[b + 2u * stride + 1u], made[b + 2u * stride + 2u]);
-        let g = m0 * w.x + m1 * w.y + m2 * w.z;
-        st[i] = project(g);
-        let s0 = project(m0);
-        let d1 = project(m1) - s0;
-        let d2 = project(m2) - s0;
-        let texels = abs(d1.x * d2.y - d1.y * d2.x);
-        let f = width * sqrt(texels / max(area, 1e-20)) / slant;
-        ddx[i] = vec2<f32>(f, 0.0);
-        ddy[i] = vec2<f32>(0.0, f);
+    coords_of = TriangleCoords(at, stride, w, min(sp_tgcount(), (stride - 14u) / 3u), max(area, 1e-20), width, slant);
+    return array<vec4<f32>, 2>(col0, col1);
+}
+
+// The texture stages of the draw being shaded, run for the path tracer: `tev_combine` (uber.wgsl)
+// as the games use it, in less code, and without the colour combiners where only the alpha is
+// wanted (an alpha test). The result is `tev_combine`'s, 0-255 a channel. Not done here: the bump
+// alpha, which no draw in the levels counted uses, and an alpha combiner that compares (it reads the
+// colour combiners', which an alpha test leaves out: none was met, see PLAN.md). Written for a ray's few places, not the raster pass's many:
+// `tev_combine` and its arrays, put in each place a ray meets a surface, took more registers
+// than a thread has and more code than the processor's instruction cache holds, which was most
+// of the card's time for a level of leaves.
+// Whether one of the alpha combiner's inputs `aenv` is the texture's alpha.
+fn lean_takes_texture(aenv: u32) -> bool {
+    return ((aenv >> 13u) & 7u) == 4u || ((aenv >> 10u) & 7u) == 4u || ((aenv >> 7u) & 7u) == 4u || ((aenv >> 4u) & 7u) == 4u;
+}
+
+fn lean_konst(r: u32) -> vec4<i32> {
+    let k = pc.extra + 16u + 4u * (r & 3u);
+    return vec4<i32>(i32(word(k)), i32(word(k + 1u)), i32(word(k + 2u)), i32(word(k + 3u)));
+}
+
+fn lean_konst_color(sel: u32) -> vec3<i32> {
+    if (sel < 8u) {
+        return vec3<i32>(konst_fraction(sel));
     }
-    let c = tev_combine(col0, col1);
-    return vec4<f32>(c) / 255.0;
+    if (sel < 12u) {
+        return vec3<i32>(0);
+    }
+    if (sel < 16u) {
+        return lean_konst(sel - 12u).rgb;
+    }
+    var k = lean_konst(sel);
+    return vec3<i32>(k[(sel - 16u) / 4u]);
+}
+
+fn lean_konst_alpha(sel: u32) -> i32 {
+    if (sel < 8u) {
+        return konst_fraction(sel);
+    }
+    if (sel < 16u) {
+        return 0;
+    }
+    var k = lean_konst(sel);
+    return k[(sel - 16u) / 4u];
+}
+
+// What the colour registers PREV, C0, C1, C2 hold, and the offsets of the indirect lookups.
+struct LeanState {
+    r0: vec4<i32>,
+    r1: vec4<i32>,
+    r2: vec4<i32>,
+    r3: vec4<i32>,
+    i0: vec3<i32>,
+    i1: vec3<i32>,
+    i2: vec3<i32>,
+    i3: vec3<i32>,
+}
+
+fn lean_reg(l: LeanState, n: u32) -> vec4<i32> {
+    switch n {
+        case 0u: { return l.r0; }
+        case 1u: { return l.r1; }
+        case 2u: { return l.r2; }
+        default: { return l.r3; }
+    }
+}
+
+fn lean_ind(l: LeanState, n: u32) -> vec3<i32> {
+    switch n {
+        case 0u: { return l.i0; }
+        case 1u: { return l.i1; }
+        case 2u: { return l.i2; }
+        default: { return l.i3; }
+    }
+}
+
+fn lean_color_input(l: LeanState, sel: u32, tex: vec4<i32>, ras: vec4<i32>, kc: vec3<i32>) -> vec3<i32> {
+    switch sel {
+        case 0u, 2u, 4u, 6u: { return lean_reg(l, sel / 2u).rgb; }
+        case 1u, 3u, 5u, 7u: { return vec3<i32>(lean_reg(l, sel / 2u).a); }
+        case 8u: { return tex.rgb; }
+        case 9u: { return vec3<i32>(tex.a); }
+        case 10u: { return ras.rgb; }
+        case 11u: { return vec3<i32>(ras.a); }
+        case 12u: { return vec3<i32>(255); }
+        case 13u: { return vec3<i32>(128); }
+        case 14u: { return kc; }
+        default: { return vec3<i32>(0); }
+    }
+}
+
+fn lean_alpha_input(l: LeanState, sel: u32, tex: vec4<i32>, ras: vec4<i32>, ka: i32) -> i32 {
+    switch sel {
+        case 0u, 1u, 2u, 3u: { return lean_reg(l, sel).a; }
+        case 4u: { return tex.a; }
+        case 5u: { return ras.a; }
+        case 6u: { return ka; }
+        default: { return 0; }
+    }
+}
+
+fn stages_lean(color0: vec4<f32>, color1: vec4<f32>, want_color: bool) -> vec4<i32> {
+    let genmode = sp_genmode();
+    let stages = ((genmode >> 10u) & 15u) + 1u;
+    let n_coords = genmode & 15u;
+    let ind_n = (genmode >> 16u) & 7u;
+    let ex = pc.extra;
+    var l: LeanState;
+    l.r0 = vec4<i32>(i32(word(ex)), i32(word(ex + 1u)), i32(word(ex + 2u)), i32(word(ex + 3u)));
+    l.r1 = vec4<i32>(i32(word(ex + 4u)), i32(word(ex + 5u)), i32(word(ex + 6u)), i32(word(ex + 7u)));
+    l.r2 = vec4<i32>(i32(word(ex + 8u)), i32(word(ex + 9u)), i32(word(ex + 10u)), i32(word(ex + 11u)));
+    l.r3 = vec4<i32>(i32(word(ex + 12u)), i32(word(ex + 13u)), i32(word(ex + 14u)), i32(word(ex + 15u)));
+    let c0 = vec4<i32>(round(clamp(color0, vec4<f32>(0.0), vec4<f32>(1.0)) * 255.0));
+    let c1 = vec4<i32>(round(clamp(color1, vec4<f32>(0.0), vec4<f32>(1.0)) * 255.0));
+    // The indirect lookups, each a texture's alpha, blue and green at a coordinate: what stages
+    // offset their own coordinates by.
+    for (var i = 0u; i < min(ind_n, 4u); i++) {
+        let iref = sp_indorder() >> (6u * i);
+        let map = iref & 7u;
+        var tc = (iref >> 3u) & 7u;
+        if (tc >= n_coords) {
+            tc = 0u;
+        }
+        let sc = bpr(0x25u + i / 2u) >> (8u * (i & 1u));
+        let shift = vec2<u32>(sc & 15u, (sc >> 4u) & 15u);
+        let size = map_size(map);
+        let fixed = fixed_coord(coordinate(tc), tc) >> shift;
+        let k = coord_scale(tc) / (size * vec2<f32>(vec2<u32>(1u) << shift));
+        let step = coordinate_step(tc);
+        let t = vec4<i32>(round(sample_map(map, vec2<f32>(fixed) / (128.0 * size), vec2<f32>(step, 0.0) * k, vec2<f32>(0.0, step) * k) * 255.0));
+        let v = vec3<i32>(t.a, t.b, t.g);
+        if (i == 0u) {
+            l.i0 = v;
+        } else if (i == 1u) {
+            l.i1 = v;
+        } else if (i == 2u) {
+            l.i2 = v;
+        } else {
+            l.i3 = v;
+        }
+    }
+    var tevcoord = vec2<i32>(0);
+    var last_color = 0u;
+    var last_alpha = 0u;
+    for (var i = 0u; i < stages; i++) {
+        let order = (sp_order(i / 2u) >> (12u * (i & 1u))) & 0xFFFu;
+        let cenv = sp_cenv(i);
+        let aenv = sp_aenv(i);
+        let ksel = sp_ksel(i / 2u);
+        let chan = (order >> 7u) & 7u;
+        let tci = (order >> 3u) & 7u;
+        // Indirect texturing: this stage's coordinate, offset by an indirect lookup (as in `tev_stage`).
+        let icmd = sp_icmd(i);
+        let indirect = (icmd & 0x17FE00u) != 0u;
+        let fixed = fixed_coord(coordinate(tci), tci);
+        if (indirect) {
+            let bt = icmd & 3u;
+            let ifmt = (icmd >> 2u) & 3u;
+            var trans = vec2<i32>(0);
+            let mid = (icmd >> 9u) & 15u;
+            if (bt < ind_n && (mid & 3u) != 0u) {
+                var off = lean_ind(l, bt) >> vec3<u32>(select(2u + ifmt, 0u, ifmt == 0u));
+                let bias = (icmd >> 4u) & 7u;
+                let add = select(1, -128, ifmt == 0u);
+                if ((bias & 1u) != 0u) {
+                    off.x += add;
+                }
+                if ((bias & 2u) != 0u) {
+                    off.y += add;
+                }
+                if ((bias & 4u) != 0u) {
+                    off.z += add;
+                }
+                let m = ind_matrix((mid & 3u) - 1u);
+                switch mid >> 2u {
+                    case 0u: { trans = vec2<i32>(idot3(m.r0, off), idot3(m.r1, off)) >> vec2<u32>(3u); }
+                    case 1u: { trans = (fixed * off.xx) >> vec2<u32>(8u); }
+                    case 2u: { trans = (fixed * off.yy) >> vec2<u32>(8u); }
+                    default: {}
+                }
+                trans = ind_shift(trans, m.shift);
+            }
+            let wrapped = vec2<i32>(ind_wrap(fixed.x, (icmd >> 13u) & 7u), ind_wrap(fixed.y, (icmd >> 16u) & 7u));
+            if (((icmd >> 20u) & 1u) != 0u) {
+                tevcoord += wrapped + trans;
+            } else {
+                tevcoord = wrapped + trans;
+            }
+            // The coordinate is 24 bits, signed.
+            tevcoord = (tevcoord << vec2<u32>(8u)) >> vec2<u32>(8u);
+        } else {
+            tevcoord = fixed;
+        }
+        var tex = vec4<i32>(255);
+        if (n_coords == 0u) {
+            // With no texture coordinates the texture input reads black (as Dolphin has it).
+            tex = vec4<i32>(0);
+        } else if (((order >> 6u) & 1u) != 0u && (want_color || lean_takes_texture(aenv))) {
+            let map = order & 7u;
+            let step = coordinate_step(tci);
+            var uv = coordinate(tci);
+            var dx = vec2<f32>(step, 0.0);
+            var dy = vec2<f32>(0.0, step);
+            if (indirect) {
+                // Level of detail from the coordinate before the offset.
+                let size = map_size(map);
+                let k = coord_scale(tci) / size;
+                uv = vec2<f32>(tevcoord) / (128.0 * size);
+                dx *= k;
+                dy *= k;
+            }
+            tex = swap(vec4<i32>(round(sample_map(map, uv, dx, dy) * 255.0)), (aenv >> 2u) & 3u);
+        }
+        var ras = vec4<i32>(0);
+        if (chan == 0u) {
+            ras = c0;
+        } else if (chan == 1u) {
+            ras = c1;
+        }
+        ras = swap(ras, aenv & 3u);
+        let ka = lean_konst_alpha((ksel >> (9u + 10u * (i & 1u))) & 31u);
+        let aa = lean_alpha_input(l, (aenv >> 13u) & 7u, tex, ras, ka);
+        let ab = lean_alpha_input(l, (aenv >> 10u) & 7u, tex, ras, ka);
+        let ac = lean_alpha_input(l, (aenv >> 7u) & 7u, tex, ras, ka);
+        let ad = lean_alpha_input(l, (aenv >> 4u) & 7u, tex, ras, ka);
+        var ca = vec3<i32>(0);
+        var cb = vec3<i32>(0);
+        var cc = vec3<i32>(0);
+        var cd = vec3<i32>(0);
+        if (want_color) {
+            let kc = lean_konst_color((ksel >> (4u + 10u * (i & 1u))) & 31u);
+            ca = lean_color_input(l, (cenv >> 12u) & 15u, tex, ras, kc);
+            cb = lean_color_input(l, (cenv >> 8u) & 15u, tex, ras, kc);
+            cc = lean_color_input(l, (cenv >> 4u) & 15u, tex, ras, kc);
+            cd = lean_color_input(l, cenv & 15u, tex, ras, kc);
+        }
+        let ar = tev_op(vec4<i32>(aa & 255), vec4<i32>(ab & 255), vec4<i32>(ac & 255), vec4<i32>(ad), aenv, ca, cb);
+        last_color = (cenv >> 22u) & 3u;
+        last_alpha = (aenv >> 22u) & 3u;
+        if (want_color) {
+            let m = vec3<i32>(255);
+            let cr = tev_op(vec4<i32>(ca & m, 0), vec4<i32>(cb & m, 0), vec4<i32>(cc & m, 0), vec4<i32>(cd, 0), cenv, ca, cb);
+            let rgb = cr.rgb;
+            switch last_color {
+                case 0u: { l.r0 = vec4<i32>(rgb, l.r0.a); }
+                case 1u: { l.r1 = vec4<i32>(rgb, l.r1.a); }
+                case 2u: { l.r2 = vec4<i32>(rgb, l.r2.a); }
+                default: { l.r3 = vec4<i32>(rgb, l.r3.a); }
+            }
+        }
+        switch last_alpha {
+            case 0u: { l.r0.a = ar.x; }
+            case 1u: { l.r1.a = ar.x; }
+            case 2u: { l.r2.a = ar.x; }
+            default: { l.r3.a = ar.x; }
+        }
+    }
+    return vec4<i32>(lean_reg(l, last_color).rgb, lean_reg(l, last_alpha).a) & vec4<i32>(255);
 }
 
 // The surface of triangle `prim` of draw `r` at barycentric place `bary`, hit by a ray going
@@ -600,13 +902,15 @@ fn surface(r: u32, prim: u32, bary: vec2<f32>, dir: vec3<f32>, width: f32, with_
         pos[j] = vec3<f32>(corners[c], corners[c + 1u], corners[c + 2u]);
         let b = rec.first_made + (prim * 3u + j) * stride + 8u;
         nrm[j] = vec3<f32>(made[b], made[b + 1u], made[b + 2u]);
-        if (raw || known) {
+        if (raw) {
             let v = corner_vertex(prim * 3u + j);
             raw0[j] = v.color0;
             raw1[j] = v.color1;
-            if (known) {
-                before[j] = clip_position_before(v.position, v.mtx0.x).xyw;
-            }
+        }
+        if (known) {
+            // (Made by `cs_scene`, last of the corner's words.)
+            let w = b - 8u + stride - 3u;
+            before[j] = vec3<f32>(made[w], made[w + 1u], made[w + 2u]);
         }
     }
     var s: Surface;
@@ -815,7 +1119,7 @@ fn material_at(s: Surface, prim: u32, bary: vec2<f32>, dir: vec3<f32>, width: f3
     let shiny = select(1.0, mix(1.0, SHINY_ROUGHNESS, clamp(2.0 * luminance(s.shine), 0.0, 1.0)), s.shiny);
     m.roughness = min(m.roughness, shiny);
     let coordinate = (has >> 16u) & 15u;
-    if ((has & 0x800000u) == 0u || coordinate >= (rec.made_words - 11u) / 3u) {
+    if ((has & 0x800000u) == 0u || coordinate >= (rec.made_words - 14u) / 3u) {
         return m;
     }
     // The triangle's corners in the draw's order, as `w` weighs them, and the coordinate at each.
@@ -851,7 +1155,7 @@ fn material_at(s: Surface, prim: u32, bary: vec2<f32>, dir: vec3<f32>, width: f3
     }
     if (m.metallic > 0.02 || m.light > 0.0) {
         let unit = (has >> 20u) & 7u;
-        m.base = textureSampleGrad(textures[unit_tex[unit]], samplers[unit_smp[unit]], at, vec2<f32>(grain, 0.0), vec2<f32>(0.0, grain)).rgb;
+        m.base = textureSampleGrad(textures[unit_tex_of(unit)], samplers[unit_smp_of(unit)], at, vec2<f32>(grain, 0.0), vec2<f32>(0.0, grain)).rgb;
     }
     let normal_map = rec.material[0] & 0xFFFFu;
     if (normal_map != 0u && (has & 0x2000000u) != 0u && abs(laid) > 1e-12 && area > 0.0) {
@@ -889,7 +1193,7 @@ fn texel_light(prim: u32, bary: vec2<f32>) -> f32 {
     let has = rec.material[1];
     let coordinate = (has >> 16u) & 15u;
     let map = rec.material[0] >> 16u;
-    if ((has & 0x24800000u) != 0x24800000u || map == 0u || coordinate >= (rec.made_words - 11u) / 3u) {
+    if ((has & 0x24800000u) != 0x24800000u || map == 0u || coordinate >= (rec.made_words - 14u) / 3u) {
         return 0.0;
     }
     let w = corner_weights(bary);
@@ -1123,11 +1427,19 @@ fn cs_material_end(@builtin(global_invocation_id) id: vec3<u32>) {
     emits[r] = Emits(vec4<f32>(glows_on_the_whole(colors[0]), colors[0]), vec4<f32>(colors[0] - colors[1], 0.0));
 }
 
-// The colour of `h`, which a ray going `dir` from where its cone is `width` wide met, for its
-// alpha test: see `stages_color`. Leaves `pc`, `rec` and the units with its draw's.
+// The colour of `h`, which a ray going `dir` from where its cone is `width` wide met: see
+// `stages_color`. Leaves `pc`, `rec` and the units with its draw's.
 fn candidate_color(h: Hit, dir: vec3<f32>, width: f32) -> vec4<f32> {
     use_record(h.record);
     return stages_color(h.prim, corner_weights(h.bary), dir, width + h.t * trace.pixel_angle);
+}
+
+// The stages' result for `h`, only its alpha where no colour is wanted (`with_color` not set):
+// an alpha test takes nothing else.
+fn candidate_stages(h: Hit, dir: vec3<f32>, width: f32, with_color: bool) -> vec4<f32> {
+    use_record(h.record);
+    let colors = stages_setup(h.prim, corner_weights(h.bary), dir, width + h.t * trace.pixel_angle);
+    return vec4<f32>(stages_lean(colors[0], colors[1], with_color)) / 255.0;
 }
 
 // Whether the draw's alpha test passes alpha `a` (0-1).
@@ -1331,7 +1643,7 @@ fn shoot_between(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32, flag
             if (copies_only) {
                 return h;
             }
-            let color = candidate_color(h, dir, width);
+            let color = candidate_stages(h, dir, width, false);
             if (alpha_passes(color.a) && ((rec.flags & 16u) == 0u || color.a >= see_through_alpha)) {
                 return h;
             }
@@ -1513,44 +1825,55 @@ fn is_lid(h: Hit) -> bool {
 fn light_between(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32, mask: u32, flags: u32) -> vec3<f32> {
     var through = vec3<f32>(1.0);
     blocked = false;
-    var since: Hit;
-    since.found = false;
-    var start = t_min;
-    for (var n = 0u; n < GATHERS; n++) {
-        let g = gather(origin, dir, start, t_max, select(RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_FLAG_NONE, nearest) | flags | shadow_flags, mask, since);
-        if (g.solid.found && is_lid(g.solid)) {
-            since.found = false;
-            start = g.solid.t + 0.02;
-            continue;
-        }
-        if (g.solid.found) {
-            blocked = true;
-            blocked_front = g.solid.front;
-            blocked_t = g.solid.t;
-            return vec3<f32>(0.0);
-        }
-        for (var i = 0u; i < g.count; i++) {
-            let h = g.held[i];
-            let color = candidate_color(h, dir, 1.0);
-            if (alpha_passes(color.a) && (rec.flags & 256u) == 0u) {
-                let thin = (rec.flags & 16u) != 0u;
-                if (thin) {
-                    let a = clamp(color.a, 0.0, 1.0) * SHADE_OF_THIN * max(1.0 - h.t / OPEN_DISTANCE, 0.0);
-                    through *= (1.0 - a) + a * min(to_linear(color.rgb), vec3<f32>(1.0));
-                }
-                if (!thin || all(through < vec3<f32>(0.01))) {
-                    blocked = true;
-                    blocked_front = h.front;
-                    blocked_t = h.t;
-                    return vec3<f32>(0.0);
-                }
+    // What is seen through shades nothing from `OPEN_DISTANCE` on, and the query that lists the
+    // surfaces a ray meets has to go through every one of them (a sea level has a thousand draws of
+    // them, which took a third of the card's time for the light of Cosmic Cove's pool): they are
+    // listed in a query of their own, as far as they shade.
+    let split = (mask & MASK_SEE_THROUGH) != 0u && t_max > OPEN_DISTANCE;
+    for (var part = 0u; part < select(1u, 2u, split); part++) {
+        let only_seen_through = part == 1u;
+        let m = select(select(mask, mask & ~MASK_SEE_THROUGH, split), MASK_SEE_THROUGH, only_seen_through);
+        let to = select(t_max, OPEN_DISTANCE, only_seen_through);
+        var since: Hit;
+        since.found = false;
+        var start = t_min;
+        for (var n = 0u; n < GATHERS; n++) {
+            let g = gather(origin, dir, start, to, select(RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_FLAG_NONE, nearest) | flags | shadow_flags, m, since);
+            if (g.solid.found && is_lid(g.solid)) {
+                since.found = false;
+                start = g.solid.t + 0.02;
+                continue;
             }
-            since = h;
+            if (g.solid.found) {
+                blocked = true;
+                blocked_front = g.solid.front;
+                blocked_t = g.solid.t;
+                return vec3<f32>(0.0);
+            }
+            for (var i = 0u; i < g.count; i++) {
+                let h = g.held[i];
+                // (What is seen through takes the colour's light: only it has the colour wanted.)
+                let color = candidate_stages(h, dir, 1.0, (records[h.record].flags & 16u) != 0u);
+                if (alpha_passes(color.a) && (rec.flags & 256u) == 0u) {
+                    let thin = (rec.flags & 16u) != 0u;
+                    if (thin) {
+                        let a = clamp(color.a, 0.0, 1.0) * SHADE_OF_THIN * max(1.0 - h.t / OPEN_DISTANCE, 0.0);
+                        through *= (1.0 - a) + a * min(to_linear(color.rgb), vec3<f32>(1.0));
+                    }
+                    if (!thin || all(through < vec3<f32>(0.01))) {
+                        blocked = true;
+                        blocked_front = h.front;
+                        blocked_t = h.t;
+                        return vec3<f32>(0.0);
+                    }
+                }
+                since = h;
+            }
+            if (!g.more) {
+                break;
+            }
+            start = since.t;
         }
-        if (!g.more) {
-            break;
-        }
-        start = since.t;
     }
     return through;
 }
@@ -1961,21 +2284,88 @@ fn light_along(h: Hit, dir: vec3<f32>, width: f32, ambient: vec3<f32>) -> vec3<f
 // casts a shadow of its own.
 const LAYER_CLEARANCE: f32 = 32.0;
 
+// What the pixel's ray `dir` meets of the layer seen through before `t_max`: the nearest surface
+// that its alpha test keeps and that is seen through at 0.125 or more (`seen`), and the nearest
+// before it that shows a copy of the screen (`copy`: water, ice, drawn as it is, for what it
+// reflects alone). Found by the nearest surface the ray meets, again and again from just past
+// it, as the surfaces' alpha is tested only as far as the first that counts: a sea level has
+// dozens of sheets, foam and spray along one pixel's ray, and the query that lists every one of
+// them (`gather`, as the shadow rays have it) took most of the card's time in the water, in a
+// second pass for the copy. (That query is run only over the hair's breadth round each surface
+// met, for the sheets that lie in one place with it: see `find_layer`.)
+struct Layer {
+    seen: Hit,
+    copy: Hit,
+}
+
+const LAYER_STEPS: u32 = 12u;
+
+// The nearest surface seen through from the camera, between `start` and `t_max`. (A function of
+// its own, as `gather` is: the texture stages are not run while a query is open.)
+fn nearest_see_through(dir: vec3<f32>, start: f32, t_max: f32) -> Hit {
+    var q: ray_query;
+    rayQueryInitialize(&q, scene, RayDesc(RAY_FLAG_FORCE_OPAQUE, MASK_SEE_THROUGH, start, t_max, vec3<f32>(0.0), dir));
+    rayQueryProceed(&q);
+    let c = rayQueryGetCommittedIntersection(&q);
+    return Hit(c.kind != RAY_QUERY_INTERSECTION_NONE, c.t, c.instance_custom_data + c.geometry_index, c.primitive_index, c.barycentrics, c.front_face);
+}
+
+// How many times the sheets that lie in one place are listed, `HELD` at a time (see `find_layer`).
+const LAYER_SAME_PLACE: u32 = 4u;
+
+fn find_layer(dir: vec3<f32>, t_max: f32) -> Layer {
+    var out: Layer;
+    out.seen.found = false;
+    out.copy.found = false;
+    var start = 0.0;
+    for (var n = 0u; n < LAYER_STEPS; n++) {
+        let h = nearest_see_through(dir, start, t_max);
+        if (!h.found) {
+            break;
+        }
+        // Every sheet as near as it, within what a float can tell apart, is looked at, in the
+        // order `before` has them: the game draws a pool's water as several sheets in one place
+        // (what shows a copy of the screen, the surface itself, its ripples), and the nearest of
+        // them to the query is any one of them. Stepped past with the one that was met, where
+        // that one was the copy or failed its alpha test, the others were never looked at: the
+        // pixel got a sheet further back, or none, and was lit as in the open, in specks all
+        // over the water (some 1,300 pixels of Cosmic Cove's pool at 1920x1080, where shooting
+        // the ray as before this walk had 24).
+        let slab = h.t * 2e-5 + 1e-3;
+        var since: Hit;
+        since.found = false;
+        for (var k = 0u; k < LAYER_SAME_PLACE; k++) {
+            let g = gather(vec3<f32>(0.0), dir, max(h.t - slab, start), min(h.t + slab, t_max), RAY_FLAG_NONE, MASK_SEE_THROUGH, since);
+            for (var i = 0u; i < g.count; i++) {
+                let s = g.held[i];
+                since = s;
+                if ((records[s.record].flags & 256u) != 0u) {
+                    if (!out.copy.found) {
+                        out.copy = s;
+                    }
+                    continue;
+                }
+                let color = candidate_stages(s, dir, 0.0, false);
+                if (alpha_passes(color.a) && ((rec.flags & 16u) == 0u || color.a >= 0.125)) {
+                    out.seen = s;
+                    return out;
+                }
+            }
+            if (!g.more) {
+                break;
+            }
+        }
+        // (Past them all.)
+        start = h.t + slab;
+    }
+    return out;
+}
+
 fn see_through_light(dir: vec3<f32>, t_max: f32) -> vec4<f32> {
     see_through_shine = vec4<f32>(0.0);
-    see_through_alpha = 0.125;
-    let h = shoot(vec3<f32>(0.0), dir, t_max, RAY_FLAG_NONE, MASK_SEE_THROUGH, 0.0);
-    // And the nearest surface before it that shows a copy of the screen (water, ice: drawn as it
-    // is, for what it reflects alone), where the scene has any (`trace.flags` bit 25: a ray for
-    // each pixel costs, even into nothing).
-    var c: Hit;
-    c.found = false;
-    if ((trace.flags & 0x2000000u) != 0u) {
-        copies_only = true;
-        c = shoot(vec3<f32>(0.0), dir, select(t_max, h.t, h.found), RAY_FLAG_NONE, MASK_SEE_THROUGH, 0.0);
-        copies_only = false;
-    }
-    see_through_alpha = 0.5;
+    let layer = find_layer(dir, t_max);
+    let h = layer.seen;
+    let c = layer.copy;
     if (c.found) {
         reflection(c, dir, ICE_HEAD_ON);
     } else if (h.found) {
@@ -2100,6 +2490,13 @@ fn camera_ray(p: vec2<u32>) -> vec3<f32> {
 // the soft edges of shadows is free of noise, so the denoiser need not gather it over the frames
 // before, and a shadow is where the thing that casts it is, now. (Gathered with the light from
 // around, over 32 frames, shadows came in late and trailed behind what moved.)
+// Whether this pipeline is made for the upscalers that do without what DLSS Ray Reconstruction
+// is given: the colour of what each pixel shows and more (see `out_albedo`). A specialisation
+// constant (see `PLAIN_CONSTANT` in trace.rs), set where the card has no Ray Reconstruction, so that
+// the pipeline has none of the game's texture stage code that takes, which with the rays' own it had
+// no room for. (Not set, the pipeline does it all.)
+var<private> pt_plain: u32 = 0x5BEC0100u;
+
 @compute @workgroup_size(8, 8)
 fn cs_direct(@builtin(global_invocation_id) id: vec3<u32>) {
     if (id.x >= trace.width || id.y >= trace.height) {
@@ -2116,12 +2513,6 @@ fn cs_direct(@builtin(global_invocation_id) id: vec3<u32>) {
     let hit = shoot(vec3<f32>(0.0), dir, 1e30, select(RAY_FLAG_CULL_BACK_FACING, RAY_FLAG_NONE, debug == 2u) | select(0u, 1u, (skip & 8192u) != 0u), MASK_SOLID | MASK_CUT | MASK_CUT_OFF, 0.0);
     let guides = (trace.flags & 32u) != 0u;
     // (In front of the sky too.)
-    var layer = vec4<f32>(0.0);
-    if ((skip & 1u) == 0u && (trace.flags & 64u) != 0u) {
-        layer = see_through_light(dir, select(1e30, hit.t, hit.found));
-    }
-    textureStore(out_see_through, id.xy, layer);
-    textureStore(out_see_through, vec2<u32>(id.x + trace.width, id.y), see_through_shine);
     let at = id.y * trace.width + id.x;
     if (!hit.found) {
         met[at].record = NO_RECORD;
@@ -2138,7 +2529,7 @@ fn cs_direct(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         return;
     }
-    let colored = (debug == 6u || guides) && (skip & 1024u) == 0u;
+    let colored = pt_plain == 0u && (debug == 6u || guides) && (skip & 1024u) == 0u;
     wants_before = true;
     let s = surface(hit.record, hit.prim, hit.bary, dir, hit.t * trace.pixel_angle, colored);
     wants_before = false;
@@ -2218,7 +2609,7 @@ fn cs_direct(@builtin(global_invocation_id) id: vec3<u32>) {
     textureStore(out_shade, id.xy, shade);
     textureStore(out_highlight, id.xy, highlight);
     let around = vec3<u32>(round(clamp(here.around, vec3<f32>(0.0), vec3<f32>(1.0)) * 1023.0));
-    met[at] = Met(hit.record, hit.prim, pack2x16unorm(hit.bary), around.x | (around.y << 10u) | (around.z << 20u));
+    met[at] = Met(hit.record, hit.prim, pack2x16unorm(hit.bary), around.x | (around.y << 10u) | (around.z << 20u), hit.t);
 
     // (One pixel in 64: how much of its light in the open reaches it, of what may. Not of what
     // gives light of its own, which no ray was sent for.)
@@ -2283,6 +2674,30 @@ fn cs_direct(@builtin(global_invocation_id) id: vec3<u32>) {
         default: {}
     }
     textureStore(out_direct, id.xy, vec4<f32>(direct, 1.0));
+}
+
+// The layer seen through (see `see_through_light`) for the pixel at every `LAYER_STEP`th place each
+// way, at the distance `cs_direct` found its first surface: the raster pass gathers it for the
+// pixels between from these. (A pass of its own, so that each group of threads is all
+// of pixels that need it: among all the pixels, the few that were traced cost as much as them all, a
+// group taking as long as the longest ray in it.)
+@compute @workgroup_size(8, 8)
+fn cs_layer(@builtin(global_invocation_id) id: vec3<u32>) {
+    let p = id.xy * u32(LAYER_STEP);
+    if (p.x >= trace.width || p.y >= trace.height) {
+        return;
+    }
+    let skip = trace.flags >> 8u;
+    if ((skip & 1u) != 0u || (trace.flags & 64u) == 0u) {
+        return;
+    }
+    shadow_mask = select(MASK_SCENE, MASK_SOLIDS, (skip & 4u) != 0u);
+    light_point = vec2<f32>(0.5);
+    let first = met[p.y * trace.width + p.x];
+    let dir = camera_ray(p);
+    let layer = see_through_light(dir, select(first.t, 1e30, first.record == NO_RECORD));
+    textureStore(out_see_through, p, layer);
+    textureStore(out_see_through, vec2<u32>(p.x + trace.width, p.y), see_through_shine);
 }
 
 // The light from around, the game's glows and what shiny surfaces reflect, for one pixel of each

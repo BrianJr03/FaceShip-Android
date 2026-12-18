@@ -2,6 +2,7 @@
 
 mod compact;
 mod dat;
+mod dispatch;
 mod esrgan;
 mod layers;
 

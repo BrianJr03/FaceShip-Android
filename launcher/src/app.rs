@@ -77,6 +77,13 @@ pub struct Options {
     pub own_game_only: bool,
     /// More arguments for the game program, as the game takes them (for scripted runs).
     pub game_args: Vec<String>,
+    /// Write how long each frame took to this file (a development aid, see `framelog`).
+    pub frame_log: Option<PathBuf>,
+    /// Start these at the start, as if the player had asked: `hd-build`, `check` (for timing what
+    /// they cost the launcher's frames).
+    pub start: Vec<String>,
+    /// Go to the next screen every this many seconds, unattended (for timing every screen).
+    pub tour: Option<f64>,
 }
 
 pub const WINDOW_TITLE: &str = LAUNCHER_NAME;
@@ -449,6 +456,8 @@ pub struct LauncherApp {
     window: Option<isize>,
     /// Waits for the desktop's refreshes between frames.
     pacer: Pacer,
+    /// How long the screen's refresh is.
+    refresh: Refresh,
     /// To wake the window when the game ends, however seldom it is looking.
     ctx: egui::Context,
     /// Whether any of it could be seen when last looked, and when that was (`ui time`).
@@ -457,6 +466,8 @@ pub struct LauncherApp {
     leaving: Leaving,
     /// The game that raised it, and is being ended by the system meanwhile: not one that runs.
     leaving_pid: Option<u32>,
+    /// The record of each frame's time, when asked for.
+    frame_log: Option<crate::framelog::FrameLog>,
 }
 
 /// The event a game raises when it is to be started again and has written everything it had to
@@ -568,6 +579,13 @@ impl LauncherApp {
             state.list_devices(Audio::output_devices);
         }
 
+        let frame_log = options.frame_log.as_deref().and_then(|path| match crate::framelog::FrameLog::create(path) {
+            Ok(log) => Some(log),
+            Err(e) => {
+                eprintln!("[launcher] the frame log {} could not be made: {e}", path.display());
+                None
+            }
+        });
         let audio = Audio::new(&state.settings.audio.output_device, options.silent);
         let music_seconds = look.music.as_ref().map_or(0.0, Music::seconds);
         audio.set_music(look.music.clone());
@@ -599,10 +617,12 @@ impl LauncherApp {
             seed,
             window: window_of(cc),
             pacer: Pacer::default(),
+            refresh: Refresh::default(),
             ctx: cc.egui_ctx.clone(),
             seen: Seen { in_view: true, looked_at: f64::NEG_INFINITY },
             leaving: Leaving::new(),
             leaving_pid: None,
+            frame_log,
         })
     }
 
@@ -738,19 +758,25 @@ impl LauncherApp {
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
         }
+        self.part("music");
         self.state.poll_dialog();
         if self.options.screenshot.is_none() {
             self.state.refresh_devices(now, Audio::output_devices);
         }
+        self.part("devices");
         let busy = ctx.input(|i| i.pointer.any_down());
         self.state.tick_updates(now, self.options.screenshot.is_some() || self.options.pretend_update.is_some(), busy);
+        self.part("tick_updates");
         self.state.tick_hd(now);
+        self.part("tick_hd");
 
         // Files can appear or vanish while the launcher is open; look again now and then.
         if now >= self.next_check {
             self.next_check = now + 2.0;
-            self.state.refresh_checks();
+            self.state.look_at_paths_later();
         }
+        self.state.take_paths_look();
+        self.part("checks");
         self.state.poll_extraction(now);
 
         // The launcher stays behind the game; note when the game ends, and come back.
@@ -944,10 +970,37 @@ impl LauncherApp {
         if self.options.press_play {
             self.state.want_play = true;
         }
+        for what in self.options.start.clone() {
+            match what.as_str() {
+                "hd-build" => self.state.hd_build_now(),
+                "check" => self.state.updates.want_check = true,
+                other => eprintln!("[launcher] unknown --start `{other}`"),
+            }
+        }
         if let Some(name) = self.options.open_list.clone() {
             // Ask the page to open the list as if its button had been clicked.
             ctx.data_mut(|d| d.insert_temp(Id::new("scripted_open_list"), name));
         }
+    }
+
+    /// Notes in the frame log that a part of the frame's work ended (see `framelog`).
+    fn part(&mut self, name: &str) {
+        if let Some(log) = &mut self.frame_log {
+            log.part(name);
+        }
+    }
+
+    /// The unattended walk through the screens that `--tour` asks for.
+    fn tour(&mut self, now: f64) {
+        let Some(seconds) = self.options.tour.filter(|s| *s > 0.0) else {
+            return;
+        };
+        let (screen, tab) = crate::framelog::TOUR[(now / seconds) as usize % crate::framelog::TOUR.len()];
+        if let Some(tab) = tab {
+            self.state.tab = tab;
+            self.state.cursors[2] = crate::state::settings_tabs().iter().position(|t| *t == tab).unwrap_or(0);
+        }
+        self.state.go(screen, now);
     }
 
     fn handle_screenshot(&mut self, ctx: &egui::Context) {
@@ -1290,10 +1343,59 @@ mod system_quit {
     }
 }
 
-/// How long one refresh of the screen the window is on takes, in seconds, as the desktop's
-/// compositor says; none where it does not say.
+/// Where the length of a refresh came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RefreshFrom {
+    /// The desktop's compositor.
+    Compositor,
+    /// The display mode of the screen the window is on.
+    Mode,
+    /// Nowhere: a sixtieth of a second is taken.
+    Nowhere,
+}
+
+impl RefreshFrom {
+    fn name(self) -> &'static str {
+        match self {
+            RefreshFrom::Compositor => "dwm",
+            RefreshFrom::Mode => "mode",
+            RefreshFrom::Nowhere => "none",
+        }
+    }
+}
+
+/// How long one refresh of the screen the window is on takes, in seconds, and who said so. The
+/// compositor is asked every frame; where it does not say (it refuses a window that has not
+/// presented yet, or one on a desktop it does not draw), the screen's display mode is, looked at
+/// again every two seconds since the system takes its time over that.
+#[derive(Default)]
+struct Refresh {
+    mode: Option<(std::time::Instant, Option<f64>)>,
+}
+
+impl Refresh {
+    fn period(&mut self, window: Option<isize>) -> (Option<f64>, RefreshFrom) {
+        if let Some(period) = compositor_period(window) {
+            return (Some(period), RefreshFrom::Compositor);
+        }
+        let now = std::time::Instant::now();
+        let mode = match self.mode {
+            Some((at, mode)) if now.duration_since(at) < std::time::Duration::from_secs(2) => mode,
+            _ => {
+                let mode = mode_period(window);
+                self.mode = Some((now, mode));
+                mode
+            }
+        };
+        match mode {
+            Some(period) => (Some(period), RefreshFrom::Mode),
+            None => (None, RefreshFrom::Nowhere),
+        }
+    }
+}
+
 #[cfg(windows)]
-fn refresh_period(window: Option<isize>) -> Option<f64> {
+fn compositor_period(window: Option<isize>) -> Option<f64> {
     use windows_sys::Win32::Graphics::Dwm::{DWM_TIMING_INFO, DwmGetCompositionTimingInfo};
     // SAFETY: the structure is filled in by the call, which is told its size.
     let rate = unsafe {
@@ -1308,9 +1410,41 @@ fn refresh_period(window: Option<isize>) -> Option<f64> {
     (20.0..=1000.0).contains(&rate).then(|| 1.0 / rate)
 }
 
+/// The refresh rate of the display mode of the screen most of the window is on.
+#[cfg(windows)]
+fn mode_period(window: Option<isize>) -> Option<f64> {
+    use windows_sys::Win32::Graphics::Gdi::{
+        DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW, GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFOEXW, MonitorFromWindow,
+    };
+    let hwnd = window? as windows_sys::Win32::Foundation::HWND;
+    // SAFETY: both structures are filled in by the calls, each told its size; the device name is
+    // the one the first call wrote, with its end.
+    let rate = unsafe {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
+        let mut info: MONITORINFOEXW = std::mem::zeroed();
+        info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if GetMonitorInfoW(monitor, &mut info as *mut MONITORINFOEXW as *mut _) == 0 {
+            return None;
+        }
+        let mut mode: DEVMODEW = std::mem::zeroed();
+        mode.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+        if EnumDisplaySettingsW(info.szDevice.as_ptr(), ENUM_CURRENT_SETTINGS, &mut mode) == 0 {
+            return None;
+        }
+        f64::from(mode.dmDisplayFrequency)
+    };
+    // (0 and 1 mean the hardware's default, not a rate.)
+    (20.0..=1000.0).contains(&rate).then(|| 1.0 / rate)
+}
+
 /// Elsewhere vsync is left to do it, and a sixtieth of a second is the pace.
 #[cfg(not(windows))]
-fn refresh_period(_window: Option<isize>) -> Option<f64> {
+fn compositor_period(_window: Option<isize>) -> Option<f64> {
+    None
+}
+
+#[cfg(not(windows))]
+fn mode_period(_window: Option<isize>) -> Option<f64> {
     None
 }
 
@@ -1433,13 +1567,25 @@ impl Pacer {
     }
 }
 
-/// How long the launcher's frames are apart: a refresh of the screen, or where a game runs the
-/// share of the refreshes that [`refreshes_per_frame`] gives.
+/// How much shorter than a refresh the launcher's frames are apart where it alone draws. The
+/// presenting waits for the screen (Fifo): a frame that comes a little early waits for its
+/// refresh, so the screen is never left without a new one. Frames spaced exactly a refresh apart,
+/// by a length that is a hair off the screen's (the system gives whole hertz, panels run a
+/// hundredth off), slide against the refreshes and leave one with the old frame every few
+/// seconds, which is seen as a hitch in the sky's slow movement.
+const AHEAD_OF_REFRESH: f64 = 0.99;
+
+/// How long the launcher's frames are apart: a little under a refresh of the screen, or where a
+/// game runs the share of the refreshes that [`refreshes_per_frame`] gives (there the pace is
+/// the only thing that holds the launcher back: nothing waits for the screen between them).
 fn frame_interval(period: Option<f64>, beside_game: bool) -> std::time::Duration {
     // (Without a refresh to go by: a sixtieth of a second.)
     let period = period.unwrap_or(1.0 / BESIDE_GAME_FPS);
-    let refreshes = if beside_game { refreshes_per_frame(period).max(1) } else { 1 };
-    std::time::Duration::from_secs_f64(period * f64::from(refreshes))
+    if beside_game {
+        std::time::Duration::from_secs_f64(period * f64::from(refreshes_per_frame(period).max(1)))
+    } else {
+        std::time::Duration::from_secs_f64(period * AHEAD_OF_REFRESH)
+    }
 }
 
 /// How many of the desktop's refreshes, `period` seconds apart, one frame of the launcher takes
@@ -1796,6 +1942,9 @@ impl eframe::App for LauncherApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(log) = &mut self.frame_log {
+            log.begin();
+        }
         // The sky and the prompts animate, so draw continuously, as long as anyone can see them.
         // Minimised, or under the game's window, nothing shows, and the game wants the graphics
         // card: then only look now and then (the game's end, the next track, the window coming
@@ -1812,10 +1961,16 @@ impl eframe::App for LauncherApp {
         {
             self.seen = Seen { in_view: window_in_view(window), looked_at: at };
         }
-        if drawing(minimised, focused, self.seen.in_view || self.window.is_none()) == Drawing::Seldom {
+        // (A run that times the frames is looked at in a window that may well be covered, and is
+        // drawn as if it were seen.)
+        if drawing(minimised, focused, self.seen.in_view || self.window.is_none() || self.frame_log.is_some()) == Drawing::Seldom {
             ctx.request_repaint_after(std::time::Duration::from_millis(SELDOM_MS));
         } else {
-            let interval = frame_interval(refresh_period(self.window), self.child.is_some());
+            let (period, from) = self.refresh.period(self.window);
+            if let Some(log) = &mut self.frame_log {
+                log.refresh(period, from.name());
+            }
+            let interval = frame_interval(period, self.child.is_some());
             ctx.request_repaint_after(self.pacer.next(std::time::Instant::now(), interval));
         }
         self.frame += 1;
@@ -1824,6 +1979,7 @@ impl eframe::App for LauncherApp {
 
         self.poll_jobs(ctx, now);
         self.pads.poll(now);
+        self.part("pads");
         let pad_nav = self.pads.take_nav();
         let focused = ctx.input(|i| i.focused);
         let held = if focused {
@@ -1857,8 +2013,11 @@ impl eframe::App for LauncherApp {
         );
         self.state.sky.advance(now, self.theme.world_count());
 
+        self.part("audio");
         self.run_script(ctx);
+        self.tour(now);
 
+        self.part("setup");
         let screen = ctx.screen_rect();
         let cx = Cx {
             look: sb4_look::ui::Cx {
@@ -1876,6 +2035,7 @@ impl eframe::App for LauncherApp {
         };
         draw_frame(ctx, &mut self.state, &cx);
         self.last_hovered = cx.hovered.get();
+        self.part("draw");
         if let Some((x, y)) = self.options.pointer_at {
             self.theme.paint_pointer_at(
                 ctx,
@@ -1894,6 +2054,7 @@ impl eframe::App for LauncherApp {
             self.state.follow_disk(now);
             self.state.autosave(now, busy);
         }
+        self.part("settings_file");
 
         if self.state.want_play {
             self.play(now);
@@ -1927,6 +2088,9 @@ impl eframe::App for LauncherApp {
             }
         }
         self.handle_screenshot(ctx);
+        if let Some(log) = &mut self.frame_log {
+            log.end(&crate::framelog::screen_name(self.state.screen, self.state.tab));
+        }
     }
 }
 
@@ -2063,13 +2227,68 @@ mod tests {
         assert_eq!(pacer.next(start + ms(55), ms(10)), ms(10));
     }
 
+    /// The pacer against a screen that shows one queued frame at each refresh (Fifo presenting,
+    /// two frames deep): how many refreshes had no new frame to show, after the first seconds.
+    /// The times are milliseconds on a made-up clock; a frame takes half a millisecond to draw
+    /// and its wake-up is up to `late` milliseconds behind the time asked for.
+    fn refreshes_left_without_a_new_frame(refresh: f64, interval: f64, late: f64, seconds: f64) -> usize {
+        use std::time::{Duration, Instant};
+        let base = Instant::now();
+        let at = |t: f64| base + Duration::from_secs_f64(t / 1000.0);
+        let mut pacer = Pacer::default();
+        let (mut queued, mut next_refresh, mut missed) = (0usize, 0.3 * refresh, 0usize);
+        let mut seed = 12345u64;
+        let mut t = 0.0;
+        let until_refresh = |upto: f64, queued: &mut usize, next: &mut f64, missed: &mut usize| {
+            while *next <= upto {
+                if *queued > 0 {
+                    *queued -= 1;
+                } else if *next > 3000.0 {
+                    *missed += 1;
+                }
+                *next += refresh;
+            }
+        };
+        while t < seconds * 1000.0 {
+            let wait = pacer.next(at(t), Duration::from_secs_f64(interval / 1000.0)).as_secs_f64() * 1000.0;
+            let mut done = t + 0.5;
+            until_refresh(done, &mut queued, &mut next_refresh, &mut missed);
+            if queued >= 2 {
+                // The presenting waits for a refresh to free a place.
+                done = next_refresh;
+                until_refresh(done + 1e-9, &mut queued, &mut next_refresh, &mut missed);
+            }
+            queued += 1;
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let behind = late * ((seed >> 33) as f64 / (1u64 << 31) as f64);
+            t = (t + wait + behind).max(done);
+            until_refresh(t, &mut queued, &mut next_refresh, &mut missed);
+        }
+        missed
+    }
+
+    #[test]
+    fn frames_a_hair_longer_than_the_refresh_leave_refreshes_without_one_and_a_little_shorter_do_not() {
+        let refresh = 1000.0 / 175.0;
+        // Spaced as long as the refresh is thought to be, which is a hair off the screen's real
+        // one: it slides against the refreshes and one is missed every few seconds.
+        assert!(refreshes_left_without_a_new_frame(refresh, refresh * 1.0005, 1.0, 30.0) >= 2);
+        assert!(refreshes_left_without_a_new_frame(refresh, refresh * 1.003, 1.0, 30.0) >= 10);
+        // Spaced by what the launcher does, the presenting holds the frames back instead, however
+        // late they are woken (half a hundredth faster or a hundredth slower than the refresh, a millisecond late).
+        for error in [0.995, 1.0, 1.005, 1.01] {
+            let missed = refreshes_left_without_a_new_frame(refresh * error, frame_interval(Some(refresh / 1000.0), false).as_secs_f64() * 1000.0, 1.0, 30.0);
+            assert_eq!(missed, 0, "the screen's refresh {error} times what the launcher was told");
+        }
+    }
+
     #[test]
     fn the_interval_is_a_refresh_or_the_share_of_them_beside_a_game() {
         let ms = |t: f64| std::time::Duration::from_secs_f64(t / 1000.0);
-        assert_eq!(frame_interval(Some(1.0 / 144.0), false), ms(1000.0 / 144.0));
+        assert_eq!(frame_interval(Some(1.0 / 144.0), false), ms(1000.0 / 144.0 * AHEAD_OF_REFRESH));
         assert_eq!(frame_interval(Some(1.0 / 144.0), true), ms(2000.0 / 144.0));
         assert_eq!(frame_interval(Some(1.0 / 60.0), true), ms(1000.0 / 60.0));
-        assert_eq!(frame_interval(None, false), ms(1000.0 / 60.0));
+        assert_eq!(frame_interval(None, false), ms(1000.0 / 60.0 * AHEAD_OF_REFRESH));
     }
 
     #[test]

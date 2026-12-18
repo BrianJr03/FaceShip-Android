@@ -615,6 +615,85 @@ fn a_running_game_makes_the_build_wait_until_it_ends() {
     assert!(h.state.hd.waiting.is_none());
 }
 
+#[test]
+fn a_game_that_starts_pauses_the_build_and_the_build_goes_on_when_it_ends() {
+    let mut h = hd_harness("hd-pause");
+    h.state.hd.commands_override = Some(vec![fake_builder(&h.game, 60, 0)]);
+    h.open_settings(Tab::Graphics);
+    h.hd_until(30, |s| s.hd.takes.is_some());
+    h.click(Id::new(("hd_pack_button", 0usize)));
+    h.hd_answer(true);
+    h.hd_until(60, |s| s.hd.job.as_ref().is_some_and(|j| j.making.is_some()));
+    // The game starts while the builder works the card: the build is stopped, not left to slow the game.
+    h.state.game_running = true;
+    h.hd_until(60, |s| s.hd.job.is_none() && s.hd.waiting.is_some());
+    assert!(h.state.hd.outcome.is_none(), "it is not said to have been stopped by the player: {:?}", h.state.hd.outcome);
+    let row = h.state.hd_row().unwrap();
+    assert!(row.notes.iter().any(|(_, text)| text.starts_with("The build is paused while the game runs")), "{:?}", row.notes);
+    assert_eq!(row.main.as_ref().map(|(label, _)| label.as_str()), Some("Build Now"), "the player may still go on at once");
+    // It stays paused as long as the game runs.
+    for _ in 0..30 {
+        h.frame(vec![]);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(h.state.hd.job.is_none() && h.state.hd.waiting.is_some());
+    // And goes on by itself when the game ends.
+    h.state.game_running = false;
+    h.hd_until(60, |s| s.hd.job.is_some());
+    assert!(h.state.hd.waiting.is_none() && !h.state.hd.was_paused);
+}
+
+#[test]
+fn a_build_the_player_has_go_on_beside_the_game_is_not_paused_again() {
+    let mut h = hd_harness("hd-build-now");
+    h.state.hd.commands_override = Some(vec![fake_builder(&h.game, 60, 0)]);
+    h.open_settings(Tab::Graphics);
+    h.hd_until(30, |s| s.hd.takes.is_some());
+    h.click(Id::new(("hd_pack_button", 0usize)));
+    h.hd_answer(true);
+    h.hd_until(60, |s| s.hd.job.as_ref().is_some_and(|j| j.making.is_some()));
+    // The game starts and the build is paused for it; the player has it go on (Build Now).
+    h.state.game_running = true;
+    h.hd_until(60, |s| s.hd.job.is_none() && s.hd.waiting.is_some());
+    h.state.hd_build_now();
+    h.hd_until(60, |s| s.hd.job.as_ref().is_some_and(|j| j.making.is_some()));
+    // It goes on beside the game, and is not stopped for it again.
+    for _ in 0..30 {
+        h.frame(vec![]);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(h.state.hd.job.as_ref().is_some_and(|j| !j.stopping) && h.state.hd.waiting.is_none() && !h.state.hd.paused_for_game);
+    // The game it went on beside ends: a game started after that pauses it as any does.
+    h.state.game_running = false;
+    for _ in 0..5 {
+        h.frame(vec![]);
+    }
+    assert!(!h.state.hd.despite_game && h.state.hd.job.is_some());
+    h.state.game_running = true;
+    h.hd_until(60, |s| s.hd.job.is_none() && s.hd.waiting.is_some());
+}
+
+#[test]
+fn a_build_the_player_stopped_stays_stopped_when_a_game_starts() {
+    let mut h = hd_harness("hd-nopause");
+    h.state.hd.commands_override = Some(vec![fake_builder(&h.game, 60, 0)]);
+    h.open_settings(Tab::Graphics);
+    h.hd_until(30, |s| s.hd.takes.is_some());
+    h.click(Id::new(("hd_pack_button", 0usize)));
+    h.hd_answer(true);
+    h.hd_until(60, |s| s.hd.job.as_ref().is_some_and(|j| j.making.is_some()));
+    // Stopped by the player, then a game starts: nothing waits to go on.
+    h.click(Id::new(("hd_pack_button", 0usize)));
+    h.hd_until(60, |s| s.hd.job.is_none());
+    h.state.game_running = true;
+    for _ in 0..20 {
+        h.frame(vec![]);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(h.state.hd.outcome, Some(crate::hdpack::Outcome::Stopped));
+    assert!(h.state.hd.waiting.is_none() && h.state.hd.job.is_none());
+}
+
 /// Makes the harness's game files the European version's, as far as the launcher looks at them.
 fn made_european(h: &Harness) {
     let boot = h.game.join("sys").join("boot.bin");

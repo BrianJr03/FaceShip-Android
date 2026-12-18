@@ -1412,6 +1412,333 @@ pixels of the user's 5120 by 2160). RTX 5090, driver 621.47.
   and the heaviest scene played (10.9 ms traced, 1.2 to 1.6 ms lit again, of 16.7 ms) is at
   the edge of two pictures a game frame, so it may go between one and two there.
 
+(Two lines of work numbered their passes alike. The two above were made in the local build; the
+passes below, numbered tenth and eleventh too, were made at the same time on the
+`faceship-performance` branch and brought in on 18 December 2026. Where both changed the same
+code, each keeps what it was for: see *The two lines of work together* at their end.)
+
+### Tenth pass (17 December 2026, evening): swimming
+
+A player (RX 7900 XT, 3424x1346, FSR Quality, four bounces, HDR10, HD textures, a 175 Hz screen) saw the
+frame rate "drop to very poor" in water. Measured with the card to itself (`tools/excl.sh`), by the game's
+frame log and `SB4_TRACE_TIMER`, in Cosmic Cove's pool under water (`--stage StarCreekGalaxy:1@f1400
+--stick 0,1@f2900 --hold Z:400@f3300`), before (the build installed on 16 December) and after, two runs each:
+
+| | Before | After |
+|---|---|---|
+| Card, a picture traced (frame log) | 17.0 ms | 10.0 to 10.4 ms |
+| Light of each pixel (`direct`), and the layer seen through | 11.7 ms | 4.0 ms and 1.0 |
+| Game frames a second | 57.3, 57.7 | 59.9, 60.0 |
+| Pictures shown a second | 61 (nothing between the game's frames) | 137 to 158 (2.5 to 2.7 a game frame) |
+
+Where it went, found by leaving parts out (`SB4_PT_CYCLE` with `SB4_PT_DEBUG`, in one run, side by side):
+the layer seen through (the sea's sheets, foam, spray) was 4.5 to 5 ms. It was two rays a pixel that
+list every sheet along them, in the pass that finds each pixel's first surface, where the few threads
+of a group that needed it held up the others (one pixel in four traced, the rest idle, cost as much as
+all of them). Without the alpha tests (the samples of the HD textures) it was 1 ms less, with the water's
+own sheets put in a mask of their own, and out of every other ray, nothing less. And a shadow ray listed
+every surface seen through along its whole length (a sea level has 1,000 to 1,500 draws of them): 2.4 ms
+of the light in the pool.
+
+- **`cs_layer`** (pathtrace.wgsl, trace.rs): the layer is traced in a pass of its own, for every second
+  pixel each way (`LAYER_STEP`), at the distance `cs_direct` left in `Met::t`. One walk finds what is
+  seen through and the copy of the screen before it: the nearest surface again and again from just past
+  it (`RAY_FLAG_FORCE_OPAQUE`), its alpha tested only until one counts, in place of two queries that list
+  them all. The raster pass (`traced_light`, uber.wgsl) gathers it for each pixel from the traced ones
+  round it, with weights spread (`exp(-0.35 d^2)`, over 4 by 4) so that their sum is the same wherever the
+  pixel stands between them, and the reflection between the four nearest. 0.2 to 1.0 ms in the places
+  below, the more the more water is in view. The same frames, before and after, at full size, in the
+  pool, Starshine Beach's sea, Fluffy Bluff and Underground Dungeon: two runs of one build differ more
+  (0.2 to 1.4 of 255 on average) than the two builds do (0.15 to 0.5); looked at side by side (water,
+  foam, glints, shadows on water, reflections), nothing is worse.
+- **Shadow rays** list what is seen through only as far as it shades (`OPEN_DISTANCE`), in a query of
+  its own (`light_between`); the solids and cut-outs along the whole ray as before. The same picture, as
+  it shades nothing past there: the light of each pixel in the pool, 5.3 to 3.8 ms.
+- **`Pace::keep_up`** (window/mod.rs) and `Renderer::between_share`. It goes by the card's time for one
+  traced picture and two between, as a share of the time between game frames: given up above 0.85 for
+  three. What a picture between costs, while none is made, went back to a fifth of a traced one; here it
+  is 0.12 (1.3 ms of 10.3; 1.0 of 7.9 in Starship Mario), so coming back needed a traced picture of 9.5 ms
+  or less, and in the pool, where three pictures take 77% of the time, never came. It goes back to the
+  least share it has been lately now, with a seventh over. And going over 0.85 was acted on after 10
+  game frames: diving in, the figure crossed it and back four times in a few seconds (175 shown a second,
+  60, 175, 60). Now after 10 only where the three take the whole time (1.0), after 120 where they take less.
+- **Not reached.** In the pool 2.5 to 2.7 pictures a game frame are shown, not 2.92, and the gaps are
+  uneven (p99 15.7 ms against a median of 5.4; the game 59.0 to 59.9). The card has the time (10 ms and
+  two of 1.3 of 16.7), but its 10 ms for a picture traced is longer than a screen refresh (5.7 ms) and
+  the pictures come from one queue, so a gap of that length stands between two shown each game frame; and
+  the drawing thread takes 3.4 to 5.6 ms for a traced picture and 2.4 to 3.8 for each between (1,600
+  draws, 1,100 of them seen through, each its own), against 1.3 of the card's. Cutting either further
+  needs the trace on a queue of its own, beside the pictures between (async compute), or less CPU time
+  for the draws; neither was tried.
+
+Other places, card to itself, one run each, before to after (pictures shown a second; the card's time for
+a picture traced; p99 of the gaps): Starshine Beach's sea, 174.6 to 175.0; 10.4 to 7.7 ms; 9.9 to 7.6 ms.
+Fluffy Bluff, 173.4 to 175.0; 9.1 to 8.7 ms; 10.9 to 9.1. Underground Dungeon, 60.0 to 174.9; 12.5 to 10.7 ms (`direct` 6.3
+to 3.5 and the layer 0.7); p99 10.9 ms. `KoopaJrLv2Galaxy:1`, 175 both; 6.3 to 5.7 ms. Honeybloom, 175 both; 8.4 to 7.4 ms.
+With `hd_textures` off the pool is the same (10.2 to 10.4 ms): the HD textures are not what costs. With the dev
+overlay on, 148 pictures a second and the game at 59.6.
+
+### Eleventh pass (18 December 2026): the card's time for a traced picture
+
+Where the card's 11 ms for a picture traced went in the levels that sat at 60 pictures a second
+(Big Tree, Fleet Glide, Toy Time's room, Wild Glide, Ancient Excavation) and what was done. Measured
+as before (card to itself, 3424x1346, FSR Quality, four bounces, HDR10, HD textures, `tools/excl.sh`),
+`SB4_TRACE_TIMER` for the parts, the frame log for the rest, one stage twice before and twice after in
+turns (before: the build of the tenth pass's merge, b06006d).
+
+| Stage | Card, a picture traced (frame log) | Pictures shown a second |
+|---|---|---|
+| Big Tree (`BigTree2Galaxy:1`) | 11.2 and 11.1 to 10.4 and 10.2 ms | 105 and 69 to 174.5 and 174.5 |
+| Fleet Glide | 11.3 and 11.7 to 10.8 and 10.8 | 67 and 120 to 174.7 and 174.5 |
+| Toy Time's room | 10.6 to 10.1 | 123 to 174.7 |
+| Cosmic Cove's pool, under water | 9.9 and 10.5 to 9.4 and 9.4 | 132 and 153 to 158 and 165 (p99 gap 14 to 15 ms, both) |
+
+Per part in Big Tree (medians, ms): the light of each pixel (`direct`) 5.3 to 4.4, the light from around
+(`bounce`) 2.7 to 2.1; the denoiser 1.25 (its passes, new in the timer's lines: temporal 0.41, the
+four filter steps 0.22, 0.17, 0.15, 0.12, the last 0.17); the structures 0.4; FSR 0.63 and the raster
+pass about 0.9 are the rest of the picture. A picture between costs 1.26 ms (0.12 of a traced one) and
+the game's own unshown picture 0.87.
+
+What the time was. Left out in turn, side by side (`SB4_PT_CYCLE`), in Big Tree's worst view: the
+shadow ray of what the pixel shows 2.4 ms of `direct`, the alpha tests of the camera's rays 1.25 (0.55
+the texture stages, 0.65 listing the leaves), the see-through part of the shadow rays 0.4; in the light
+from around the shadow rays 0.4, the colours of the surfaces paths meet 0.3 to 0.6, and, where there
+are glows (the room), their light 1.25 and the shadow rays 1.4. Nothing in the rays was wasteful:
+shadow rays that stop at the first thing met (and only look for the nearest where it is far off), a
+split of the see-through query, structures made to be fast to trace (+0.7 ms to make, -0.34 to trace),
+a wave size told to the driver (32 or 64: the same), the list of leaves held in named variables
+(none of them faster).
+
+What it was: the card's registers. `SB4_PT_STATS=<folder>` (AMD's `VK_AMD_shader_info`: new) says what
+the driver made of each pipeline: `cs_direct`, `cs_bounce` and `cs_layer` took all 256 vector registers
+a thread has and spilled 272, 672 and 320 bytes of them, and `cs_direct` was 21,300 instructions of
+which 14,000 were three copies of the raster pass's texture stage code (`tev_combine`), each in a
+place a ray meets a surface, with the private arrays it indexes (`regs`, `konst`, `ind`, `st`, `ddx`,
+`ddy`) and the loops over what the console has that the game's draws never use. Leaving that code out
+of the shader, even where it is not run (`colored` false in `cs_direct`), took `direct` from 5.8 to
+3.6 ms in a test that gave every surface the alpha of its first texture: it is the code the processor
+holds and the registers a thread has, not what runs, that cost. Not the shadows' rays, not the
+structures.
+
+- **`stages_lean`** (pathtrace.wgsl): the texture stages run for a ray, in a third of the code,
+  with their own state in variables (the colour registers, the indirect lookups, the constants read
+  from the draw's words when used), the texture coordinates made where a stage takes them
+  (`coordinate`, `coordinate_step`; they were made for all eight each time) and the textures of a draw
+  looked up in its record (`unit_tex_of`; two private arrays of eight before), and with no colour
+  combiner where only the alpha is wanted (an alpha test: `candidate_stages`). It does what
+  `tev_combine` does for the draws the game has, indirect texturing too, and not a stage that compares
+  or the bump alpha: the draws of 50 levels were counted while they were traced (a development
+  build, not kept): none has the bump alpha, some have a colour combiner that compares (which it does)
+  and none an alpha combiner that does, as the checks below found no alpha it got wrong. `tev_combine` is left as it was, for the
+  raster pass. Checked against it on every candidate a ray met (counters the shader added to, in a
+  development build): over 10 levels, 5.0e9 alpha tests and 1.0e9 colours, the two differ in 3 of a
+  million, at the edge of a texel (the texture coordinate's last bit: the tracer's kernels are compiled
+  with fused multiply-adds and the raster pass's are not). The same frames before and after, at full
+  size, in the stages above: two runs of the old build differ from each other by 0.0 to 0.3 of 255 on
+  average, the two builds from each other by 0.0 to 0.6, and no more than 0.06% of the pixels by
+  over 24 (Big Tree, Wild Glide, Fleet Glide, the room, the pool and Ancient Excavation looked at
+  side by side).
+- **Where a corner was in the picture before** (`cs_scene`, last of a corner's words in `made`:
+  `Record::made_words` is 14 + 3 a coordinate now) is made once a corner, not by each ray from the
+  corner's vertex (three vertices fetched and moved by the draw's matrices for each pixel).
+- **The pipelines**: `cs_direct` is made twice where the card has Ray Reconstruction (NVIDIA's): the
+  plain one, specialised without what that is given (the colour of what each pixel shows and its
+  guides: `pt_plain`, a specialisation constant), and one that does it all. Not run: the second, on
+  any card of this PC's. The layer's dispatch and the light from around's no longer wait for each other.
+- **`SB4_PT_STATS`**, and the denoiser's passes in `SB4_TRACE_TIMER`'s line, are new development aids.
+- **Pace.** With the traced picture at 10.2 to 10.8 ms, three pictures fit under `keep_up`'s line in
+  Big Tree, Fleet Glide and the room (175 shown, the game at 59.9); they did not at 11.1 to 11.7. The line
+  is 0.85 of the time between game frames for a traced picture and two between, a between taken for
+  a fifth of a traced one while none is made (measured, 0.12). At a seventh the stages at 11 to 11.6
+  ms would keep up too; not changed here.
+
+Left: the light from around is 2 to 4 ms in the rooms (a path's ray, its surface's colours and its
+shadow ray each bounce, 49,000 instructions in `cs_bounce`, a third of them for reflections, which
+are rare: folding them into the path's loop would save that code); the denoiser, 1.25 ms in six passes
+(its temporal pass alone 0.41); the pool, whose card time is 9.4 ms and whose gaps (p99 14 to 15 ms) are
+a game frame's second and third pictures waiting behind a traced one that takes 9.4 of 16.7 ms and a
+drawing thread that takes 3.4 to 5.6 ms of it: on three game frames in ten a picture or two are not
+shown. Not measured: Wild Glide and Ancient Excavation (before and after) in turns (the card was held by others), the cold
+start (every shader of the tracer is new: 12 s to compile on a cold driver cache, once), anything on
+NVIDIA's or Intel's cards, and Linux.
+### The two passes of 17 and 18 December, checked together
+
+The build installed on 17 December (0bc8f31) against the two passes joined, the owner's settings (3424x1346, HDR10, FSR Quality, MSAA 4,
+four bounces, the recipe 8 HD pack), the card to itself, Mario walking (the pool: swimming, then diving), 80 s a run, two runs each in
+turns, pictures counted from game frame 3000:
+
+| Place | Pictures a second, before / after | Game frames a second, before / after | Gap p99, ms, before / after | Traced picture, ms, before / after |
+|---|---|---|---|---|
+| Cosmic Cove's pool | 64, 63 / 173, 173 | 57.7, 57.6 / 59.9, 59.9 | 19.1 / 12.5 | 16.9 / 9.4 |
+| Big Tree | 60, 60 / 174, 174 | 59.9 / 59.9 | 17.5 / 9.0 | 11.0 / 10.1 |
+| Wild Glide | 60, 60 / 175, 175 | 59.9 / 59.9 | 17.5 / 13.4 | 11.8 / 11.2 |
+| Ancient Excavation | 124, 125 / 175, 175 | 60.0 / 59.9 | 17.4 / 13.4 | 11.0 / 9.0 |
+| Bowser's gravity fight | 60, 167 / 175, 175 | 59.9 / 59.9 | 17.8, 14.2 / 8.2 | 10.2 / 8.1 |
+| Ghost Conveyor | 139, 148 / 174, 175 | 59.9 / 59.9 | 14.2 / 11.8 | 7.4 / 6.7 |
+| The hub | 175 / 175 | 59.9 / 59.9 | 6.6 / 6.8 | 6.1 / 5.5 |
+| Honeybloom | 175 / 175 | 59.9 / 59.9 | 6.9 / 7.1 | 7.2 / 6.5 |
+
+No gap over 33 ms in any run. Left: where a traced picture takes 9 to 11 ms the pictures of a game frame are finished close together on
+the card and the p99 gap is 12 to 13.5 ms against a median of 5.6 (see the eleventh passes: the trace on a queue of its own, or the
+presents held apart).
+
+### Eleventh pass (18 December 2026): the drawing thread's processor time
+
+Ghost Conveyor Galaxy and Dig Mine Galaxy (about 2,500 draws a picture) showed 144 to 158 pictures a second at the player's settings
+(3424x1346, FSR Quality, four bounces, HDR10, HD textures, uncapped) with the card half busy, the drawing thread taking 10 ms of each 16.7
+between game frames. Measured with the card to itself (`tools/excl.sh`), by the frame log (`--frame-log`) and by sampling the thread
+(below), before (`b06006d`, the first round's) and after, two runs each, alternating, pictures counted from game frame 3000 of a run of
+70 s (the pool 64 s: `--stage StarCreekGalaxy:1@f1400 --stick 0,1@f2900 --hold Z:400@f3300`; the others walk Mario about from frame 2800).
+Dig Mine had 1,650 draws a picture over those frames (its 2,500 come later in the walk).
+
+**How it was found.** The Windows Performance Toolkit samples the process: `wpr -start` with a profile of `SampledProfile` and its stacks
+alone (16 s of a level from game second 52 is 40 MB), `xperf -i trace.etl -symbols -o dump.txt -a dumper`, then the samples of the drawing
+thread (the process's main thread) by function, by caller and, through DbgHelp from the instruction's address, by source line. A release
+build has no names for its private functions (the samples fall to the public one before them: a third of the thread was `Renderer::new`
+and `Pairing::new`); `cargo build --release --config 'profile.release.package.sb4-render.debug=1'` gives the renderer's, in a pdb beside
+the exe that `_NT_SYMBOL_PATH` points `xperf` to. A clock read in each step of a draw costs 30 ns here and with nine to a draw was a fifth
+of the thread: the timers went round the steps of a picture, the sampling inside them.
+
+**Where it went.** The thread took 10.9 ms of each game frame (sampled: 10,441 samples in 16 s, 960 game frames; 4.7 ms a picture shown at
+2.3 a game frame). By picture, the frame log's `cpu_us` (which counts waits for the card as well) was 4.8 to 5.3 ms for the one traced, 2.0
+to 3.0 for each between and 1.5 to 2.4 for the game's frame drawn for its copies. Timers round the steps of a picture said: finding the
+traced scene among the draws (`find_scene`: which are solid, seen through, glowing, mirrors or shadows; which lights light them) took 2.6,
+1.4 and 0.7 ms of those, on each, though the last two are lit by the light of the first and need only the answer; and 40% of it was asking for
+the blended words of a picture between one by one (`Pairing::word`: a binary search and a lookup each, thirty a draw). Then, with the
+names in: textures looked up draw by draw (hashes of eight textures and a sampler each), 0.6 ms; the draws' own work 0.2 microseconds each, 1.7 ms of
+three pictures; the Vulkan driver 2.4 ms (1.6 in the draws' calls, 0.5 recording the acceleration structures); the blended words written into
+the card's memory (`Job::fill`) 1.0; copying the frame's vertices, indices and words into the slots 0.5.
+
+- **The kinds of the draws are kept for the game frame** (`Renderer::traced_kept`, in `trace_scene`): a picture that is not traced and comes
+  after one of its game frame takes how the draws are lit from it, by the frame's number and its commands' count, and finds nothing again
+  (1.4 and 0.7 ms to nothing).
+- **Blended words are worked out once each** (`Remembering` in front of `Between::word`, kept by place for the picture); and what finds the
+  scene reads the frame's own words for whether a model is mirrored (twelve words) and where it is (six, now three unless it is at the eye),
+  once for a model's blocks: a model does not turn inside out between two game frames.
+- **What a set of textures shows is kept** (`units_cache`) until a picture begins, a copy of the framebuffer is made (it changes what a
+  texture is), or the upscaler's bias is not the one it was made with (the interface's draws leave it off). What finds the scene takes
+  the slots of a set's views and samplers once, and looks for a draw among those that reflect by a binary search (a scan of a thousand
+  in a sea level).
+- **The same pictures.** With the HD textures off (the moment their copies come at is in the pictures otherwise: FSR's pictures of Ghost
+  Conveyor differed by 39% of samples between the old build and the new, not between two runs of the old) and path tracing off, frames
+  3000, 3250 and 3500 of both levels are the same to the byte before and after, with FSR and without (9 of 9); with them on, 9 of 12 are, the three
+  with FSR in Ghost Conveyor not. With path tracing on, the pictures traced differ by what two runs of the old build differ (2.1 to
+  2.3% of samples by 0.03 of 255 on average); and 36 pictures shown at the real pace, those between among them, were looked at beside the old
+  build's (surfaces lit, shadows, reflections): nothing differs.
+
+| | Pictures a second | Game frames a second | Gap median, ms | Gap p99, ms | Traced, ms | Between, ms | For copies, ms |
+|---|---|---|---|---|---|---|---|
+| Ghost Conveyor, before | 145.0, 156.3 | 59.9, 59.9 | 5.7, 5.7 | 13.8, 13.9 | 4.8, 5.3 | 2.0, 2.0 | 2.1, 1.5 |
+| Ghost Conveyor, after | 174.8, 173.9 | 59.9, 59.9 | 5.8, 5.8 | 11.7, 12.1 | 4.3, 3.9 | 1.6, 1.0 | 0.7, 0.7 |
+| Dig Mine, before | 173.6, 166.5 | 59.9, 60.0 | 5.5, 5.7 | 10.7, 13.2 | 3.5, 3.7 | 2.3, 2.2 | 1.0, 1.1 |
+| Dig Mine, after | 175.0, 175.0 | 60.0, 59.9 | 5.8, 5.6 | 9.7, 9.3 | 2.5, 2.7 | 1.0, 1.5 | 0.7, 0.7 |
+| Cosmic Cove pool, before | 145.4, 140.6 | 59.1, 58.7 | 5.4, 5.7 | 15.8, 15.6 | 3.7, 3.3 | 2.5, 2.4 | 1.4, 1.4 |
+| Cosmic Cove pool, after | 158.3, 162.1 | 59.8, 59.7 | 5.1, 5.1 | 15.4, 15.2 | 2.7, 2.4 | 1.2, 1.1 | 1.2, 0.8 |
+
+(Medians of the frame log's `cpu_us`, in ms, for the picture traced, a picture between and the one drawn for its copies; each pair of
+figures is its two runs.) Sampled the same way after (Ghost Conveyor): 9.0 ms a game frame and 3.1 ms a picture shown, at 2.9 pictures a
+game frame instead of 2.3. Finding the scene, summed over a game frame's pictures (timers): 4.9 ms before, 2.0 after.
+
+The card has room: of the 16.7 ms between game frames it takes 9.6 in Ghost Conveyor (7.2 ms for a picture traced, 1.3 for each between,
+0.7 for the one for copies), 8.7 in Dig Mine and 13.0 in the pool (10.7, 1.3, 0.85). The drawing thread's time for a game frame by the frame
+log was 7.4 to 9.3 ms before and is 4.7 to 7.7 now: under the card's time in each.
+
+**What it did not reach.** Even gaps. The shown pictures' times in the frame log are when the drawing thread finished each, and the p99 of
+their gaps is 11.7 and 12.1 ms against a median of 5.8 in Ghost Conveyor (before 13.8, 13.9) and 9.3 and 9.7 against 5.7 in Dig Mine.
+That is the thread's view; the screen shows each when the card finishes it, and one queue does them in the order they were recorded: the
+traced picture takes it 7.2 ms and the one or two between that follow it (1.3 ms each) are done just behind it, so a game frame's three come
+within 2 to 3 ms of each other, then about 14 ms of none (a model of the queue from the frame log's card times, picture by picture: the
+gaps between pictures finished, p10 1.1 to 1.3 ms, p50 1.8 to 5.1, p90 13 to 16, p99 16 to 21, before and after alike; this was
+not measured on the screen). Recording faster does not change it. A third frame in flight (`FRAMES_IN_FLIGHT` 3) took the wait for a place
+out of the thread (the picture for the copies waited 3 to 5 ms for the traced one to leave its slot) and changed neither the pictures a
+second (173.7 twice, against 174.9 and 173.8, the same but for the last commit) nor the gaps (p99 11.9 against 12.7 and 13.4), for a picture more of delay: it is not made.
+Even gaps need the card's finish of the pictures after the first spaced out (their presents held to a refresh after the one before's
+finish, as `half_rate_hold` does at half rate; the thread, which now uses 4.7 to 7.7 of 16.7 ms, can wait, or hand its presents to the loop's
+wake-ups) or the trace on a queue of its own beside the pictures between. Neither is done. Not changed either: the driver's 2.4 ms (a
+fifth of a microsecond a draw; 160 bytes of push constants each) and the blended words' writing (1.0 ms).
+
+### The two lines of work together (18 December 2026)
+
+Where the local build's passes and the `faceship-performance` branch's changed the same code:
+
+- **The layer seen through** (uber.wgsl, `traced_light`): the branch gathers each pixel's from
+  the traced ones round it (written for a layer traced for one pixel in four; it is traced for
+  every pixel here, see below); the local build lights a surface
+  seen through that is not the nearest one as the nearest is where it is within 120 units of it,
+  or half as the solid surface behind it. Both hold: the nearest one's light for a surface behind
+  it is gathered from the same traced pixels, with that much more room in how far off it may be.
+- **The tracer's pipelines** (trace.rs, `compile`): the scene's, the sky's, the tracer's three
+  (`cs_direct`, `cs_bounce`, the branch's `cs_layer`), the denoiser's three and the local build's
+  two that tell which surfaces give light (`cs_material`, `cs_material_end`), then the one made
+  for Ray Reconstruction where the card has it, then a second shader's three. `SB4_TRACE_TIMER`
+  names fourteen spans: corners, parts, scene, materials, sky, direct, layer, bounce, temporal,
+  the filter's four steps and finish.
+- **What each pixel met** is kept in 20 bytes (the branch's), in a buffer as large as the rows
+  that are traced (the local build's).
+- **`see_through_light`** (pathtrace.wgsl) finds the nearest surface seen through and the copy of
+  the screen before it in one walk (the branch's `find_layer`); the local build's test that left
+  the second ray out where a scene has no such copy is no longer needed there. (Every sheet that
+  lies in one place is looked at in that walk now: see below.)
+- **What a picture between costs** (`read_gpu_time`): with an upscaler, the branch's measured
+  share of a traced one; with none, the local build's fixed share for a picture lit again, which
+  wears off slowly. The most a traced one cost lately and the count of those timed are kept as
+  before for the pictures of a game frame that fit.
+- **`Pace::keep_up`** goes by the game's steady pace (`steady_period`, the local build's) and by
+  the branch's two waits (10 game frames where three pictures take the whole time, 120 where
+  they take most of it).
+
+Where git joined the two without a word and the result was wrong (found by a reviewer, put right):
+the local build's `material_at` and `texel_light` counted a corner's texture coordinates as
+`(made_words - 11) / 3`, and the branch adds three words to every corner (where it was in the
+picture before), so it is `(made_words - 14) / 3` there too; `material_at` read the draw's texture
+slots from the arrays the branch took out (`unit_tex_of`, `unit_smp_of` now); and the timer's sum of
+the denoiser's spans started one span early.
+
+What five Sonnet reviewers found in the branch itself, each finding checked by a second:
+
+- **Put right here**: *Build Now*, pressed while a game runs, started a build that the new pause
+  stopped again a moment later (`despite_game`: a build the player has go on beside a game is not
+  stopped for that game); a paused build went on by itself even while an update was making the
+  pack (it waits for that now); the file of pipelines, which holds the tracer's since this
+  branch, was told by the drawing's shader alone and kept the pipelines of every tracer shader
+  there had been (`cache_shaders`).
+- **Left as the branch has it**: `find_layer` walks at most 12 sheets along a pixel's ray where
+  the code before could take some 64, which a sea seen at a low angle may exceed (Cosmic Cove's
+  pool does not: with 64 its pictures were the same). A paused build can be given up only by
+  closing the launcher, as a build waiting for the game could before.
+- **Of what the branch's text says**: `tools/excl.sh`, which its measurements name, is not in
+  the repository; the cold start's times were taken before the tracer's last shaders; that the
+  HD pack builder's cut layers give the same values to the bit was seen on one card with one
+  picture, and no test holds it; its measurements were made without the local build's
+  materials, lava and memory work, on one Radeon RX 7900 XT.
+
+What the pictures showed (Cosmic Cove's pool and Yoshi Star at 1920x1080, path traced with the
+HD pack, the same inputs: the build before the merge beside the merged one), put right here:
+
+- **Specks of light all over the water.** `find_layer` took the nearest sheet a query met and
+  stepped past it. The game draws a pool's water as several sheets in one place (what shows a
+  copy of the screen, the surface itself, its ripples), and the nearest to the query is any one
+  of them: where that one was the copy, or failed its alpha test, the others were never looked
+  at, the pixel got a sheet further back or none, and was lit as in the open. 4,036 pixels of
+  three pictures of the pool were more than 24 of 255 from what they were before the merge.
+  Every sheet as near as the one met is looked at now, in the order `before` has them: 58
+  pixels, which is what two runs of one build differ by. (The 12 sheets were not it: 64 changed
+  nothing.)
+- **The layer is traced for every pixel** (`LAYER_STEP` is 1, in uber.wgsl and trace.rs; the
+  branch has 2). For one pixel in four, the rows between the traced ones found no traced pixel
+  of a surface seen edge-on (the pool's far shore: a dashed line of light) nor round what stands
+  in the water: 432 pixels against the 58, for 0.11 ms less of the 2.44 ms a picture takes the
+  card. Given what a surface's slant puts between two rows, the gather took in the light of
+  other sheets (807). The gather stays, three pixels by three round each, for the edges of
+  shadows on such a surface. The picture comes first; the branch's rate is that one number.
+
+With both, and the pack's materials: Yoshi Star's pictures are what they were (no pixel of five
+pictures more than 24 off, at most 16 of two million more than 4), Cosmic Cove's within what
+two runs differ by (13 to 82 pixels a picture). The card's time for a picture went from 2.63 to
+2.56 ms in Cosmic Cove and from 2.21 to 2.19 ms in Yoshi Star (RTX 5090, no upscaler, the
+median of the last third of a minute's run, the game held at 60 pictures a second: what the
+branch gives at start-up, in the launcher and on other cards was not measured here).
+
 ## Graphics API
 
 The PC build renders with **Vulkan only**: no Direct3D, OpenGL or Metal path, and no API choice
@@ -2236,8 +2563,8 @@ throughout; 2 bounces at their size 59.5; 1920x1080 with DLSS Quality and 2 boun
   moves (and for all of it when the camera moves or a frame is interpolated), and a refit would
   need each frame's triangles matched to the last's. At a level's size (some 400 draws) a full
   build is a small part of the frame times below.
-- *Materials are the draws' own texture stages*, run where a ray meets a surface (the raster
-  shader's code, built again for the tracer), so textures, vertex colours and alpha tests are
+- *Materials are the draws' own texture stages*, run where a ray meets a surface (`stages_lean`,
+  the raster shader's `tev_combine` in less code: see the eleventh pass), so textures, vertex colours and alpha tests are
   the raster pass's, with no conversion of materials to keep in step.
 - *Lights are the game's own GX lights* of each draw, worked out as the console does (its
   attenuation, spotlights and diffuse functions); no lights are added. *Every surface is relit
@@ -2542,7 +2869,8 @@ throughout; 2 bounces at their size 59.5; 1920x1080 with DLSS Quality and 2 boun
   own) x part + reflection and glow light (for an unlit draw, own is nothing: all of its colour
   is light). A draw seen through (bit 20 of its flags) takes the part of the nearest surface
   seen through at the pixel where it is that surface (its distance in front of the camera, the
-  w its vertices give, within 3%); one further back is lit as that one where it is within 120
+  w its vertices give, within 3%; traced for every second pixel each way and gathered from those round
+  it, see the branch's tenth pass, swimming); one further back is lit as that one where it is within 120
   units of it (a blade of grass behind another), or half as the solid surface behind it where
   it is that near to it (grass on the ground), and as in the open otherwise (17 December:
   all of them as in the open, grass in a wall's shadow was lit but for its nearest blades).
@@ -2592,7 +2920,8 @@ throughout; 2 bounces at their size 59.5; 1920x1080 with DLSS Quality and 2 boun
   place),
   `SB4_PT_LIST=<records>` (the large draws once), `SB4_PT_FLIP=0`, `SB4_PT_LIGHT`, `SB4_PT_SKY`
   (gains), `SB4_PT_DENOISE=0`; to time and compare builds of the tracer, `SB4_TRACE_TIMER`,
-  `SB4_PT_SHADER`, `SB4_PT_SHADER_B`, `SB4_PT_CYCLE` and `SB4_PT_PATHS` (see the sixth pass).
+  `SB4_PT_SHADER`, `SB4_PT_SHADER_B`, `SB4_PT_CYCLE` and `SB4_PT_PATHS` (see the sixth pass), and
+  `SB4_PT_STATS=<folder>` (the registers and code of each pipeline, AMD: see the branch's eleventh pass).
   Since 17 December: `SB4_PT_DEBUG` 10 (how much each surface gives light of its own: green
   for all of it, blue for none), 11 (the colour it was told by), 12 (which way the relief
   faces), 13 (roughness red, metal green, hollows blue; 12 and 13 dark where nothing is told),
@@ -2725,6 +3054,12 @@ and 25 because they were small; all of them have copies now.
   and about 18k after. The model start-up is longer by the half-precision check (35 to 90 s with
   the card busy), which a build of the whole pack does not notice. From that, the whole pack
   takes about 50 minutes there, against 80.
+  Short dispatches (`nets/dispatch.rs`): every convolution and linear layer is cut into pieces of at most
+  1.7 billion multiply-adds, rows of the picture and tokens at a time, so that no dispatch of the card holds up the
+  windows that draw beside the builder for more than a few milliseconds (20 to 50 ms before; see *Launcher frame
+  times*). The values come out to the bit as before, in full and half precision (checked by drawing a test picture
+  with and without through `sb4-hd-pack raw`, in half precision with a temporary switch of it); a build of 200 textures takes 8 to 12 per cent longer, the first use of the
+  new shapes, and the frames of a launcher beside it over 25 ms are a quarter as many.
   Not done: persisting the tuning of the card's kernels between runs (the library needs a new
   crate for that), fewer distinct tile shapes (square tiles would cost a fifth more work), and
   tiles of small textures in one run (the card's per-run cost shows on the 64-texel ones, about
@@ -3572,6 +3907,83 @@ picture goes through `/tmp` and a move, but the save itself is written in place.
   `SB4_DIE_IN_SAVE=<n>` (the program ends in the middle of its nth save, written and not yet in
   place) the save is afterwards the one from before, the next start clears the copy away and the
   game reads the save.
+
+### Launcher frame times
+
+`sb4-launcher --frame-log <file.csv>` writes one line per frame (seconds since the start, milliseconds since the last
+frame began, milliseconds the frame's own work took on the drawing thread, the screen, how long a refresh was taken to
+be and who said so (`dwm`: the compositor, `mode`: the display mode of the screen the window is on, `none`: a sixtieth
+of a second), the time of day in milliseconds since 1970 (to lay beside another program's log), and which parts of the
+work took 0.5 ms or more); `--tour <seconds>` walks the screens unattended and `--start hd-build|check` starts the HD
+pack build or an update check, so that a window nobody touches can be timed. A run with a frame log is drawn as if seen
+(it is looked at in a window that may be covered). On a hidden desktop, idle, through every screen, with an update
+check, at the first start and beside a running game, the launcher draws every frame in 17 ms or less at 60 a second
+(its own work 0.5 ms at the median and 3 ms at most); the cargo build of the HD builder (16 jobs, below normal priority)
+costs no frame.
+
+**The refresh the launcher goes by.** `DwmGetCompositionTimingInfo` refuses a window that has not presented and one on a
+desktop the compositor does not draw (0x88980090 in every case tried without showing a window), and the launcher then
+paced itself at a sixtieth of a second on any screen: that is the likeliest reason a covered window of the first round,
+on the 175 Hz screen, also drew 60 a second (not proven for that run: it did not log the refresh). It now falls back to
+the refresh rate of the display mode of the screen the window is on (`mode`), which a hidden desktop gets too, so the
+launcher's own work at the owner's rate could be timed there: at 175 a second (period 5.714 ms) the work is 0.5 ms at the
+median, and the frames come 4.2 and 8.3 ms apart (mean 5.7): on this PC the compositor's own beat, `DwmFlush` with no
+window, is 4.17 ms (240 Hz, the portrait screen beside the primary one), and a present waits for it, so a 175 a second
+pace lands on that beat in twos and ones. What a window on the 175 Hz screen shows of that cannot be seen without a
+window on it, and none was shown: whether the compositor answers `DwmGetCompositionTimingInfo` for it (and what rate
+it says) is the first thing the new `period_ms`/`period_from` columns tell from the next run of a window that is shown.
+
+**The pace against Fifo presenting.** The frames are spaced by a timer, `Pacer`, and presented Fifo (two frames
+deep): a present waits for a free place, which a refresh frees. With frames spaced exactly a refresh apart and the
+rate told a hair off the panel's (the system gives whole hertz, panels run a hundredth off), a pace slower than the
+panel slides against the refreshes and leaves one without a new frame every `1/(error)` frames (a stand-in screen in
+the tests of `app.rs`: 2 in 30 s for 0.05 per cent, 14 for 0.3 per cent); a pace faster than the panel only fills the
+two places, and the presenting holds the frames back, so that none is missed and none is shown twice (Fifo never
+shows two on one refresh). The frames are therefore spaced `AHEAD_OF_REFRESH` (0.99) of a refresh apart where the
+launcher alone draws, and the screen sets the pace; beside a game (`refreshes_per_frame`) the timer alone holds the
+launcher back, as there is no refresh to wait for between its frames, and the share is a whole number of refreshes.
+Not measured on a screen (see above).
+
+**While the HD pack is built.** The builder's use of the card is what is left, and it is a matter of how long one
+dispatch of the card is: the compositor itself is hardly touched (`DwmFlush` without a window of ours: no gap over
+6.2 ms in 130 s of a build, two of 38 ms in the first seconds of a benchmark of the largest tile), but a window of
+another program that draws in the middle of a dispatch is delayed by the whole of it. Per tile size (the launcher's frames
+laid beside the builder's own trace by their time of day) the frames over 25 ms went with the tile area: 0.5 a second
+in tiles of 96x96 (a 64 ms tile), 5.5 to 7.7 in 160x160 and 160x288 tiles (116 and 320 ms), with no more of them for
+the cargo build, the processor priority or affinity, `tasks_max` or the length of the builder's submissions. The
+`cubecl-wgpu` setting `CUBECL_WGPU_MAX_TASKS` (compute tasks gathered in one submission, 32) was tried at 32, 8, 4, 2
+and 1 on the same 200 textures, one run each: the upscaling took 141, 147, 160, 177 and about 250 s (191 textures of 200
+by then), and the frames over 25 ms were 167, 164, 156, 154 and 119 (in 141 to 250 s): it makes the build slower for hardly fewer stalls, since each
+dispatch stays as long as it was. Resting the card for as long as it worked (waiting for it to finish every 4 or 8 ms of
+work and sleeping 2 to 8 ms) did the same: the same stalls per tile, 25 to 40 per cent more time. What the stalls were:
+with every layer waited for, one 3x3 convolution of 180 channels over a 160x160 tile is a single dispatch of 22 ms (7 of
+them per forward), a convolution of 64 channels over 320x320 (the network's upsampling) one of 53 ms, and the `MatmulEntry` kernels
+44 ms at most in a 288 tile; the launcher's present waits behind such a dispatch. `tools/hd-pack/src/nets/dispatch.rs`
+now cuts the layers: a convolution (padded once with the zeros it would add) a few rows of the picture at a time and a
+linear layer a few tokens at a time, each piece of at most 1.7 billion multiply-adds (`DISPATCH_MACS`, a few
+milliseconds; `SB4_HD_DISPATCH_MACS` changes it, 0 leaves layers whole). The cut by rows gives the networks' values
+to the bit (the three networks, full and half precision, a test picture of 160x160: 0 values of 1.2 million differ;
+plain against plain was also bit-equal in half precision), where cutting convolutions by output channels instead
+changed 14 per cent of DAT's values in half precision by up to 1.2/255 (the card picks another kernel for another
+shape); it is quicker, too (a DAT forward of a 160x160 tile 0.64 s, 0.58 s cut). Measured the same way on 200
+textures (launcher on its tour at 175 a second on the hidden desktop, whole against cut layers, alternating, two runs
+each): the upscaling took 143 and 134 s whole, 155 and 150 s cut (8 to 12 per cent more, most of it the first use of
+the new shapes: in the tiles themselves the cut layers were quicker); frames over 25 ms 385 and 365 whole, 92 and 97 cut
+(2.7 a second, 0.6), over 50 ms 133 and 141, 15 and 17, the slowest 175 and 154 ms, 79 and 75, p99 of the frame interval
+41.7 and 16.7 ms. In the steady tiles (a 100 texture run with the builder's trace beside the log) no frame went over
+21 ms (93 over 25 ms before). Not cut: the attention's matmuls (about 8 ms), the loading of the networks (30 s at the
+start of a build, 150 to 190 frames over 25 ms as before) and the first use of each tile shape (compiling and tuning
+kernels, a few seconds each, the rest of the stalls).
+
+**A game and a build at once.** On the owner's settings (Cosmic Cove, path tracing, HD, frame interpolation, 175 a second
+without a build, two runs each, alternating): the game runs 59.9 game frames a second and 175 pictures a second with
+no gap over 12 ms; with the builder on the card, 59.5 game frames a second, 1.00 picture per game frame (60 a second:
+the frames between are left out, since a picture costs the card 7.5 to 9 ms instead of 3) and 22 to 23 gaps over 33 ms,
+up to 182 ms. So the launcher stops a build when the game starts (`State::hd_pause_for_game`: any program of the
+game, also one it did not start) and goes on at the game's end, as a build asked for while a game runs waits
+(`hd.waiting`); what the build made is kept, and the loading of its networks and the texture in the making are done
+again. The row says so (`The build is paused while the game runs ...`, in the three languages). A build the player
+stopped stays stopped, and the cargo build of the builder is not stopped (it does not use the card).
 
 ## Settings menu in the game
 
@@ -4555,10 +4967,28 @@ errors.
   processors, 3 to 8) make them, three at once and those most wanted first, into a pipeline cache
   they share, apart from the drawing thread's so that it never waits for theirs. The generic ones for the kinds of
   draw the game makes (`renderer.rs`, `KINDS`) are made first of all and on every thread, as a draw has to
-  wait for its own; one that no thread has begun yet is made by the drawing thread itself. All are kept in
+  wait for its own; one that no thread has begun yet is made by the drawing thread itself. A kind that is not in `KINDS`
+  is made there when its first draw shows (0.3 to 1.2 s with the driver's own cache cold: seen on 17 December in Starship
+  Mario's arrival, blend `0x289`, and in Rightside Down, constant-alpha `0x819`, both added since; on 18 December six more, from the
+  31 galaxies from Kachikochi Lava on, the eight world maps and scenarios 2 and 3 of five big galaxies, 0.3 to 0.4 s each, `0x1a9`, `0x589`,
+  `0x109`, and the constant-alpha `0x111`, `0x179` and `0x639`); with `--frame-log` the
+  log prints each as `[render] pipeline made on the drawing thread` with its key, which is what to add. All are kept in
   `pipelines.bin` beside the settings file, for this device, driver and shader only, written as the
   game ends. Should the drawing thread still stand still for longer than 0.4 s, `watch.rs` writes down
-  in the log what it was doing, and whether the whole program stood still with it. WGSL has no
+  in the log what it was doing, and whether the whole program stood still with it. **The first start with the driver's
+  cache cold (18 December, Radeon RX 7900 XT, a new program name and no `pipelines.bin`; the owner's case after a driver
+  update, and every player's after an update of ours)** stood still for 6.0 s in the first 20 s (1.0 to 1.3 s a pipeline,
+  seven of them one after the other on the drawing thread, as the pool began its 150 in the order of `KINDS`) and for
+  1.3 s at the first traced picture. Now the pool is told what the first pictures ask for (`FIRST` in `renderer.rs`, in
+  the order they ask; a pipeline's place is `ahead_rank`): they are made first, side by side, and the drawing thread waits
+  for them (the log says which, with `--frame-log`: `[render] waited N ms for the pipeline`). The 1.3 s was the driver
+  making its own programs that build acceleration structures as the first build is recorded (0.8 s the bottom level,
+  0.45 s the top's): `trace.rs` `warm_up` has it build one of each kind on a thread of its own, in a command buffer that is
+  never submitted, as the tracer is made. The tracer's pipelines now go into the pool's pipeline cache too (they were made
+  with none). Cold start, three runs each: stood still 5.2 to 6.0 s before, 1.7 s after; the first picture at 2.1 to 2.5 s
+  before and 1.6 s after; no stand-still at the first traced picture (1.25 to 1.39 s before, under 40 ms after). What is
+  left is the first pipelines' own compile time (about 1 s with eight of them side by side and the upscaler's own) and the
+  few kinds not in `FIRST`. WGSL has no
   such constants in naga's SPIR-V writer, so `tools/shaders` makes them out of marked private
   variables, and marks the arithmetic `NoContraction`, so that folding cannot change rounding:
   pictures are the same bit for bit either way. `SB4_PIPELINES=generic` leaves them out, and
