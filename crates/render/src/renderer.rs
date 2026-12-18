@@ -7324,7 +7324,9 @@ impl Renderer {
         // The game's own shadows, not drawn where the light is traced. (Other volumes are drawn
         // as they are, with the colour added by their alpha: taking them for shadows, the line
         // under Yoshi's aiming arrow was added over the whole of its box.)
-        // (Draws of one model share its blocks: what comes of them is worked out once.)
+        // (Draws of one model share its blocks: what comes of them is worked out once. And from the
+        // frame's own words, which are there to read: a model does not turn inside out, or go to
+        // the eye, between two game frames, and blended words each cost a search.)
         let mut mirrored_blocks: FastMap<(u32, u32), bool> = FastMap::default();
         let mut centred_blocks: FastMap<u32, bool> = FastMap::default();
         let (shadows, cut) = game_shadows(shading(&frame.commands));
@@ -7353,7 +7355,7 @@ impl Renderer {
             // the light traced reflects the scene for real. Of the 3D scene alone: the
             // interface's may be drawn flat with any matrix.)
             let b = blocks.and_then(|b| b.get(i)).copied().unwrap_or(draw.blocks);
-            if xf_word(&b, consts, blended, 0x26) == Some(0) && *mirrored_blocks.entry((b.matrices, b.xf_regs)).or_insert_with(|| mirrored(&b, consts, blended)) {
+            if xf_word(&b, consts, blended, 0x26) == Some(0) && *mirrored_blocks.entry((draw.blocks.matrices, draw.blocks.xf_regs)).or_insert_with(|| mirrored(&draw.blocks, consts, None)) {
                 left[7] += 1;
                 mirrors.push(i);
                 continue;
@@ -7405,7 +7407,7 @@ impl Renderer {
             let (Some(p0), Some(p1), Some(p2), Some(p3)) = (xf(0x20), xf(0x21), xf(0x22), xf(0x23)) else { continue };
             let camera = [s.viewport[0], s.viewport[1], s.viewport[2], s.viewport[3], p0, p1, p2, p3];
             let solid = s.depth & 1 != 0 && s.depth >> 4 & 1 != 0;
-            let centred = *centred_blocks.entry(b.matrices).or_insert_with(|| centred_on_eye(&b, consts, blended));
+            let centred = *centred_blocks.entry(draw.blocks.matrices).or_insert_with(|| centred_on_eye(&draw.blocks, consts, None));
             // (What is seen through or glows round the camera, a sky's clouds or sun, is drawn as
             // it is.)
             // (Nor at all with `SB4_PT_DEBUG` 128, to time them: see `trace::Options::debug`.)
