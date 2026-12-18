@@ -131,16 +131,17 @@ pub fn shell_line(command: &[String]) -> String {
 pub fn plan(facts: &Facts) -> Plan {
     let mut notes = Vec::new();
     if facts.steamos {
-        notes.push("This is SteamOS. Its system files are read-only and an update wipes what is put into them, so nothing is installed into the system: what building needs is downloaded into FaceShip's own folder, and no password is asked.".to_string());
+        notes.push("This is SteamOS: its system files are read-only, and an update wipes what is put into them. Setup puts what building needs into FaceShip's own folder instead.".to_string());
     } else if facts.immutable {
-        notes.push("This system's files are read-only (it boots from an image), so nothing is installed into the system: what building needs is downloaded into FaceShip's own folder, and no password is asked.".to_string());
+        notes.push("This system's files are read-only (it boots from an image). Setup puts what building needs into FaceShip's own folder instead.".to_string());
     }
     let toolchain = facts.compiler.is_err();
     if let Err(why) = &facts.compiler {
-        let why = why.lines().next().filter(|line| !line.is_empty()).unwrap_or("none was found");
-        let size = format!("about {} MB, {:.1} GB on the drive", crate::toolchain::download_mb(), crate::toolchain::DISK_GB);
+        // The compiler's own words can be a long line; what it downloads, how large it is and
+        // that no password is asked are said once, where the installs are listed.
+        let why = short(why.lines().next().filter(|line| !line.is_empty()).unwrap_or("none was found"), 90);
         if facts.supported_processor {
-            notes.push(format!("No C compiler that works ({why}). FaceShip downloads its own, Zig {} from ziglang.org ({size}), into its folder: no password is needed.", crate::toolchain::ZIG_VERSION));
+            notes.push(format!("No C compiler that works here ({why}): setup downloads its own, Zig {}, from ziglang.org.", crate::toolchain::ZIG_VERSION));
         } else {
             notes.push(format!("No C compiler that works ({why}), and FaceShip has no toolchain of its own for this processor: install one with your system's packages (README.md, \"Building on Linux\")."));
         }
@@ -159,16 +160,30 @@ pub fn plan(facts: &Facts) -> Plan {
     };
     let sdl = !facts.sdl && facts.supported_processor;
     if sdl {
-        notes.push("SDL 3 is not installed (3.2 or newer is needed). FaceShip takes Debian's build of it (under 1 MB), unpacks it beside the programs, and needs no password.".to_string());
+        // An SDL 3 older than 3.2 is installed, or none: either way the one the game needs is not.
+        let note = if packages.iter().any(|(want, _)| *want == Want::Sdl) {
+            "SDL 3.2 or newer is not installed. Where your system's package does not give it, setup takes Debian's build of it and puts it beside the programs."
+        } else {
+            "SDL 3.2 or newer is not installed: setup takes Debian's build of it and puts it beside the programs."
+        };
+        notes.push(note.to_string());
     }
     if !facts.vulkan {
         if packages.is_empty() {
-            notes.push("The Vulkan loader (libvulkan.so.1) is not installed, and cannot be installed from here. Building does not need it, but the game does not start without it: install it with your system's packages (README.md, \"Building on Linux\").".to_string());
+            notes.push("The Vulkan loader (libvulkan.so.1) is missing and cannot be installed from here: the build goes on, but the game does not start until you install it with your system's packages (README.md, \"Building on Linux\").".to_string());
         } else {
-            notes.push("The Vulkan loader (libvulkan.so.1) is not installed. It comes from your system's packages, with your password. If that is not given, the build goes on, and the game does not start until it is installed.".to_string());
+            notes.push("The Vulkan loader (libvulkan.so.1) is not installed: it comes from your system's packages, with your password. Without it the build goes on, and the game does not start until it is installed.".to_string());
         }
     }
     Plan { toolchain, sdl, packages, elevate: facts.elevate, notes }
+}
+
+/// `text`, cut after `most` characters where it is longer.
+fn short(text: &str, most: usize) -> String {
+    if text.chars().count() <= most {
+        return text.to_string();
+    }
+    format!("{}…", text.chars().take(most).collect::<String>().trim_end())
 }
 
 /// Finds the facts on this system.
@@ -279,8 +294,13 @@ mod tests {
         let deck = Facts { compiler: Err("cc: No such file or directory".into()), manager: Some(Manager::Pacman), elevate: Some(Elevate::Pkexec), ..facts(STEAMOS) };
         let got = plan(&deck);
         assert!(got.toolchain && !got.sdl && got.packages.is_empty());
-        assert!(got.notes[0].starts_with("This is SteamOS") && got.notes[0].contains("no password"));
+        assert!(got.notes[0].starts_with("This is SteamOS") && got.notes[0].contains("FaceShip's own folder"));
         assert!(got.notes.iter().any(|note| note.contains("downloads its own")));
+        // Each thing is said once: where it all goes by the first note, and what is downloaded,
+        // its size and that no password is asked where the installs are listed, not here.
+        assert_eq!(got.notes.len(), 2);
+        assert!(!got.notes.iter().any(|note| note.contains("password") || note.contains("MB")), "{:?}", got.notes);
+        assert!(!got.notes[1].contains("folder"), "{}", got.notes[1]);
         // Even with the Vulkan loader missing, SteamOS is not written to.
         let without = Facts { vulkan: false, ..deck };
         assert!(plan(&without).packages.is_empty());
@@ -320,6 +340,26 @@ mod tests {
         let got = plan(&nobody);
         assert!(got.packages.is_empty());
         assert!(got.notes.iter().any(|note| note.contains("cannot be installed from here")));
+    }
+
+    #[test]
+    fn the_notes_stay_short_whatever_the_compiler_said() {
+        // A compiler that is there and fails says a long line: the note keeps its start.
+        let long = format!("/usr/bin/ld: cannot find crt1.o: {}", "No such file or directory ".repeat(12));
+        let bazzite = Facts { immutable: true, compiler: Err(long), vulkan: false, sdl: false, ..facts(ARCH) };
+        let notes = plan(&bazzite).notes;
+        assert_eq!(notes.len(), 4);
+        for note in &notes {
+            assert!(note.chars().count() <= 215, "{} characters: {note}", note.chars().count());
+        }
+        assert!(notes[1].contains("cannot find crt1.o") && notes[1].contains('…') && notes[1].ends_with("from ziglang.org."));
+        assert_eq!(short("as it is", 90), "as it is");
+        assert_eq!(short("one two three", 8), "one two…");
+        // An SDL 3 that is too old is not "not installed": the one the game needs is.
+        assert!(notes[2].starts_with("SDL 3.2 or newer is not installed: setup takes Debian's build"));
+        // Where the system's package is tried first, the note says so.
+        let ubuntu = Facts { sdl: false, manager: Some(Manager::Apt), elevate: Some(Elevate::Sudo), ..facts(UBUNTU) };
+        assert!(plan(&ubuntu).notes[0].contains("Where your system's package does not give it"));
     }
 
     #[test]

@@ -229,6 +229,9 @@ pub fn run(args: &Args, alone: bool) -> AnyResult<()> {
         need += GAME_GB;
     }
     need += installs.iter().map(Install::gb).sum::<f64>();
+    if installs.iter().any(Install::is_microsoft) {
+        need += build_tools_gb(&root);
+    }
     if let Some(free) = build::free_space_gb(&root)
         && free < need
     {
@@ -598,7 +601,9 @@ fn find_game(args: &Args, ask: &Ask, root: &Path) -> AnyResult<Game> {
     loop {
         let question = "Drag your disc image (ISO, WBFS, CISO, WIA or RVZ) or extracted game folder into this window, then press Enter:";
         let Some(typed) = ask.line(question) else {
-            return Err("no copy of the game was found: put your disc image beside this program and run it again, or give it as `sb4 setup <disc image>`".into());
+            // By this program's own file name: a player of a release has no `sb4`.
+            let program = std::env::current_exe().ok().and_then(|exe| exe.file_name().map(|name| name.to_string_lossy().into_owned())).unwrap_or_else(|| "sb4".into());
+            return Err(format!("no copy of the game was found: put your disc image beside this program and run it again, or start it from a terminal as `{program} setup <disc image>`").into());
         };
         if typed.is_empty() {
             return Err("setup stopped: no game was given".into());
@@ -824,6 +829,62 @@ pub(crate) fn planned_installs() -> AnyResult<Needs> {
     plan_installs(&Ask { can: false, agreed: true })
 }
 
+impl Needs {
+    /// Each install as setup's window lists it: its words, whether it accepts Microsoft's licence,
+    /// and the room it takes where FaceShip goes, in gigabytes.
+    #[cfg(feature = "gui")]
+    pub(crate) fn listed(&self) -> Vec<(String, bool, f64)> {
+        // Linux, where the system's package for SDL 3 is asked for too: the download is then what
+        // is done if that package does not give it, and is said so (not as a second SDL 3, with
+        // no password, under one with a password).
+        #[cfg(target_os = "linux")]
+        let packaged_sdl = self.list.iter().any(|install| matches!(install, Install::Packages { commands, .. } if commands.iter().any(|(want, _)| *want == crate::linux::Want::Sdl)));
+        self.list
+            .iter()
+            .map(|install| {
+                let words = match install {
+                    #[cfg(target_os = "linux")]
+                    Install::Sdl if packaged_sdl => "Debian's SDL 3 where that package does not give it (under 1 MB, no password)".to_string(),
+                    other => other.describe(),
+                };
+                (words, install.is_microsoft(), install.gb())
+            })
+            .collect()
+    }
+}
+
+/// What Microsoft's C++ tools take, in gigabytes, as `Install::describe` says it.
+const BUILD_TOOLS_GB: f64 = 5.0;
+
+/// What Microsoft's C++ tools take of the drive that holds `root`. They go where Visual Studio
+/// does, on the system's drive, wherever FaceShip goes: they count where that is the same drive.
+pub(crate) fn build_tools_gb(root: &Path) -> f64 {
+    #[cfg(windows)]
+    {
+        let system = std::env::var_os("ProgramFiles(x86)").or_else(|| std::env::var_os("SystemDrive")).map(PathBuf::from);
+        if let (Some(here), Some(there)) = (drive_of(root), system.as_deref().and_then(drive_of))
+            && here == there
+        {
+            return BUILD_TOOLS_GB;
+        }
+    }
+    let _ = root;
+    0.0
+}
+
+/// The letter of the drive a path is on.
+#[cfg(windows)]
+fn drive_of(path: &Path) -> Option<u8> {
+    use std::path::{Component, Prefix};
+    match std::path::absolute(path).ok()?.components().next()? {
+        Component::Prefix(prefix) => match prefix.kind() {
+            Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => Some(letter.to_ascii_uppercase()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 impl Install {
     /// What this install is, in a few words, with its size.
     #[cfg_attr(not(feature = "gui"), allow(dead_code))]
@@ -851,7 +912,8 @@ impl Install {
         }
     }
 
-    /// What this takes on the drive, in gigabytes, with a margin.
+    /// What this takes on the drive FaceShip goes on, in gigabytes, with a margin. Microsoft's
+    /// tools go on the system's drive, which may be another: see `build_tools_gb`.
     pub(crate) fn gb(&self) -> f64 {
         match self {
             Install::Rust => RUST_GB,
@@ -865,8 +927,8 @@ impl Install {
         }
     }
 
-    /// Whether installing this accepts Microsoft's licence.
-    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+    /// Whether this is Microsoft's: installing it accepts Microsoft's licence, and it goes on
+    /// the system's drive.
     pub(crate) fn is_microsoft(&self) -> bool {
         #[cfg(windows)]
         if matches!(self, Install::BuildTools | Install::CppIntoVisualStudio { .. }) {
@@ -1073,7 +1135,7 @@ fn plan_rust(ask: &Ask) -> AnyResult<Option<Install>> {
     }
     say(
         "Rust, the language FaceShip is written in, is needed to build it. Its installer, rustup, comes from rust-lang.org: \
-         it puts Rust in your user folder (about 1 GB) and adds it to your PATH.",
+         it puts Rust in your home folder (about 1 GB) and sets your terminal up to find it.",
     );
     if !ask.install("Install Rust now?") {
         return Err("Rust is needed to build the game: install it from https://rustup.rs and run setup again".into());
@@ -1433,8 +1495,8 @@ fn plan_build_tools(ask: &Ask) -> AnyResult<Option<Install>> {
         let workload = if build_tools { "Microsoft.VisualStudio.Workload.VCTools" } else { "Microsoft.VisualStudio.Workload.NativeDesktop" };
         say(&format!(
             "Visual Studio is installed ({path}) without its C++ tools, which the game is compiled with. Its installer can add \
-             them (\"Desktop development with C++\", a few GB), and where it does not, Microsoft's installer of the Build \
-             Tools is downloaded and does; Windows asks to let it make changes. {licence}"
+             them (\"Desktop development with C++\", a few GB). If it does not, Microsoft's installer of the Build Tools is \
+             downloaded and adds them. Windows asks to let it make changes. {licence}"
         ));
         if !ask.install("Add them now?") {
             return Err(cpp_by_hand().into());
@@ -1589,10 +1651,10 @@ pub(crate) fn missing_to_play(root: &Path) -> Option<String> {
     {
         let beside = root.join("game").join("target").join("release").join("libSDL3.so.0");
         if !crate::libs::system_sdl_version().is_some_and(|version| version >= crate::libs::SDL_OLDEST) && !beside.exists() {
-            return Some("the game needs SDL 3.2 or newer, which is not installed, and could not be downloaded. Run setup again with a network connection, or install your system's SDL 3 package (README.md, \"Building on Linux\"), then start the launcher.".into());
+            return Some("the game needs SDL 3.2 or newer, which this system does not have and which could not be downloaded. Run setup again with a network connection, or install your system's SDL 3 package (README.md, \"Building on Linux\"), then start the launcher.".into());
         }
         if !crate::libs::system_has("libvulkan.so.1") {
-            return Some("the Vulkan loader (libvulkan.so.1) is not installed. Install it with your system's packages (SteamOS has it already; Ubuntu: libvulkan1; Fedora: vulkan-loader), then start the launcher.".into());
+            return Some("the Vulkan loader (libvulkan.so.1) is not installed. Install it with your system's packages (Ubuntu: libvulkan1; Fedora: vulkan-loader; Arch: vulkan-icd-loader), then start the launcher.".into());
         }
     }
     #[cfg(target_os = "macos")]
@@ -2100,6 +2162,21 @@ mod tests {
         assert_eq!(names, ["FaceShip.lnk"], "{said}");
         assert!(said.contains("kept") && desktop.join("FaceShip.lnk").exists(), "the one to another copy stays: {said}");
         std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn microsofts_tools_count_where_faceship_goes_on_the_systems_drive() {
+        let system = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from).and_then(|dir| drive_of(&dir)).expect("Windows has a Program Files folder on a drive");
+        let on_it = PathBuf::from(format!("{}:\\Users\\Someone\\FaceShip", system as char));
+        assert_eq!(build_tools_gb(&on_it), BUILD_TOOLS_GB);
+        assert_eq!(build_tools_gb(Path::new(&format!("{}:\\", (system as char).to_ascii_lowercase()))), BUILD_TOOLS_GB);
+        // Another drive: the tools take none of its room.
+        let other = if system == b'Q' { 'R' } else { 'Q' };
+        assert_eq!(build_tools_gb(Path::new(&format!("{other}:\\Games\\FaceShip"))), 0.0);
+        assert_eq!(drive_of(Path::new(r"\\server\share\FaceShip")), None);
+        assert!(Install::BuildTools.is_microsoft() && !Install::Rust.is_microsoft());
+        assert!(Install::BuildTools.describe().contains(&format!("about {BUILD_TOOLS_GB:.0} GB")));
     }
 
     #[test]

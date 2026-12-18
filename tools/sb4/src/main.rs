@@ -65,8 +65,10 @@ USAGE:
                                                   are for Windows; macOS has no icons in its programs
                                                   (the app has one); on Linux the icons are PNG files
                                                   beside the programs, the game uses the system's
-                                                  SDL 3, and the launcher is put in the desktop's app
-                                                  menu (not with --no-desktop).
+                                                  SDL 3 where it is 3.2 or newer (else Debian's,
+                                                  downloaded and put beside the game), and the
+                                                  launcher is put in the desktop's app menu (not
+                                                  with --no-desktop).
                                                   The HD pack (about 50 minutes on a fast graphics card)
                                                   and each kit (NVIDIA DLSS with Ray Reconstruction,
                                                   276 MB; AMD FSR; Intel XeSS) are the player's choice:
@@ -93,21 +95,25 @@ USAGE:
                                                   ask about
   sb4 app [extracted-dir]                         Make the macOS app alone, target/release/FaceShip.app,
                                                   from the launcher and the game as built: both
-                                                  programs, the Vulkan loader, MoltenVK and SDL from
-                                                  Homebrew (brew install vulkan-loader molten-vk
-                                                  sdl3), and the ship from the game's files as the
-                                                  icon (default folder: extracted); signed ad hoc
+                                                  programs, MoltenVK and SDL (Homebrew's, or the
+                                                  ones setup downloaded into sdl/), the Vulkan
+                                                  loader where Homebrew has it, and the ship from
+                                                  the game's files as the icon (default folder:
+                                                  extracted); signed ad hoc
   sb4 kits [--dir <dir>] [--all | <kit>...] [--list]
                                                   Fetch the upscaler kits alone (default folder:
                                                   hd/kits); --list lists them and their sizes
   sb4 hd-pack [extracted-dir] [--model <name>] [--limit <n>]
                                                   Make or update the HD texture pack (hd/pack) alone:
                                                   every texture upscaled 4x per side on the GPU
-  sb4 sdl                                         Put SDL3.dll beside the game alone (Windows): the
-                                                  official SDL release, downloaded once into sdl/,
-                                                  for PlayStation and Switch pads' motion, touchpad
-                                                  and vibration. On macOS it copies Homebrew's
-                                                  libSDL3.dylib (brew install sdl3) instead
+  sb4 sdl                                         Put SDL's library beside the game alone, for
+                                                  PlayStation and Switch pads' motion, touchpad and
+                                                  vibration. Windows: SDL3.dll from the official SDL
+                                                  release, downloaded once into sdl/. macOS:
+                                                  Homebrew's libSDL3.dylib (brew install sdl3), or
+                                                  else SDL's own, downloaded. Linux: nothing where
+                                                  the system has SDL 3.2 or newer, else Debian's
+                                                  libSDL3.so.0, downloaded
   sb4 toolchain                                   Linux: make sure of a C compiler alone, as a build
                                                   does first: the system's where it works, else
                                                   FaceShip's own (Zig, from ziglang.org, checked
@@ -365,7 +371,7 @@ fn require_game(found: &str, what: &str) -> AnyResult<()> {
     if found == GAME_ID {
         return Ok(());
     }
-    Err(format!("{what} is the game {found}, but FaceShip is made for {GAME_ID} only; use a copy of {GAME_ID}").into())
+    Err(format!("{what} is not Super Mario Galaxy 2 (USA): its game code is {found}, and FaceShip is made for {GAME_ID} only").into())
 }
 
 /// Checks the game's ID in `sys/boot.bin` of an extracted folder (or beside a `main.dol` given

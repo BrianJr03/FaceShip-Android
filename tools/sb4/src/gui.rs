@@ -126,7 +126,7 @@ struct Needs {
 
 fn scan() -> Scan {
     let installs = setup::planned_installs()
-        .map(|needs| Needs { list: needs.list.iter().map(|install| (install.describe(), install.is_microsoft(), install.gb())).collect(), notes: needs.notes })
+        .map(|needs| Needs { list: needs.listed(), notes: needs.notes })
         .map_err(|e| capital(&e.to_string()));
     Scan { games: setup::found_games(), installs, nvidia: sb4_hd::choices::nvidia_card() }
 }
@@ -221,7 +221,11 @@ struct Setup {
 /// the rest, and by how much the rest is taller than that room (it scrolls then).
 #[derive(Clone, Copy)]
 struct Laid {
+    // The two rooms are what the tests look at: that the buttons have theirs, and that the
+    // rest ends over it. The window itself needs only `over`.
+    #[cfg_attr(not(test), allow(dead_code))]
     bottom: egui::Rect,
+    #[cfg_attr(not(test), allow(dead_code))]
     rest: egui::Rect,
     over: f32,
 }
@@ -357,8 +361,9 @@ impl Setup {
             Some(Err(e)) => return Some(e.clone()),
             Some(Ok(_)) => {}
         }
-        if let Err(e) = &self.root {
-            return Some(e.clone());
+        if self.root.is_err() {
+            // What is wrong with it is said in full where the folder is shown.
+            return Some("Choose another folder first.".into());
         }
         if self.have_game {
             return None;
@@ -380,6 +385,10 @@ impl Setup {
         }
         if let Some(Ok(needs)) = &self.installs {
             need += needs.list.iter().map(|(_, _, gb)| gb).sum::<f64>();
+            // Microsoft's tools go on the system's drive: they count where FaceShip goes there too.
+            if needs.list.iter().any(|(_, microsoft, _)| *microsoft) {
+                need += setup::build_tools_gb(root);
+            }
         }
         Some((need, build::free_space_gb(root)))
     }
@@ -452,7 +461,7 @@ impl Setup {
         } else {
             progress.error.as_deref().map(capital).unwrap_or_else(|| "Setup stopped with an error: the details below say what happened.".into())
         };
-        let note = if ok { root.as_deref().and_then(setup::missing_to_play) } else { None };
+        let note = if ok { root.as_deref().and_then(setup::missing_to_play).map(|note| capital(&note)) } else { None };
         if ok && let Some(root) = &root {
             setup::remember_folder(root);
         }
@@ -586,7 +595,7 @@ impl Setup {
         let (line, colour) = match &not_ready {
             Some(why) if self.installs.is_none() => (why.clone(), DIM),
             Some(why) => (why.clone(), WARN),
-            None => (time_line(self.wanted.hd), DIM),
+            None => (time_line(self.wanted.hd, matches!(&self.installs, Some(Ok(needs)) if !needs.list.is_empty())), DIM),
         };
         // The line is laid out first, in the room the button leaves, so that the row is as tall
         // as the taller of the two and both sit in its middle.
@@ -601,11 +610,8 @@ impl Setup {
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.label(line));
         });
         if let Some((need, free)) = self.space {
-            let line = match free {
-                Some(free) if free < need => RichText::new(format!("Needs about {need:.0} GB of space, and only {free:.0} GB is free there.")).color(WARN),
-                Some(free) => RichText::new(format!("Needs about {need:.0} GB of space ({free:.0} GB free).")).color(DIM),
-                None => RichText::new(format!("Needs about {need:.0} GB of space.")).color(DIM),
-            };
+            let (text, short) = space_line(need, free);
+            let line = RichText::new(text).color(if short { WARN } else { DIM });
             ui.add_space(2.0);
             ui.add(egui::Label::new(line.small()).wrap());
         }
@@ -687,12 +693,12 @@ impl Setup {
             }
         });
 
-        card(ui, "Install to", |ui| {
+        card(ui, "Where FaceShip goes", |ui| {
             path_row(ui, &self.folder.display().to_string(), || *action = Some(Action::Pick(Pick::Folder)));
             match &self.root {
                 Ok((root, false)) => {
                     let _ = root;
-                    ui.label(RichText::new("A git checkout of FaceShip: it is built as it is.").small().color(DIM));
+                    ui.add(egui::Label::new(RichText::new("This folder already holds FaceShip's source: it is built where it is.").small().color(DIM)).wrap());
                 }
                 Ok((root, true)) if *root != self.folder => {
                     ui.add(egui::Label::new(RichText::new(format!("That folder has other things in it, so FaceShip goes in {}.", root.display())).small().color(DIM)).wrap());
@@ -707,7 +713,7 @@ impl Setup {
 
         card(ui, "Extras", |ui| {
             let mut wanted = self.wanted;
-            ui.checkbox(&mut wanted.hd, "HD texture pack").on_hover_text(capital(sb4_hd::choices::HD_TIME));
+            ui.checkbox(&mut wanted.hd, "HD texture pack").on_hover_text(format!("{}.", capital(sb4_hd::choices::HD_TIME)));
             ui.add(egui::Label::new(RichText::new("Sharper textures, made on your graphics card: about 50 minutes more on a fast one.").small().color(DIM)).wrap());
             if build::KITS {
                 ui.horizontal_wrapped(|ui| {
@@ -754,18 +760,20 @@ impl Setup {
         if let Some(Ok(needs)) = &self.installs
             && (!needs.list.is_empty() || !needs.notes.is_empty())
         {
-            card(ui, if needs.list.is_empty() { "On this system" } else { "Installed first" }, |ui| {
+            card(ui, if needs.list.is_empty() { "On this system" } else { "Setup installs first" }, |ui| {
                 if !needs.list.is_empty() {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        let names: Vec<&str> = needs.list.iter().map(|(what, _, _)| what.as_str()).collect();
-                        ui.label(capital(&format!("{}.", names.join(", "))));
-                        if needs.list.iter().any(|(_, microsoft, _)| *microsoft) {
-                            ui.label(RichText::new(" Installing accepts ").small().color(DIM));
+                    // Each on its own line: their words have commas of their own.
+                    for (what, _, _) in &needs.list {
+                        ui.add(egui::Label::new(capital(what)).wrap());
+                    }
+                    if needs.list.iter().any(|(_, microsoft, _)| *microsoft) {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            ui.label(RichText::new("Installing Microsoft's tools accepts ").small().color(DIM));
                             ui.hyperlink_to(RichText::new("Microsoft's licence").small(), setup::MICROSOFT_LICENCE);
-                            ui.label(RichText::new(" for them.").small().color(DIM));
-                        }
-                    });
+                            ui.label(RichText::new(".").small().color(DIM));
+                        });
+                    }
                 }
                 for note in &needs.notes {
                     ui.add(egui::Label::new(RichText::new(note).small().color(DIM)).wrap());
@@ -787,7 +795,7 @@ impl Setup {
                 .rect;
             above(ui, bottom, |ui| {
                 let Some(work) = &self.work else { return };
-                self.header(ui, if self.stopping { "Stopping…" } else { "Setting up: this takes a while, and you can use your PC meanwhile" });
+                self.header(ui, if self.stopping { "Stopping…" } else { "This takes a while: you can use your PC meanwhile" });
                 let progress = work.progress.lock().unwrap();
                 card(ui, "Progress", |ui| {
                     ui.horizontal(|ui| {
@@ -841,8 +849,11 @@ impl Setup {
             above(ui, bottom, |ui| {
                 if finished.ok {
                     self.header(ui, "Setup is finished");
-                    card(ui, "Ready", |ui| {
-                        ui.add(egui::Label::new(RichText::new("✔  FaceShip is ready to play.").size(20.0).strong().color(GOOD)).wrap());
+                    card(ui, if finished.note.is_none() { "Ready" } else { "One thing is missing" }, |ui| {
+                        // Ready is said only where it is so: with something still missing, Play
+                        // cannot be pressed, and the line under this one says what to do.
+                        let (line, colour) = if finished.note.is_none() { ("✔  FaceShip is ready to play.", GOOD) } else { ("FaceShip is built, but it cannot start yet.", WARN) };
+                        ui.add(egui::Label::new(RichText::new(line).size(20.0).strong().color(colour)).wrap());
                         if finished.took > Duration::ZERO {
                             ui.label(RichText::new(format!("Set up in {}.", clock(finished.took))).color(DIM));
                         }
@@ -1113,9 +1124,27 @@ fn log_view(ui: &mut egui::Ui, log: &[String], open: bool) {
     });
 }
 
-/// How long the work takes, as the line beside Install says it.
-fn time_line(hd: bool) -> String {
-    if hd { "About 15 minutes, and about 50 more for the HD pack.".into() } else { "About 15 minutes the first time.".into() }
+/// The drive space setup needs and what is free where FaceShip goes, as the line over Install says
+/// them, and whether that is too little. What is needed is rounded up and what is free down, so
+/// that too little never reads as "needs 10 GB, and only 10 GB is free".
+fn space_line(need: f64, free: Option<f64>) -> (String, bool) {
+    let need_shown = need.ceil();
+    match free {
+        Some(free) if free < need => (format!("Needs about {need_shown:.0} GB of space, and only {:.0} GB is free where FaceShip goes.", free.floor()), true),
+        Some(free) => (format!("Needs about {need_shown:.0} GB of space ({:.0} GB free).", free.floor()), false),
+        None => (format!("Needs about {need_shown:.0} GB of space."), false),
+    }
+}
+
+/// How long the work takes, as the line beside Install says it: the build, what is installed
+/// before it (`installs`), and the HD pack (`hd`), whose time is a fast graphics card's.
+fn time_line(hd: bool, installs: bool) -> String {
+    match (hd, installs) {
+        (false, false) => "About 15 minutes the first time.".into(),
+        (false, true) => "About 15 minutes, and more for what is installed first.".into(),
+        (true, false) => "About 15 minutes, and about 50 more on a fast graphics card for the HD pack.".into(),
+        (true, true) => "About 15 minutes, more for what is installed first, and about 50 more on a fast graphics card for the HD pack.".into(),
+    }
 }
 
 /// A time as minutes and seconds (hours too, past one).
@@ -1206,8 +1235,9 @@ impl Progress {
                     "Unpacking FaceShip"
                 }
                 "The game's files" => {
+                    // Extracted from a disc image, or copied from a folder.
                     self.begin(0.14, 0.25, 0.0);
-                    "Copying the game's files"
+                    "Getting the game's files ready"
                 }
                 "Building" => {
                     self.begin(0.25, 0.25, 0.0);
@@ -1217,6 +1247,8 @@ impl Progress {
                     self.begin(1.0, 1.0, 0.0);
                     "Done"
                 }
+                // The questions' headings, which setup prints though the window answered them.
+                "Where FaceShip goes" | "Your game" | "What building needs" | "Optional parts" => "Checking your choices",
                 other => other,
             };
             self.stage = stage.to_string();
@@ -1236,7 +1268,7 @@ impl Progress {
             } else {
                 self.begin(now, (now + 0.015).min(0.98), 10.0);
             }
-            self.stage = what.to_string();
+            self.stage = what.split(" (").next().unwrap_or(what).to_string();
         } else if let Some(percent) = line.trim().strip_suffix('%').and_then(|n| n.trim().parse::<f32>().ok()) {
             let (from, to) = self.part;
             self.advance(from + (to - from) * percent / 100.0);
@@ -1509,13 +1541,13 @@ mod tests {
         progress.line("Folder: /home/a/FaceShip");
         assert_eq!(progress.root.as_deref(), Some(Path::new("/home/a/FaceShip")));
         progress.line("== The game's files");
-        assert_eq!(progress.stage, "Copying the game's files");
+        assert_eq!(progress.stage, "Getting the game's files ready");
         progress.line("  50%");
         assert!((progress.shown() - (0.14 + 0.11 * 0.5)).abs() < 1e-4);
         progress.line("== Building");
         progress.line("==> [1/5] Recompiling the game's code (game/code)");
         progress.line("==> [2/5] Building the launcher and the game (target/release, game/target/release)");
-        assert_eq!(progress.stage, "Building the launcher and the game (target/release, game/target/release)");
+        assert_eq!(progress.stage, "Building the launcher and the game");
         assert!(progress.shown() >= 0.30 && progress.shown() < 0.92);
         // A part fills as time goes, never past its end.
         progress.began = Some(Instant::now() - Duration::from_secs(100_000));
@@ -1686,7 +1718,21 @@ mod tests {
     }
 
     #[test]
+    fn the_headings_of_the_questions_are_not_shown_as_work() {
+        let mut progress = Progress::default();
+        for heading in ["Where FaceShip goes", "Your game", "What building needs", "Optional parts"] {
+            progress.line(&format!("== {heading}"));
+            assert_eq!(progress.stage, "Checking your choices", "{heading}");
+        }
+    }
+
+    #[test]
     fn times_and_messages_read_well() {
+        // Too little room never reads as the same two numbers.
+        assert_eq!(space_line(10.4, Some(10.2)), ("Needs about 11 GB of space, and only 10 GB is free where FaceShip goes.".to_string(), true));
+        assert_eq!(space_line(8.0, Some(633.9)), ("Needs about 8 GB of space (633 GB free).".to_string(), false));
+        assert_eq!(space_line(7.2, None), ("Needs about 8 GB of space.".to_string(), false));
+        assert!(time_line(true, true).contains("installed first") && time_line(true, false).contains("fast graphics card") && !time_line(false, false).contains("more"));
         assert_eq!(clock(Duration::from_secs(75)), "1:15");
         assert_eq!(clock(Duration::from_secs(3725)), "1:02:05");
         assert_eq!(capital("the key"), "The key");
