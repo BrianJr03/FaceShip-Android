@@ -1066,7 +1066,8 @@ impl Pace {
     /// take near the whole time between game frames, the game waits for its frames to be taken,
     /// and slows down (to 49 frames a second with path tracing at 1920x1080, a picture taking
     /// 6.2 ms of the card). Its frames are then drawn as they come, once each, until four
-    /// pictures fit; some game frames in a row decide either way, and each time frames between
+    /// pictures fit; some game frames in a row decide either way (10 where three take the whole time
+    /// between game frames, 120 where they take less, but over [`KEEPS_UP`] of it), and each time frames between
     /// do not keep up soon after coming back (a picture drawn as it came costs less than one
     /// between two), they wait twice as long to come back, up to a minute. Says when it changes.
     fn keep_up(&mut self, cost: Option<f32>) -> Option<bool> {
@@ -1084,9 +1085,21 @@ impl Pace {
         }
         let period = self.periods.iter().copied().fold(self.period, f64::min);
         let share = f64::from(cost) / 1000.0 / period;
-        let turn = if self.behind { self.back_pictures * share < KEEPS_UP } else { 3.0 * share > KEEPS_UP };
+        let load = 3.0 * share;
+        let turn = if self.behind { self.back_pictures * share < KEEPS_UP } else { load > KEEPS_UP };
         self.turning = if turn { self.turning + 1 } else { 0 };
-        if self.turning < if self.behind { self.again_after } else { FALLS_BEHIND_AFTER } {
+        // (Three pictures that take the whole time between game frames hold the game up at once;
+        // that they take most of it, as in Cosmic Cove's pool, 12.9 ms of 16.7, only if it stays so:
+        // diving in, the figure went over the line and back four times, 175 pictures a second
+        // and 60 by turns.)
+        let wait = if self.behind {
+            self.again_after
+        } else if load > OVERLOADED {
+            FALLS_BEHIND_AFTER
+        } else {
+            FALLS_BEHIND_SLOWLY
+        };
+        if self.turning < wait {
             return None;
         }
         if !self.behind {
@@ -1188,6 +1201,10 @@ const GAME_PERIOD: f64 = 1.0 / 60.0;
 /// where four take less for this many ([`TRACED_BACK`], [`TRACED_SOME_BACK`] while path tracing).
 const KEEPS_UP: f64 = 0.85;
 const FALLS_BEHIND_AFTER: u32 = 10;
+/// Where three pictures take this share of the time between game frames, or more, it is given
+/// up after [`FALLS_BEHIND_AFTER`] game frames; between that and [`KEEPS_UP`], after this many.
+const OVERLOADED: f64 = 1.0;
+const FALLS_BEHIND_SLOWLY: u32 = 120;
 /// How many game frames back [`Pace::keep_up`] looks for the game's own pace.
 const PERIODS: usize = 20;
 /// Where every picture shown is traced, frames between come back where three fit in this much
@@ -2474,7 +2491,7 @@ mod tests {
         pace.period = GAME_PERIOD;
         // A game held up by the drawing has a frame a field late every few: that is not its pace,
         // and what does not fit is given up all the same.
-        for n in 0..FALLS_BEHIND_AFTER {
+        for n in 0..FALLS_BEHIND_SLOWLY {
             pace.period = if n % 5 == 4 { 2.0 * GAME_PERIOD } else { GAME_PERIOD };
             pace.keep_up(Some(5.1));
         }
@@ -2502,7 +2519,7 @@ mod tests {
         // (a third of 14.3 ms each), and come back once it takes 9 again (with those between
         // taken for a fifth of that while none is made), not before.
         pace.back_pictures = TRACED_SOME_BACK;
-        for _ in 0..FALLS_BEHIND_AFTER {
+        for _ in 0..FALLS_BEHIND_SLOWLY {
             pace.keep_up(Some(14.3 / 3.0));
         }
         assert!(pace.behind);
@@ -2513,6 +2530,23 @@ mod tests {
             assert_eq!(pace.keep_up(Some(1.4 * 9.0 / 3.0)), None);
         }
         assert_eq!(pace.keep_up(Some(1.4 * 9.0 / 3.0)), Some(false));
+        // Where three pictures take most of the time (0.9 of it), not the whole, it is given up only
+        // if that stays so, a game frame in each of two seconds; the whole time, at once.
+        let mut pace = Pace::new(true, None, None);
+        for _ in 0..FALLS_BEHIND_SLOWLY - 1 {
+            assert_eq!(pace.keep_up(Some(5.0)), None);
+        }
+        // (A moment of a lighter view starts the count again.)
+        assert_eq!(pace.keep_up(Some(3.0)), None);
+        for _ in 0..FALLS_BEHIND_SLOWLY - 1 {
+            assert_eq!(pace.keep_up(Some(5.0)), None);
+        }
+        assert_eq!(pace.keep_up(Some(5.0)), Some(true));
+        let mut pace = Pace::new(true, None, None);
+        for _ in 0..FALLS_BEHIND_AFTER - 1 {
+            assert_eq!(pace.keep_up(Some(6.1)), None);
+        }
+        assert_eq!(pace.keep_up(Some(6.1)), Some(true));
         // Without frame interpolation, or at a fixed share, never behind.
         for mut pace in [Pace::new(false, None, None), Pace::new(true, None, Some(0.5))] {
             for _ in 0..50 {

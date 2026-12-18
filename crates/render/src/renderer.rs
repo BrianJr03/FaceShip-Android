@@ -44,6 +44,12 @@ const COLOR_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
 /// a float one: sums stop at its top and differences at zero, as the console's do, and GX's
 /// logic operations still apply to it.
 const DEEP_FORMAT: vk::Format = vk::Format::R16G16B16A16_UNORM;
+
+/// A picture between two of the upscaler's costs at most this share of a traced one (the start of
+/// `Renderer::between_share`), and what none made is taken to cost of the least it has: this
+/// much more.
+const BETWEEN_SHARE: f32 = 0.2;
+const BETWEEN_KEPT: f32 = 1.15;
 pub(crate) const DEPTH_FORMAT: vk::Format = vk::Format::D32_SFLOAT;
 
 /// How the render target keeps colour.
@@ -1706,6 +1712,9 @@ pub struct Renderer {
     picture_ms: Option<f32>,
     /// The card's time for one between two of the upscaler's, likewise (see [`Upscale::plan`]).
     between_ms: Option<f32>,
+    /// How much of a traced picture's time one between two cost at least lately: what none made
+    /// goes back to (see `read_gpu_time`).
+    between_share: f32,
     camera: Option<Camera>,
     camera_at: Option<u32>,
     /// The projection words `camera` was last worked out from in this frame.
@@ -2943,6 +2952,7 @@ impl Renderer {
             gpu_ms: None,
             picture_ms: None,
             between_ms: None,
+            between_share: BETWEEN_SHARE,
             camera: None,
             camera_at: None,
             camera_words: None,
@@ -6978,10 +6988,20 @@ impl Renderer {
         if timed {
             let average = if self.frames[f].between { &mut self.between_ms } else { &mut self.gpu_ms };
             *average = Some(average.map_or(ms as f32, |was| 0.9 * was + 0.1 * ms as f32));
-            // (While none is made between, what one cost goes back to what it usually is, a fifth of a
-            // traced one: measured as a level loads, it was far more, and none was made again.)
-            if !self.frames[f].between && let (Some(traced), Some(between)) = (self.gpu_ms, self.between_ms.as_mut()) {
-                *between += 0.02 * (0.2 * traced - *between);
+            if self.frames[f].between {
+                // (The least share it has been lately, quickly down and slowly up: measured as a
+                // level loads, one costs far more.)
+                if let (Some(traced), Some(between)) = (self.gpu_ms, self.between_ms) {
+                    let share = (between / traced.max(0.1)).clamp(0.05, BETWEEN_SHARE);
+                    self.between_share += if share < self.between_share { share - self.between_share } else { 0.002 * (share - self.between_share) };
+                }
+            } else if let (Some(traced), Some(between)) = (self.gpu_ms, self.between_ms.as_mut()) {
+                // (While none is made between, what one cost goes back to what it usually is: a
+                // fifth of a traced one at most, 0.12 on a Radeon RX 7900 XT in Cosmic Cove's pool
+                // and in Starship Mario. At a fifth, the pool's 10 ms for a picture was taken for
+                // too much for frames between for good, though three pictures took 77% of the
+                // time between game frames.)
+                *between += 0.02 * (BETWEEN_KEPT * self.between_share * traced - *between);
             }
         }
         if let Some(at) = at {
