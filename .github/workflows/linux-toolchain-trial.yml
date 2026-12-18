@@ -4,8 +4,8 @@
 # a real Linux kernel, in a bare Ubuntu 24.04: no compiler, no linker, no C headers, no
 # pkg-config, no Rust.
 #
-# It publishes nothing. Started by hand (Actions, "Linux toolchain trial", Run workflow, on any
-# branch that has this file), or by pushing a branch named trial/<anything>.
+# It publishes nothing. Started by pushing a branch named trial/<anything>, or, once this file is
+# on the default branch, by hand (Actions, "Linux toolchain trial", Run workflow).
 #
 # What it cannot try: the game itself, which is built from the player's own files and is never
 # here. What the game's build adds to this is more Rust code, compiled and linked the same way.
@@ -89,4 +89,7 @@ jobs:
         run: |
           set -eu
           export PATH="$HOME/.cargo/bin:$PATH"
-          cargo test --release --workspace --no-fail-fast
+          # (One test is left out: sb4-perf's sampler test asks a test program for more than
+          # 1 MiB of memory of its own, which one does not hold on Linux; it fails here whatever
+          # compiled it. Pull request 8 is about it.)
+          cargo test --release --workspace --no-fail-fast -- --skip the_sampler_sees_a_busy_thread_and_the_memory

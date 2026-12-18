@@ -881,20 +881,25 @@ impl Install {
                     .status();
                 // (Where winget could not even start, nothing of Microsoft's is at work for it:
                 // no waiting for an installer then.)
-                let started = match status {
-                    Ok(status) if status.success() => true,
+                let (started, how) = match status {
+                    Ok(status) if status.success() => (true, Ended::Done),
                     Ok(status) => {
                         println!("winget stopped ({status}).");
-                        true
+                        (true, winget_ended(status.code()))
                     }
                     Err(e) => {
                         println!("winget could not start ({e}).");
-                        false
+                        (false, Ended::Failed)
                     }
                 };
-                let mut restart = false;
+                // A cancel, or another install in the way, where winget says which: said as it
+                // is, with no second installer.
+                if let Some(why) = stopped_by(how) {
+                    return Err(why.into());
+                }
+                let mut restart = how == Ended::RestartFirst;
                 if !(if started { cpp_tools_once_installed() } else { msvc_found() }) {
-                    restart = build_tools_by_installer(None)?;
+                    restart |= build_tools_by_installer(None)?;
                 }
                 if !cpp_tools_once_installed() {
                     return Err(format!("the C++ build tools were not installed{}. {}", restart_first(restart), cpp_by_hand()).into());
@@ -1223,13 +1228,30 @@ fn ended(code: Option<i32>) -> Ended {
     }
 }
 
+/// The same for winget, by its own numbers (Microsoft's list of them, "winget error --output"):
+/// it gives these where the package says what its installer's numbers mean, and else one
+/// number for every failure, which is read as a failure that another way may mend.
+#[cfg(any(windows, test))]
+fn winget_ended(code: Option<i32>) -> Ended {
+    match code.map(|code| code as u32) {
+        Some(0) => Ended::Done,
+        // Restart to finish; a restart begun.
+        Some(0x8A15_0109 | 0x8A15_010B) => Ended::RestartFirst,
+        Some(0x8A15_010C) => Ended::Cancelled,
+        // The application runs; another install is in progress; a file is in use; in use by
+        // another application.
+        Some(0x8A15_0101 | 0x8A15_0102 | 0x8A15_0103 | 0x8A15_0111) => Ended::Busy,
+        _ => Ended::Failed,
+    }
+}
+
 /// What to say, and stop with, where an installer was cancelled or could not start for another
 /// one: neither is mended by starting one more.
 #[cfg(any(windows, test))]
 fn stopped_by(how: Ended) -> Option<&'static str> {
     match how {
         Ended::Cancelled => Some("the install of Microsoft's C++ tools was cancelled: run setup again to install them"),
-        Ended::Busy => Some("the Visual Studio Installer is open, or another install is running: close it, or let it finish, then run setup again"),
+        Ended::Busy => Some("Visual Studio or its Installer is open, or another install is running: close them, or let it finish, then run setup again"),
         Ended::Done | Ended::RestartFirst | Ended::Failed => None,
     }
 }
@@ -1357,13 +1379,23 @@ fn cpp_tools_once_installed() -> bool {
 /// `found`, asked every `pause` for as long as an installer is `at_work` (and six times more
 /// after it was last seen: it starts its parts one after another), `most` at the longest.
 /// `waiting` is told how long it has been, each time an installer is seen at work.
+/// (Found while an installer is still at work, the tools are not taken as there at once:
+/// Visual Studio lists them some seconds before its installer is quite done, 3 s in the runs
+/// of 17 December. It is given six looks more to end, and no longer, since a window of it left
+/// open would otherwise hold setup up for nothing.)
 #[cfg(any(windows, test))]
 fn found_once_done(found: &dyn Fn() -> bool, at_work: &dyn Fn() -> bool, pause: std::time::Duration, most: std::time::Duration, waiting: &mut dyn FnMut(std::time::Duration)) -> bool {
     let began = std::time::Instant::now();
     let mut idle = 0;
+    let mut closing = 0;
     loop {
         if found() {
-            return true;
+            if closing >= 6 || !at_work() {
+                return true;
+            }
+            closing += 1;
+            std::thread::sleep(pause);
+            continue;
         }
         if at_work() {
             idle = 0;
@@ -1822,6 +1854,14 @@ mod tests {
         assert_eq!(looks.get(), 7);
         // An installer that never ends: no longer than the most.
         assert!(!super::found_once_done(&|| false, &|| true, Duration::from_millis(1), Duration::from_millis(20), quiet));
+        // The tools are listed while the installer is still closing: it is let end first (three
+        // looks here), and one that does not end is given six looks and no more.
+        let looks = Cell::new(0);
+        assert!(super::found_once_done(&|| true, &|| { looks.set(looks.get() + 1); looks.get() <= 3 }, none, long, quiet));
+        assert_eq!(looks.get(), 4);
+        let looks = Cell::new(0);
+        assert!(super::found_once_done(&|| true, &|| { looks.set(looks.get() + 1); true }, none, long, quiet));
+        assert_eq!(looks.get(), 6);
     }
 
     /// Microsoft's installer is told to install the Build Tools with the C++ tools, or to add
@@ -1856,8 +1896,16 @@ mod tests {
         }
         assert_eq!((ended(Some(1)), ended(Some(5003)), ended(None)), (Ended::Failed, Ended::Failed, Ended::Failed));
         assert!(stopped_by(Ended::Cancelled).unwrap().contains("cancelled"));
-        assert!(stopped_by(Ended::Busy).unwrap().contains("close it"));
+        assert!(stopped_by(Ended::Busy).unwrap().contains("Visual Studio or its Installer is open"));
         assert!(stopped_by(Ended::Done).is_none() && stopped_by(Ended::RestartFirst).is_none() && stopped_by(Ended::Failed).is_none());
+        // winget's own numbers, as a process gives them (signed): a cancel, another install in
+        // progress, a restart to finish; its one number for every other failure is a failure.
+        use super::winget_ended;
+        assert_eq!(winget_ended(Some(0)), Ended::Done);
+        assert_eq!(winget_ended(Some(-1978334964)), Ended::Cancelled);
+        assert_eq!((winget_ended(Some(-1978334974)), winget_ended(Some(-1978334975))), (Ended::Busy, Ended::Busy));
+        assert_eq!((winget_ended(Some(-1978334967)), winget_ended(Some(-1978334965))), (Ended::RestartFirst, Ended::RestartFirst));
+        assert_eq!((winget_ended(Some(-1978335226)), winget_ended(Some(1)), winget_ended(None)), (Ended::Failed, Ended::Failed, Ended::Failed));
     }
 
     /// Microsoft's installers are known by their names in the list of running programs, and
