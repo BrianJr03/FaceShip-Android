@@ -1424,6 +1424,8 @@ impl Start {
 }
 
 fn main() -> ExitCode {
+    // The system's language, for the settings' Automatic, before the game's is chosen.
+    sb4_look::read_system_language();
     let options = match parse_options() {
         Ok(o) => o,
         Err(e) => {

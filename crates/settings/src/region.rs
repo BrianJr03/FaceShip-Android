@@ -91,13 +91,13 @@ impl Region {
     }
 
     /// The language the game is played in when `chosen` is: that one where this version has it,
-    /// else the one it starts in.
-    pub const fn language(self, chosen: Language) -> DiscLanguage {
-        match (self, chosen) {
+    /// else the one it starts in. (Automatic: the system's, so.)
+    pub fn language(self, chosen: Language) -> DiscLanguage {
+        match (self, chosen.resolved()) {
             (Self::NorthAmerica, Language::French) => language("UsFrench", 3, "Français"),
             (Self::NorthAmerica, Language::Spanish) => language("UsSpanish", 4, "Español"),
             (Self::NorthAmerica, _) => language("UsEnglish", 1, "English"),
-            (Self::Europe, Language::English) => language("EuEnglish", 1, "English"),
+            (Self::Europe, Language::English | Language::Automatic) => language("EuEnglish", 1, "English"),
             (Self::Europe, Language::German) => language("EuGerman", 2, "Deutsch"),
             (Self::Europe, Language::French) => language("EuFrench", 3, "Français"),
             (Self::Europe, Language::Spanish) => language("EuSpanish", 4, "Español"),

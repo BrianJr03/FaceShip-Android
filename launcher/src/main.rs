@@ -285,6 +285,8 @@ fn handle_scaling() {
 
 fn main() {
     handle_scaling();
+    // The system's language, for the settings' Automatic, before any text is said in one.
+    sb4_look::read_system_language();
     if let Err(message) = run() {
         attach_console();
         eprintln!("{message}");

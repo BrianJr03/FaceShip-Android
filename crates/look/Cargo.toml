@@ -27,7 +27,7 @@ toml = "1"
 
 [target.'cfg(windows)'.dependencies]
 # The monitors and their display modes, for the Display page.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The displays and their modes, for the Display page.

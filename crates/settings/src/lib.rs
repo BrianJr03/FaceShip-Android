@@ -23,7 +23,7 @@ pub use bindings::{
 };
 
 pub use region::{DiscLanguage, Region, unknown_version};
-pub use play::{Bound, FAST_FORWARD_SPEEDS, FROM_LAUNCHER, InBackground, Language, PlaySettings, RESTART_EXIT_CODE, TextSpeed, restart_event_name};
+pub use play::{Bound, FAST_FORWARD_SPEEDS, FROM_LAUNCHER, InBackground, Language, PlaySettings, RESTART_EXIT_CODE, TextSpeed, restart_event_name, set_system_tag};
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -53,8 +53,9 @@ pub const SETTINGS_FILE_NAME: &str = "settings.toml";
 
 /// Current value of [`Settings::version`]. Version 2 brought alternate bindings, new default
 /// layouts, the automatic pointer and the button prompt setting; version 3 HDR's automatic max
-/// brightness, version 4 its automatic midpoint (see [`Settings::from_toml`]).
-pub const SCHEMA_VERSION: u32 = 4;
+/// brightness, version 4 its automatic midpoint, version 5 the automatic game language (see
+/// [`Settings::from_toml`]).
+pub const SCHEMA_VERSION: u32 = 5;
 
 /// Native output of the game: 16:9 anamorphic.
 pub const NATIVE_ASPECT: f32 = 16.0 / 9.0;
@@ -255,6 +256,9 @@ impl Settings {
         }
         if settings.version < 4 {
             settings.display.from_version_3();
+        }
+        if settings.version < 5 {
+            settings.play.from_version_4();
         }
         settings.sanitize();
         Ok(settings)
@@ -3032,7 +3036,7 @@ mod tests {
         // Written back, it is a file of this version that reads the same.
         let again = Settings::from_toml(&s.to_toml().unwrap()).unwrap();
         assert_eq!(again, s);
-        assert!(s.to_toml().unwrap().contains("version = 4"));
+        assert!(s.to_toml().unwrap().contains("version = 5"));
     }
 
     #[test]

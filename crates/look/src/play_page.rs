@@ -7,7 +7,7 @@ use crate::settings::{CaptureKind, Host, Pages};
 use crate::ui::widgets::{self, BindState, Rows};
 use crate::ui::{Cx, Sfx, color};
 use egui::{Id, Rect, Ui, vec2};
-use sb4_settings::{FAST_FORWARD_SPEEDS, InBackground, Region, TextSpeed};
+use sb4_settings::{FAST_FORWARD_SPEEDS, InBackground, Language, Region, TextSpeed};
 
 impl Pages<'_> {
     pub fn game(&mut self, ui: &Ui, cx: &Cx, rows: &mut Rows, host: &Host) {
@@ -29,24 +29,30 @@ impl Pages<'_> {
 
         rows.space(8.0);
         rows.heading(ui, cx, "Language");
-        // The languages the version has. A version with one says so, and is no choice; and a choice
-        // made for another version is not written over: it comes back with that version.
-        let languages = host.region.languages();
+        // The languages the version has, after Automatic. A version with one says so, and is no
+        // choice; and a choice made for another version is not written over: it comes back with
+        // that version (meanwhile the one played in is shown).
+        let region = host.region;
+        let languages = region.languages();
         if languages.is_empty() {
-            let name = match host.region {
+            let name = match region {
                 Region::Asia => "Traditional Chinese",
                 _ => "Japanese",
             };
             page::choice_row(ui, cx, rows, "Game language", "language", &[name], Some(0), false);
             rows.note(ui, cx, "This version of the game has one language.", color::FAINT);
         } else {
-            let labels: Vec<&str> = languages.iter().map(|l| l.label()).collect();
-            let current = languages.iter().position(|l| *l == play.language).or(Some(0));
+            let languages: Vec<Language> = std::iter::once(Language::Automatic).chain(languages.iter().copied()).collect();
+            // Automatic says which it comes to here: "Automatic (Español)".
+            let automatic = format!("Automatic ({})", region.language(Language::Automatic).label);
+            let labels: Vec<&str> = languages.iter().map(|l| if *l == Language::Automatic { automatic.as_str() } else { l.label() }).collect();
+            let played = region.language(play.language);
+            let current = languages.iter().position(|l| *l == play.language).or_else(|| languages.iter().skip(1).position(|l| region.language(*l) == played).map(|i| i + 1));
             if let Some(i) = page::choice_row(ui, cx, rows, "Game language", "language", &labels, current, true) {
                 play.language = languages[i];
             }
             let language = play.language;
-            host.next_start(ui, cx, rows, |r| r.play.language != language, "The language changes the next time the game starts.");
+            host.next_start(ui, cx, rows, |r| region.language(r.play.language) != region.language(language), "The language changes the next time the game starts.");
         }
 
         rows.space(8.0);

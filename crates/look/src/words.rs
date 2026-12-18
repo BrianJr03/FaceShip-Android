@@ -2131,9 +2131,9 @@ fn size_said(column: usize, value: &str) -> Option<String> {
 }
 
 fn column(language: Language) -> Option<usize> {
-    match language {
+    match language.resolved() {
         // (The game is in German and Italian on Europe's disc; the port's own words are not.)
-        Language::English | Language::German | Language::Italian => None,
+        Language::English | Language::German | Language::Italian | Language::Automatic => None,
         Language::French => Some(0),
         Language::Spanish => Some(1),
     }

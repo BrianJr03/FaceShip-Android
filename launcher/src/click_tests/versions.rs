@@ -520,11 +520,14 @@ fn the_language_row_shows_the_languages_of_the_version_and_writes_nothing_over()
     let mut h = harness_for("language", Region::NorthAmerica);
     h.open_settings(Tab::Game);
     assert_eq!(labels(&mut h), ["English", "Français", "Español"]);
+    // Automatic comes first, saying the language it comes to with this version.
+    let automatic = format!("Automatic ({})", Region::NorthAmerica.language(Language::Automatic).label);
+    assert!(texts(&mut h).contains(&automatic), "{automatic}");
     // Europe has five: choosing German is kept.
     make_files_of(&h.game, Region::Europe);
     h.state.refresh_checks_now();
     assert_eq!(labels(&mut h), ["English", "Français", "Español", "Deutsch", "Italiano"]);
-    let german = Region::Europe.languages().iter().position(|l| *l == Language::German).unwrap();
+    let german = 1 + Region::Europe.languages().iter().position(|l| *l == Language::German).unwrap();
     h.click(Id::new("language").with(german));
     assert_eq!(h.state.settings.play.language, Language::German);
     // North America has no German: the row shows English, and German is not written over.
