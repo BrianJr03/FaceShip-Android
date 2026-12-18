@@ -4365,6 +4365,19 @@ copy of a storage folder, put the file there under that name, and pass the copy 
 put a player's save in the repository. `sb4-launcher --nand <copy>` does the same for the launcher's Saves page. The hub route above then
 chooses file 1, which the save fills.
 
+**Commands to a running game.** With `SB4_CTL=<path>` in the environment, the game reads
+commands from that path, one per line, so that a run is looked at and steered where it is, by a
+person or an agent, instead of in a new run with other options (`game/app/src/ctl.rs`, after
+mkw-recomp's `ctl.c`). On Linux and macOS the path is a named pipe, made if missing
+(`echo frame > <path>`); on Windows a file whose lines the game takes and removes
+(`echo frame >> <path>`). Each command answers with a `ctl:` line in the log: `frame` (the last
+shown frame, as frame-numbered presses count them), `shot <file>` (the next game frame drawn, as
+a PNG, as `--dump-frames` writes one, with no dump folder needed), `press <frames> <buttons>
+[<held>]` (that many frames from now, the buttons, as `A` or `A+B`, pressed once, or held for
+that many frames; a hold that ends lets go only of its own buttons, not of what a `--hold`
+still holds) and `exit` (ends the game as closing its window does). The commands go by the
+window's frames, so `--headless` reads none.
+
 **Path length.** Windows' linker cannot open files whose full path passes 260 characters. This
 workspace sits in a deep folder, so crates with long names (naga's `codespan-reporting`,
 winit's `unicode-segmentation`) push paths over the limit. The game build avoids them (shaders
