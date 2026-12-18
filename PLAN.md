@@ -1246,6 +1246,67 @@ created (the launcher writes its own, `[start] launcher:`, first).
   fast-forwarded frames, the devices listed at the start, the event of a game that is leaving, the
   storage let go of.
 
+### Tenth pass (17 December 2026, evening): swimming
+
+A player (RX 7900 XT, 3424x1346, FSR Quality, four bounces, HDR10, HD textures, a 175 Hz screen) saw the
+frame rate "drop to very poor" in water. Measured with the card to itself (`tools/excl.sh`), by the game's
+frame log and `SB4_TRACE_TIMER`, in Cosmic Cove's pool under water (`--stage StarCreekGalaxy:1@f1400
+--stick 0,1@f2900 --hold Z:400@f3300`), before (the build installed on 16 December) and after, two runs each:
+
+| | Before | After |
+|---|---|---|
+| Card, a picture traced (frame log) | 17.0 ms | 10.0 to 10.4 ms |
+| Light of each pixel (`direct`), and the layer seen through | 11.7 ms | 4.0 ms and 1.0 |
+| Game frames a second | 57.3, 57.7 | 59.9, 60.0 |
+| Pictures shown a second | 61 (nothing between the game's frames) | 137 to 158 (2.5 to 2.7 a game frame) |
+
+Where it went, found by leaving parts out (`SB4_PT_CYCLE` with `SB4_PT_DEBUG`, in one run, side by side):
+the layer seen through (the sea's sheets, foam, spray) was 4.5 to 5 ms. It was two rays a pixel that
+list every sheet along them, in the pass that finds each pixel's first surface, where the few threads
+of a group that needed it held up the others (one pixel in four traced, the rest idle, cost as much as
+all of them). Without the alpha tests (the samples of the HD textures) it was 1 ms less, with the water's
+own sheets put in a mask of their own, and out of every other ray, nothing less. And a shadow ray listed
+every surface seen through along its whole length (a sea level has 1,000 to 1,500 draws of them): 2.4 ms
+of the light in the pool.
+
+- **`cs_layer`** (pathtrace.wgsl, trace.rs): the layer is traced in a pass of its own, for every second
+  pixel each way (`LAYER_STEP`), at the distance `cs_direct` left in `Met::t`. One walk finds what is
+  seen through and the copy of the screen before it: the nearest surface again and again from just past
+  it (`RAY_FLAG_FORCE_OPAQUE`), its alpha tested only until one counts, in place of two queries that list
+  them all. The raster pass (`traced_light`, uber.wgsl) gathers it for each pixel from the traced ones
+  round it, with weights spread (`exp(-0.35 d^2)`, over 4 by 4) so that their sum is the same wherever the
+  pixel stands between them, and the reflection between the four nearest. 0.2 to 1.0 ms in the places
+  below, the more the more water is in view. The same frames, before and after, at full size, in the
+  pool, Starshine Beach's sea, Fluffy Bluff and Underground Dungeon: two runs of one build differ more
+  (0.2 to 1.4 of 255 on average) than the two builds do (0.15 to 0.5); looked at side by side (water,
+  foam, glints, shadows on water, reflections), nothing is worse.
+- **Shadow rays** list what is seen through only as far as it shades (`OPEN_DISTANCE`), in a query of
+  its own (`light_between`); the solids and cut-outs along the whole ray as before. The same picture, as
+  it shades nothing past there: the light of each pixel in the pool, 5.3 to 3.8 ms.
+- **`Pace::keep_up`** (window/mod.rs) and `Renderer::between_share`. It goes by the card's time for one
+  traced picture and two between, as a share of the time between game frames: given up above 0.85 for
+  three. What a picture between costs, while none is made, went back to a fifth of a traced one; here it
+  is 0.12 (1.3 ms of 10.3; 1.0 of 7.9 in Starship Mario), so coming back needed a traced picture of 9.5 ms
+  or less, and in the pool, where three pictures take 77% of the time, never came. It goes back to the
+  least share it has been lately now, with a seventh over. And going over 0.85 was acted on after 10
+  game frames: diving in, the figure crossed it and back four times in a few seconds (175 shown a second,
+  60, 175, 60). Now after 10 only where the three take the whole time (1.0), after 120 where they take less.
+- **Not reached.** In the pool 2.5 to 2.7 pictures a game frame are shown, not 2.92, and the gaps are
+  uneven (p99 15.7 ms against a median of 5.4; the game 59.0 to 59.9). The card has the time (10 ms and
+  two of 1.3 of 16.7), but its 10 ms for a picture traced is longer than a screen refresh (5.7 ms) and
+  the pictures come from one queue, so a gap of that length stands between two shown each game frame; and
+  the drawing thread takes 3.4 to 5.6 ms for a traced picture and 2.4 to 3.8 for each between (1,600
+  draws, 1,100 of them seen through, each its own), against 1.3 of the card's. Cutting either further
+  needs the trace on a queue of its own, beside the pictures between (async compute), or less CPU time
+  for the draws; neither was tried.
+
+Other places, card to itself, one run each, before to after (pictures shown a second; the card's time for
+a picture traced; p99 of the gaps): Starshine Beach's sea, 174.6 to 175.0; 10.4 to 7.7 ms; 9.9 to 7.6 ms.
+Fluffy Bluff, 173.4 to 175.0; 9.1 to 8.7 ms; 10.9 to 9.1. Underground Dungeon, 60.0 to 174.9; 12.5 to 10.7 ms (`direct` 6.3
+to 3.5 and the layer 0.7); p99 10.9 ms. `KoopaJrLv2Galaxy:1`, 175 both; 6.3 to 5.7 ms. Honeybloom, 175 both; 8.4 to 7.4 ms.
+With `hd_textures` off the pool is the same (10.2 to 10.4 ms): the HD textures are not what costs. With the dev
+overlay on, 148 pictures a second and the game at 59.6.
+
 ## Graphics API
 
 The PC build renders with **Vulkan only**: no Direct3D, OpenGL or Metal path, and no API choice
@@ -2260,7 +2321,8 @@ throughout; 2 bounces at their size 59.5; 1920x1080 with DLSS Quality and 2 boun
   own) x part + reflection and glow light (for an unlit draw, own is nothing: all of its colour
   is light). A draw seen through (bit 20 of its flags) takes the part of the nearest surface
   seen through at the pixel where it is that surface (its distance in front of the camera, the
-  w its vertices give, within 3%), and is drawn as in the open where it is one further back.
+  w its vertices give, within 3%; traced for every second pixel each way and gathered from those round
+  it, see the tenth pass), and is drawn as in the open where it is one further back.
   The game's own shadows are not drawn. Everything else (the HUD, 2D layouts, other blended
   draws, the glows themselves, framebuffer copies, screen effects) is drawn as before, over or
   with it. The upscalers (DLSS, FSR 3, XeSS) get the picture, depth and motion
