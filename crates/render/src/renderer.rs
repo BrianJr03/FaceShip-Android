@@ -1365,6 +1365,56 @@ pub trait Blend {
     fn word(&self, at: usize) -> Option<u32>;
 }
 
+/// A [`Blend`] that keeps the words it has worked out. A picture asks for the same ones many times
+/// (a draw's projection type, whether it is mirrored, where its model is: by the draw, by what
+/// finds the scene, by what lights it), and each is worked out from the two frames it is blended
+/// from, which was most of what a picture between game frames took the drawing thread.
+struct Remembering<'a> {
+    blend: &'a dyn Blend,
+    /// (the word's place + 1, the word); 0 for nothing yet. Mapped by the place alone: a word
+    /// worked out later in the picture takes the place of one that shares its slot.
+    words: std::cell::RefCell<Box<[(u32, u32); REMEMBERED]>>,
+}
+
+/// How many words a [`Remembering`] keeps.
+const REMEMBERED: usize = 2048;
+
+impl<'a> Remembering<'a> {
+    fn new(blend: &'a dyn Blend) -> Self {
+        Remembering { blend, words: std::cell::RefCell::new(Box::new([(0, 0); REMEMBERED])) }
+    }
+}
+
+impl Blend for Remembering<'_> {
+    fn words(&self) -> usize {
+        self.blend.words()
+    }
+
+    fn fill(&self, out: &mut [u32]) {
+        self.blend.fill(out);
+    }
+
+    fn blocks(&self) -> &[Blocks] {
+        self.blend.blocks()
+    }
+
+    fn layout(&self) -> u32 {
+        self.blend.layout()
+    }
+
+    fn word(&self, at: usize) -> Option<u32> {
+        let Some(tag) = u32::try_from(at).ok().and_then(|at| at.checked_add(1)) else { return self.blend.word(at) };
+        let slot = (at ^ at >> 11) & (REMEMBERED - 1);
+        let mut words = self.words.borrow_mut();
+        if words[slot].0 == tag {
+            return Some(words[slot].1);
+        }
+        let word = self.blend.word(at)?;
+        words[slot] = (tag, word);
+        Some(word)
+    }
+}
+
 /// What a frame is drawn for.
 #[derive(Clone, Copy)]
 enum Pass {
@@ -2189,8 +2239,12 @@ fn word_at(consts: &[u32], blended: Option<&dyn Blend>, at: u32) -> Option<u32> 
 fn centred_on_eye(blocks: &Blocks, consts: &[u32], blended: Option<&dyn Blend>) -> bool {
     let m = |r: u32, c: u32| word_at(consts, blended, blocks.matrices + r * 4 + c).map(f32::from_bits);
     let (Some(x), Some(y), Some(z)) = (m(0, 3), m(1, 3), m(2, 3)) else { return false };
+    // (Most are far from the eye: the rest is not asked for them.)
+    if !(x.abs() + y.abs() + z.abs() < 0.01) {
+        return false;
+    }
     let across = (0..3).filter_map(|r| m(r, 0)).map(|v| v * v).sum::<f32>();
-    x.abs() + y.abs() + z.abs() < 0.01 && across > 1e-6
+    across > 1e-6
 }
 
 /// Whether a draw's position matrices turn the model inside out, as a mirror does: the game's
@@ -4813,6 +4867,8 @@ impl Renderer {
     }
 
     fn render_pass_now(&mut self, frame: &Frame, blended: Option<&dyn Blend>, show: bool, pass: Pass) -> Result<()> {
+        let remembered = blended.map(Remembering::new);
+        let blended: Option<&dyn Blend> = remembered.as_ref().map(|r| r as &dyn Blend);
         // (For the frame log, the picture begins with the wait for its place.)
         let waited_before = std::mem::take(&mut self.waited_for_place);
         let entered = Instant::now();
