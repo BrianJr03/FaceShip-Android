@@ -4,7 +4,7 @@
 //! password set by default, ships no C compiler, no system headers and no development files of
 //! the C library, and an update wipes whatever pacman put in. So nothing that building needs is
 //! asked of the system's packages: the C toolchain (`toolchain.rs`) and SDL 3 (`libs.rs`) are
-//! downloaded into Faceship's own folder, with no administrator rights. The system's packages
+//! downloaded into FaceShip's own folder, with no administrator rights. The system's packages
 //! are used only for what cannot be had otherwise (the Vulkan loader), and only on a system
 //! where they can be installed and are kept: not on SteamOS, and only with a password that can
 //! be given (root, sudo at a terminal, or the desktop's own password window, pkexec).
@@ -61,7 +61,7 @@ pub struct Facts {
     pub sdl: bool,
     pub manager: Option<Manager>,
     pub elevate: Option<Elevate>,
-    /// Faceship has a toolchain and an SDL download for this processor.
+    /// FaceShip has a toolchain and an SDL download for this processor.
     pub supported_processor: bool,
 }
 
@@ -131,18 +131,18 @@ pub fn shell_line(command: &[String]) -> String {
 pub fn plan(facts: &Facts) -> Plan {
     let mut notes = Vec::new();
     if facts.steamos {
-        notes.push("This is SteamOS. Its system files are read-only and an update wipes what is put into them, so nothing is installed into the system: what building needs is downloaded into Faceship's own folder, and no password is asked.".to_string());
+        notes.push("This is SteamOS. Its system files are read-only and an update wipes what is put into them, so nothing is installed into the system: what building needs is downloaded into FaceShip's own folder, and no password is asked.".to_string());
     } else if facts.immutable {
-        notes.push("This system's files are read-only (it boots from an image), so nothing is installed into the system: what building needs is downloaded into Faceship's own folder, and no password is asked.".to_string());
+        notes.push("This system's files are read-only (it boots from an image), so nothing is installed into the system: what building needs is downloaded into FaceShip's own folder, and no password is asked.".to_string());
     }
     let toolchain = facts.compiler.is_err();
     if let Err(why) = &facts.compiler {
         let why = why.lines().next().filter(|line| !line.is_empty()).unwrap_or("none was found");
         let size = format!("about {} MB, {:.1} GB on the drive", crate::toolchain::download_mb(), crate::toolchain::DISK_GB);
         if facts.supported_processor {
-            notes.push(format!("No C compiler that works ({why}). Faceship downloads its own, Zig {} from ziglang.org ({size}), into its folder: no password is needed.", crate::toolchain::ZIG_VERSION));
+            notes.push(format!("No C compiler that works ({why}). FaceShip downloads its own, Zig {} from ziglang.org ({size}), into its folder: no password is needed.", crate::toolchain::ZIG_VERSION));
         } else {
-            notes.push(format!("No C compiler that works ({why}), and Faceship has no toolchain of its own for this processor: install one with your system's packages (README.md, \"Building on Linux\")."));
+            notes.push(format!("No C compiler that works ({why}), and FaceShip has no toolchain of its own for this processor: install one with your system's packages (README.md, \"Building on Linux\")."));
         }
     }
     let mut wanted = Vec::new();
@@ -159,7 +159,7 @@ pub fn plan(facts: &Facts) -> Plan {
     };
     let sdl = !facts.sdl && facts.supported_processor;
     if sdl {
-        notes.push("SDL 3 is not installed (3.2 or newer is needed). Faceship takes Debian's build of it (under 1 MB), unpacks it beside the programs, and needs no password.".to_string());
+        notes.push("SDL 3 is not installed (3.2 or newer is needed). FaceShip takes Debian's build of it (under 1 MB), unpacks it beside the programs, and needs no password.".to_string());
     }
     if !facts.vulkan {
         if packages.is_empty() {

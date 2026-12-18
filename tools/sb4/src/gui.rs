@@ -1,6 +1,6 @@
-//! The setup program's window: Faceship's setup in one small window, for the release's setup
+//! The setup program's window: FaceShip's setup in one small window, for the release's setup
 //! programs (built with the `gui` feature). One page asks what `setup.rs` asks in a terminal (the
-//! game, where Faceship goes, the optional parts) and says what is installed first. Install runs
+//! game, where FaceShip goes, the optional parts) and says what is installed first. Install runs
 //! this program again, out of sight, as `setup --yes --no-start ...` with the answers, and the
 //! window shows how far that has got from what it prints; at the end Play starts the launcher.
 //! The window is drawn with Vulkan (Metal on macOS); where none can be opened, setup asks its
@@ -18,7 +18,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// The Faceship star: the window's icon and the picture at its top.
+/// The FaceShip star: the window's icon and the picture at its top.
 const STAR: &[u8] = include_bytes!("../setup-icon.png");
 
 /// The window's size as it opens, in points. It is made taller where a page needs more and the
@@ -51,7 +51,7 @@ pub fn run() -> bool {
     let backends = if cfg!(target_os = "macos") { eframe::wgpu::Backends::METAL } else { eframe::wgpu::Backends::VULKAN };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title(format!("Faceship {} setup", env!("CARGO_PKG_VERSION")))
+            .with_title(format!("FaceShip {} setup", env!("CARGO_PKG_VERSION")))
             .with_app_id("faceship-setup")
             .with_inner_size(SIZE)
             .with_min_inner_size(LEAST)
@@ -68,7 +68,7 @@ pub fn run() -> bool {
     let flag = opened.clone();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
         eframe::run_native(
-            "Faceship setup",
+            "FaceShip setup",
             options,
             Box::new(move |cc| {
                 flag.store(true, Ordering::SeqCst);
@@ -185,7 +185,7 @@ struct Setup {
     /// while it is still looked at.
     installs: Option<Result<Needs, String>>,
     nvidia: bool,
-    /// The folder chosen, and where Faceship really goes in it, with whether the source is
+    /// The folder chosen, and where FaceShip really goes in it, with whether the source is
     /// unpacked there (not into a git checkout).
     folder: PathBuf,
     root: Result<(PathBuf, bool), String>,
@@ -565,7 +565,7 @@ impl Setup {
             ui.add_space(6.0);
             ui.vertical(|ui| {
                 ui.add_space(4.0);
-                ui.label(RichText::new("Faceship").size(27.0).strong().color(TEXT));
+                ui.label(RichText::new("FaceShip").size(27.0).strong().color(TEXT));
                 ui.add(egui::Label::new(RichText::new(line).color(DIM)).wrap());
             });
         });
@@ -675,7 +675,7 @@ impl Setup {
                     if let KeyState::Bad(e) = &self.key {
                         status(ui, "✖", BAD, e);
                     } else {
-                        status(ui, "⚠", WARN, "This disc image is encrypted: reading it needs the Wii common key, which Faceship does not include.");
+                        status(ui, "⚠", WARN, "This disc image is encrypted: reading it needs the Wii common key, which FaceShip does not include.");
                     }
                     ui.horizontal_wrapped(|ui| {
                         if ui.button("Choose key file…").clicked() {
@@ -692,13 +692,13 @@ impl Setup {
             match &self.root {
                 Ok((root, false)) => {
                     let _ = root;
-                    ui.label(RichText::new("A git checkout of Faceship: it is built as it is.").small().color(DIM));
+                    ui.label(RichText::new("A git checkout of FaceShip: it is built as it is.").small().color(DIM));
                 }
                 Ok((root, true)) if *root != self.folder => {
-                    ui.add(egui::Label::new(RichText::new(format!("That folder has other things in it, so Faceship goes in {}.", root.display())).small().color(DIM)).wrap());
+                    ui.add(egui::Label::new(RichText::new(format!("That folder has other things in it, so FaceShip goes in {}.", root.display())).small().color(DIM)).wrap());
                 }
                 Ok((root, true)) if setup::is_install(root) => {
-                    ui.add(egui::Label::new(RichText::new("Faceship is here already: it is updated, and your game's files and choices are kept.").small().color(DIM)).wrap());
+                    ui.add(egui::Label::new(RichText::new("FaceShip is here already: it is updated, and your game's files and choices are kept.").small().color(DIM)).wrap());
                 }
                 Ok(_) => {}
                 Err(e) => status(ui, "✖", BAD, e),
@@ -731,7 +731,7 @@ impl Setup {
             let what = match kind {
                 Pick::Image | Pick::GameFolder => "Your disc image or game folder",
                 Pick::Key => "The key file",
-                Pick::Folder => "Where Faceship goes",
+                Pick::Folder => "Where FaceShip goes",
             };
             let mut done = false;
             ui.add_space(GAP);
@@ -842,14 +842,14 @@ impl Setup {
                 if finished.ok {
                     self.header(ui, "Setup is finished");
                     card(ui, "Ready", |ui| {
-                        ui.add(egui::Label::new(RichText::new("✔  Faceship is ready to play.").size(20.0).strong().color(GOOD)).wrap());
+                        ui.add(egui::Label::new(RichText::new("✔  FaceShip is ready to play.").size(20.0).strong().color(GOOD)).wrap());
                         if finished.took > Duration::ZERO {
                             ui.label(RichText::new(format!("Set up in {}.", clock(finished.took))).color(DIM));
                         }
                         let later = if cfg!(windows) && self.shortcuts {
-                            "To play later, use the Faceship shortcut on your desktop or in the Start menu.".to_string()
+                            "To play later, use the FaceShip shortcut on your desktop or in the Start menu.".to_string()
                         } else if cfg!(target_os = "linux") {
-                            "To play later, start Faceship Launcher from your app menu.".to_string()
+                            "To play later, start FaceShip Launcher from your app menu.".to_string()
                         } else {
                             match &finished.root {
                                 Some(root) => format!("To play later, start {}.", setup::launcher_path(root).display()),
@@ -857,7 +857,7 @@ impl Setup {
                             }
                         };
                         ui.add(egui::Label::new(RichText::new(later).color(DIM)).wrap());
-                        ui.add(egui::Label::new(RichText::new("To update Faceship later, run a newer setup program and choose the same folder.").small().color(DIM)).wrap());
+                        ui.add(egui::Label::new(RichText::new("To update FaceShip later, run a newer setup program and choose the same folder.").small().color(DIM)).wrap());
                         if let Some(note) = &finished.note {
                             ui.add_space(4.0);
                             status(ui, "⚠", WARN, note);
@@ -1201,9 +1201,9 @@ impl Progress {
                     self.begin(0.0, 0.12, 240.0);
                     "Installing what building needs"
                 }
-                "Faceship's source" => {
+                "FaceShip's source" => {
                     self.begin(0.12, 0.14, 3.0);
-                    "Unpacking Faceship"
+                    "Unpacking FaceShip"
                 }
                 "The game's files" => {
                     self.begin(0.14, 0.25, 0.0);
@@ -1440,7 +1440,7 @@ fn pick_native(kind: Pick, start: Option<&Path>, frame: &eframe::Frame) -> Optio
         Pick::Image => dialog.set_title("Your disc image").add_filter("Disc images", setup::IMAGE_EXTENSIONS).add_filter("All files", &["*"]).pick_file(),
         Pick::GameFolder => dialog.set_title("Your extracted game folder").pick_folder(),
         Pick::Key => dialog.set_title("The Wii common key").pick_file(),
-        Pick::Folder => dialog.set_title("Where Faceship goes").pick_folder(),
+        Pick::Folder => dialog.set_title("Where FaceShip goes").pick_folder(),
     }
 }
 
@@ -1460,7 +1460,7 @@ fn pick_linux(kind: Pick, start: Option<&Path>) -> Option<PathBuf> {
         Pick::Image => "Your disc image",
         Pick::GameFolder => "Your extracted game folder",
         Pick::Key => "The Wii common key",
-        Pick::Folder => "Where Faceship goes",
+        Pick::Folder => "Where FaceShip goes",
     };
     let patterns: Vec<String> = setup::IMAGE_EXTENSIONS.iter().flat_map(|e| [format!("*.{e}"), format!("*.{}", e.to_ascii_uppercase())]).collect();
     let mut command = if build::find_on_path("zenity", path.as_deref()).is_some() {
@@ -1506,8 +1506,8 @@ mod tests {
     #[test]
     fn progress_follows_what_setup_prints() {
         let mut progress = Progress::default();
-        progress.line("Folder: /home/a/Faceship");
-        assert_eq!(progress.root.as_deref(), Some(Path::new("/home/a/Faceship")));
+        progress.line("Folder: /home/a/FaceShip");
+        assert_eq!(progress.root.as_deref(), Some(Path::new("/home/a/FaceShip")));
         progress.line("== The game's files");
         assert_eq!(progress.stage, "Copying the game's files");
         progress.line("  50%");
@@ -1521,7 +1521,7 @@ mod tests {
         progress.began = Some(Instant::now() - Duration::from_secs(100_000));
         assert!((progress.shown() - 0.92).abs() < 1e-3);
         // A stage never takes the bar back.
-        progress.line("== Faceship's source");
+        progress.line("== FaceShip's source");
         assert!(progress.shown() > 0.9);
         progress.line("error: the build failed");
         assert_eq!(progress.error.as_deref(), Some("the build failed"));

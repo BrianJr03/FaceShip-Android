@@ -1651,7 +1651,7 @@ fn main() -> ExitCode {
     } else {
         widescreen::set_path_tracing(settings.graphics.path_tracing);
         let render_options = sb4_render::Options {
-            title: "Faceship".into(),
+            title: "FaceShip".into(),
             settings: sb4_render::Settings {
                 aspect: fixed_aspect.unwrap_or(widescreen::NATIVE_ASPECT),
                 scale: options.scale.unwrap_or(settings.graphics.internal().0),

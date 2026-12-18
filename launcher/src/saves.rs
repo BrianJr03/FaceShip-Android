@@ -2764,7 +2764,7 @@ mod tests {
         fs::write(game.join("Cargo.toml"), b"").unwrap();
         assert_eq!(find_nand(&release.join("sb4-game.exe")), game.join("nand"));
         // A release folder: beside the program.
-        let beside = root.0.join("Faceship");
+        let beside = root.0.join("FaceShip");
         assert_eq!(find_nand(&beside.join("sb4-game.exe")), beside.join("nand"));
         assert_eq!(backups_beside(Path::new("/a/b/settings.toml")), PathBuf::from("/a/b/saves"));
         let place = Place { nand: PathBuf::from("n"), backups: PathBuf::from("b") };
@@ -2774,8 +2774,8 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_game_in_an_app_bundle_keeps_its_saves_in_the_settings_folder() {
-        let in_checkout = Path::new("/code/target/release/Faceship.app/Contents/MacOS/sb4-game");
-        let moved = Path::new("/Applications/Faceship.app/Contents/MacOS/sb4-game");
+        let in_checkout = Path::new("/code/target/release/FaceShip.app/Contents/MacOS/sb4-game");
+        let moved = Path::new("/Applications/FaceShip.app/Contents/MacOS/sb4-game");
         for game in [in_checkout, moved] {
             assert_eq!(find_nand(game), sb4_settings::Settings::default_dir().join("nand"));
         }

@@ -943,7 +943,7 @@ mod power {
         // SAFETY: both strings are made here and let go after the call, which copies them.
         unsafe {
             let kind = CFStringCreateWithCString(std::ptr::null(), c"PreventUserIdleDisplaySleep".as_ptr(), UTF8);
-            let name = CFStringCreateWithCString(std::ptr::null(), c"Faceship is being played".as_ptr(), UTF8);
+            let name = CFStringCreateWithCString(std::ptr::null(), c"FaceShip is being played".as_ptr(), UTF8);
             if IOPMAssertionCreateWithName(kind, LEVEL_ON, name, &mut id) == 0 {
                 HELD.store(id, Ordering::Relaxed);
             }

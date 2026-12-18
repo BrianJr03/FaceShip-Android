@@ -729,8 +729,8 @@ its light are what cost.
 - **Frame generation**: it starts over (no frame made between a picture and one from long
   before) after a gap of more than 250 ms and when the menu closes, makes no frames while the
   menu is open, and presents without waiting for the screen with FSR's as with DLSS's. While it
-  makes none (it failed) the frames between the game's are Faceship's again, and its again once
-  it does; a minimised window, which has no swapchain, changes neither (it had turned Faceship's
+  makes none (it failed) the frames between the game's are FaceShip's again, and its again once
+  it does; a minimised window, which has no swapchain, changes neither (it had turned FaceShip's
   back on for good, so both ran after it was restored). Along the route with path tracing (70 s,
   the window behind others): DLSS's made no picture at all before (2632 shown, all the game's,
   29 game frames a second) and 1583 now (5087 shown for 3504, 49.5 a second); FSR's 3054 (6780 for
@@ -1757,7 +1757,7 @@ With no upscaler the default picture is drawn as before.
   - It needs an upscaler of its maker's kit or one it takes, as it uses what the upscaler is
     given (depth, motion vectors, jitter, camera): FSR's with the FSR or XeSS upscaler, DLSS's
     with DLSS. Without one, or with another, the row is greyed with a note and the game is shown
-    without it. Faceship's own frame interpolation is off while it is at work (one or the other).
+    without it. FaceShip's own frame interpolation is off while it is at work (one or the other).
   - It is handed what the upscaler's kit read (`Upscale::record`'s `then`): the copies, or the
     render target's own depth and motion vectors where the kit reads them in place
     (`Upscale::copied`: the picture drawn from the top left, not with DLSS), with the size drawn.
@@ -2647,7 +2647,7 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   toolchain of its own and SDL 3 where the system has none, with no password, and the system's
   packages only for the Vulkan loader, and for SDL 3 where the system has a package of it; on macOS Apple's command line tools, MoltenVK and SDL 3:
   see "Linux" and "macOS" below), unpacks the source into a folder
-  (`~/Faceship` by default; `.setup-files` lists what it wrote, so that a newer one removes what
+  (`~/FaceShip` by default; `.setup-files` lists what it wrote, so that a newer one removes what
   is gone), puts the game's files in `extracted/`, builds as `sb4 build` does, makes Windows'
   shortcuts and starts the launcher (`tools/sb4/src/setup.rs`). Such a folder is not a git
   checkout, so the launcher's updates do not reach it: a newer setup program updates it. The
@@ -2655,7 +2655,7 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   needs glibc 2.39 or newer), with the crates vendored and `--remap-path-prefix`, so that no
   folder of the PC that built them is in them; the macOS one by `.github/workflows/setup-macos.yml`,
   started by hand with the tag: it builds the program, makes it an app in a zip
-  (`tools/sb4/setup-app.sh`: "Faceship Setup.app", signed ad hoc, packed with ditto), tries the
+  (`tools/sb4/setup-app.sh`: "FaceShip Setup.app", signed ad hoc, packed with ditto), tries the
   app on the runner (unpacked, still allowed to run, its signature whole, running 25 s after
   being opened) and adds the zip to the release; given a branch as a trial, it publishes
   nothing. Never the game's program, the HD pack, the kits, the icons or anything else made
@@ -2699,13 +2699,13 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   Not tried anywhere: the game's own build with the toolchain, and a Steam Deck.
   Windows, the same day, after Visual Studio Build Tools and the Windows SDK had been removed
   from this PC (no `vswhere.exe`, no `link.exe`, winget knowing of no Build Tools): the trial
-  setup program, `setup <the game's folder> --out C:\dev\sb4-test\setup-101\Faceship --yes
+  setup program, `setup <the game's folder> --out C:\dev\sb4-test\setup-101\FaceShip --yes
   --no-start --no-shortcuts --no-hd --no-kits`, said the tools were needed, ran winget
   (17:42:35), which waited for Microsoft's installer until it was done (17:44:06, a minute and
   a half: the packages were still in the PC's cache, 3.4 GB installed), said "Microsoft C++
   build tools: installed.", wrote its 304 source files, copied the game's files, recompiled
   and built the launcher and the game in 2 min 26 s, fetched SDL 3.4.22 and ended well at
-  17:46:36, four minutes in all. The launcher it built opened (Faceship Launcher v1.0.1,
+  17:46:36, four minutes in all. The launcher it built opened (FaceShip Launcher v1.0.1,
   "Installed - North America") and the game ran its 35 s at the title at 60 fps, on copies of
   the settings and a save. While it installed, the programs seen running were winget.exe,
   vs_setup_bootstrapper.exe, vs_buildtools.exe and setup.exe (twice), which are among those
@@ -3539,7 +3539,7 @@ HD pack builder through Metal. Left out: path tracing (MoltenVK has no ray traci
 upscaler kits and frame generation, Reflex and VR.
 
 **The macOS release work** (merged from `macos-release`): `sb4 build` ends by making
-`target/release/Faceship.app` (`tools/sb4/src/bundle.rs`, also `sb4 app`), with the Vulkan
+`target/release/FaceShip.app` (`tools/sb4/src/bundle.rs`, also `sb4 app`), with the Vulkan
 loader, MoltenVK and SDL copied in, signed ad hoc; HDR through EDR (extended linear sRGB, the
 headroom from AppKit); a Low latency mode in Reflex's place (two drawables, each frame started
 as the one before is shown); fullscreen that switches the display to the chosen mode, given back
@@ -3931,7 +3931,7 @@ render thread's time a frame.
   speed counts the pictures the screen is given, the generated ones too: the rate, the average,
   the lows, the frame time and the graph (a generated picture is half the time between two drawn
   ones, so the frame time reads 8.3 ms for 60 drawn, not 16.7). *Drawn* is the renderer's own
-  pictures, those between game frames from Faceship's interpolation counted (each is shown).
+  pictures, those between game frames from FaceShip's interpolation counted (each is shown).
   Which pictures were generated comes from what the swapchain says it has shown since the last:
   FSR's swapchain gives a running count of the pictures it has handed on, generated ones with the
   game's (`FsrChain::shown`; the count the log at the end gives), read after each present; where

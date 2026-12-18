@@ -1924,7 +1924,7 @@ fn reset(h: &mut Harness) {
 /// A path of a usual length on someone's PC: paths can be of any length, and are broken onto
 /// more lines where they are too long for one.
 fn long_path(rest: &str) -> PathBuf {
-    PathBuf::from(format!(r"C:\Users\Someone\Documents\Faceship Recomp\{rest}"))
+    PathBuf::from(format!(r"C:\Users\Someone\Documents\FaceShip Recomp\{rest}"))
 }
 
 /// The states the default settings do not show: other choices, the upscaler kits, the update
@@ -2118,7 +2118,7 @@ fn sweep_states(h: &mut Harness) -> Vec<Short> {
         crate::updates::pretend(&mut h.state.updates, "updating");
         if let crate::updates::Status::Updating { progress, .. } = &mut h.state.updates.status {
             progress.feed(&crate::updates::logic::parse_build_line(heading));
-            progress.feed(&crate::updates::logic::parse_build_line("   Compiling sb4-launcher v0.1.0 (C:\\Users\\Someone\\Documents\\Faceship\\launcher)"));
+            progress.feed(&crate::updates::logic::parse_build_line("   Compiling sb4-launcher v0.1.0 (C:\\Users\\Someone\\Documents\\FaceShip\\launcher)"));
         }
         found.extend(look_at(h, heading, At::Screen(Screen::Updates)));
     }
@@ -2153,7 +2153,7 @@ fn sweep_states(h: &mut Harness) -> Vec<Short> {
     assert!(h.state.checks.can_extract() && !h.state.checks.ready(), "{:?}", h.state.checks);
     found.extend(look_at(h, "Disc image to extract", At::Screen(Screen::Files)));
     found.extend(look_at(h, "Disc image to extract", At::Screen(Screen::Home)));
-    h.state.extraction = Some(crate::extract::Job::pretend(image, long_path(r"Faceship\game-files-2"), 1234, 3940));
+    h.state.extraction = Some(crate::extract::Job::pretend(image, long_path(r"FaceShip\game-files-2"), 1234, 3940));
     found.extend(look_at(h, "Extracting", At::Screen(Screen::Files)));
     h.state.updates.ask_quit = true;
     found.extend(look_at(h, "Close during an extraction", At::Screen(Screen::Files)));

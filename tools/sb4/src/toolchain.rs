@@ -1,6 +1,6 @@
-//! A C toolchain of Faceship's own, for a Linux where there is none that works.
+//! A C toolchain of FaceShip's own, for a Linux where there is none that works.
 //!
-//! Building Faceship compiles some C (the disc image readers' bzip2 and lzma, the TLS library's
+//! Building FaceShip compiles some C (the disc image readers' bzip2 and lzma, the TLS library's
 //! assembly) and links every program with the system's `cc`. A Steam Deck has none: SteamOS is
 //! read-only, ships no compiler, no system headers and no development files of the C library,
 //! asks for a password nobody set, and loses what pacman puts in at the next update. So setup
@@ -16,7 +16,7 @@
 //! rustc uses for a long link line) and runs Zig. Cargo is pointed at them by
 //! `<checkout>/.cargo/config.toml`, so that everything cargo builds under the folder uses them
 //! with nothing set by hand: the launcher, the game, the HD pack builder, and the launcher's own
-//! updates later. The block is Faceship's and removable (see [`CONFIG_BEGIN`]).
+//! updates later. The block is FaceShip's and removable (see [`CONFIG_BEGIN`]).
 //!
 //! Which program is a C compiler is decided by using it: a tiny program is compiled and linked
 //! ([`system_cc_works`]), since SteamOS may have a `cc` that cannot link anything.
@@ -27,7 +27,7 @@ use crate::archive;
 use crate::build::command;
 use std::path::{Path, PathBuf};
 
-/// The Zig release Faceship builds with: 0.15.2, whose `zig cc` builds Rust's own C dependencies
+/// The Zig release FaceShip builds with: 0.15.2, whose `zig cc` builds Rust's own C dependencies
 /// (the same pairing `cargo-zigbuild` is tested with). The files and their SHA-256 are those
 /// ziglang.org's own `download/index.json` lists for it.
 pub const ZIG_VERSION: &str = "0.15.2";
@@ -129,7 +129,7 @@ pub fn sh_quote(text: &str) -> String {
 /// The script cargo runs for one tool.
 pub fn script_text(layout: &Layout, kind: &str) -> String {
     format!(
-        "#!/bin/sh\n# Written by Faceship's setup: the C toolchain it downloaded (Zig), made to take rustc's and cc's arguments.\nexec {} zig-wrap {} {} \"$@\"\n",
+        "#!/bin/sh\n# Written by FaceShip's setup: the C toolchain it downloaded (Zig), made to take rustc's and cc's arguments.\nexec {} zig-wrap {} {} \"$@\"\n",
         sh_quote(&layout.tool().to_string_lossy()),
         sh_quote(&layout.zig().to_string_lossy()),
         sh_quote(kind)
@@ -403,8 +403,12 @@ pub fn wrap(args: &[String]) -> i32 {
 // ---------------------------------------------------------------------------------------------
 
 /// The first and last line of the block this program owns in the checkout's cargo settings.
-pub const CONFIG_BEGIN: &str = "# >>> faceship toolchain: written by Faceship's setup; delete these lines to build with the system's compiler";
+pub const CONFIG_BEGIN: &str = "# >>> faceship toolchain: written by FaceShip's setup; delete these lines to build with the system's compiler";
 pub const CONFIG_END: &str = "# <<< faceship toolchain";
+/// How the block's first line starts, which is what it is found by: the words after it are for a
+/// person and have changed (a trial build of 1.0.1 wrote the name with a small s), and `sb4.sh`
+/// looks for the same start.
+const CONFIG_MARK: &str = "# >>> faceship toolchain";
 
 /// A string as TOML writes it.
 fn toml_string(text: &str) -> String {
@@ -425,9 +429,9 @@ pub fn config_block(layout: &Layout, triple: &str) -> String {
     )
 }
 
-/// `existing` settings without Faceship's block.
+/// `existing` settings without FaceShip's block.
 pub fn without_block(existing: &str) -> String {
-    let (Some(begin), Some(end)) = (existing.find(CONFIG_BEGIN), existing.find(CONFIG_END)) else {
+    let (Some(begin), Some(end)) = (existing.find(CONFIG_MARK), existing.find(CONFIG_END)) else {
         return existing.to_string();
     };
     if end < begin {
@@ -446,13 +450,13 @@ pub fn without_block(existing: &str) -> String {
     text
 }
 
-/// The settings file with Faceship's block in it (an older block replaced), or what is wrong:
+/// The settings file with FaceShip's block in it (an older block replaced), or what is wrong:
 /// settings of the player's own that already set the linker of this target.
 pub fn merge_config(existing: Option<&str>, block: &str, triple: &str) -> Result<String, String> {
     let kept = existing.map(without_block).unwrap_or_default();
     if kept.contains(&format!("[target.{triple}]")) {
         return Err(format!(
-            ".cargo/config.toml already has settings of its own for [target.{triple}]: remove them (Faceship's toolchain sets the linker there), or set that linker to a working C compiler and run setup again"
+            ".cargo/config.toml already has settings of its own for [target.{triple}]: remove them (FaceShip's toolchain sets the linker there), or set that linker to a working C compiler and run setup again"
         ));
     }
     let mut text = kept.trim_end().to_string();
@@ -469,7 +473,7 @@ fn config_path(root: &Path) -> PathBuf {
 
 /// Whether the checkout's cargo settings point at a toolchain.
 pub fn configured(root: &Path) -> bool {
-    std::fs::read_to_string(config_path(root)).is_ok_and(|text| text.contains(CONFIG_BEGIN))
+    std::fs::read_to_string(config_path(root)).is_ok_and(|text| text.contains(CONFIG_MARK))
 }
 
 fn write_config(root: &Path, layout: &Layout) -> Result<(), String> {
@@ -487,7 +491,7 @@ fn write_config(root: &Path, layout: &Layout) -> Result<(), String> {
 fn remove_config(root: &Path) {
     let path = config_path(root);
     let Ok(text) = std::fs::read_to_string(&path) else { return };
-    if !text.contains(CONFIG_BEGIN) {
+    if !text.contains(CONFIG_MARK) {
         return;
     }
     let rest = without_block(&text);
@@ -636,7 +640,7 @@ fn make_executable(path: &Path) -> Result<(), String> {
 
 /// Downloads Zig into the layout, checked against its pin, and unpacks it.
 fn fetch_zig(layout: &Layout) -> Result<(), String> {
-    let pin = pin().ok_or_else(|| format!("Faceship has no C toolchain for this processor ({}): install a C compiler with your system's packages (README.md, \"Building on Linux\")", std::env::consts::ARCH))?;
+    let pin = pin().ok_or_else(|| format!("FaceShip has no C toolchain for this processor ({}): install a C compiler with your system's packages (README.md, \"Building on Linux\")", std::env::consts::ARCH))?;
     let url = url(pin);
     std::fs::create_dir_all(&layout.dir).map_err(|e| sb4_kits::net::file_error(&layout.dir, &e))?;
     let file = layout.dir.join(format!("zig-{ZIG_VERSION}.tar.xz"));
@@ -649,7 +653,7 @@ fn fetch_zig(layout: &Layout) -> Result<(), String> {
         let got = archive::sha256_file(&part).map_err(|e| format!("{}: {e}", part.display()))?;
         if got != pin.sha256 {
             let _ = std::fs::remove_file(&part);
-            return Err(format!("the download of Zig has SHA-256 {got}, and ziglang.org lists {}: it was not used. Try again; if it happens again, the file at {url} may have changed, and Faceship needs an update", pin.sha256));
+            return Err(format!("the download of Zig has SHA-256 {got}, and ziglang.org lists {}: it was not used. Try again; if it happens again, the file at {url} may have changed, and FaceShip needs an update", pin.sha256));
         }
         std::fs::rename(&part, &file).map_err(|e| sb4_kits::net::file_error(&file, &e))?;
     }
@@ -731,7 +735,7 @@ pub fn ensure(root: &Path) -> Result<(), String> {
             Ok(())
         }
         Err(why) => {
-            println!("This system has no working C compiler ({}). Faceship's own toolchain is used.", why.lines().next().unwrap_or("none was found"));
+            println!("This system has no working C compiler ({}). FaceShip's own toolchain is used.", why.lines().next().unwrap_or("none was found"));
             install(root).map(|_| ())
         }
     }
@@ -742,7 +746,7 @@ mod tests {
     use super::*;
 
     fn layout() -> Layout {
-        Layout { dir: PathBuf::from("/run/media/deck/SD1/Backups/Recomps/Super Mario Galaxy 2 (Faceship)/Faceship's [files]/toolchain") }
+        Layout { dir: PathBuf::from("/run/media/deck/SD1/Backups/Recomps/Super Mario Galaxy 2 (FaceShip)/FaceShip's [files]/toolchain") }
     }
 
     fn mended(arch: &str, args: &[&str]) -> Vec<String> {
@@ -829,7 +833,7 @@ mod tests {
         let text = script_text(&layout(), "c++");
         assert!(text.starts_with("#!/bin/sh\n"));
         assert!(text.contains(&format!("exec {} zig-wrap {} 'c++'", sh_quote(&layout().tool().to_string_lossy()), sh_quote(&layout().zig().to_string_lossy()))));
-        assert!(text.contains("Faceship'\\''s [files]"));
+        assert!(text.contains("FaceShip'\\''s [files]"));
         assert!(text.trim_end().ends_with("'c++' \"$@\""));
         assert_eq!(layout().script("c++").file_name().unwrap(), "faceship-cpp");
     }
@@ -838,6 +842,7 @@ mod tests {
     fn the_cargo_block_names_the_linker_and_the_c_tools_of_the_target() {
         let block = config_block(&layout(), "x86_64-unknown-linux-gnu");
         assert!(block.starts_with(CONFIG_BEGIN) && block.trim_end().ends_with(CONFIG_END));
+        assert!(CONFIG_BEGIN.starts_with(CONFIG_MARK));
         assert!(block.contains(&format!("[target.x86_64-unknown-linux-gnu]\nlinker = {}", toml_string(&layout().script("cc").to_string_lossy()))));
         for key in ["CC_x86_64_unknown_linux_gnu", "CXX_x86_64_unknown_linux_gnu", "AR_x86_64_unknown_linux_gnu", "RANLIB_x86_64_unknown_linux_gnu"] {
             assert!(block.contains(&format!("[env.{key}]\nvalue = ")), "{key}");
@@ -860,7 +865,14 @@ mod tests {
         assert!(mixed.starts_with("[build]\njobs = 4\n\n# >>> faceship"));
         let moved = Layout { dir: PathBuf::from("/other/toolchain") };
         let again = merge_config(Some(&mixed), &config_block(&moved, triple), triple).unwrap();
-        assert!(again.contains(&moved.script("cc").to_string_lossy().replace('\\', "\\\\")) && !again.contains("Faceship's [files]") && again.starts_with("[build]\njobs = 4\n"));
+        assert!(mixed.contains("FaceShip's [files]"));
+        assert!(again.contains(&moved.script("cc").to_string_lossy().replace('\\', "\\\\")) && !again.contains("FaceShip's [files]") && again.starts_with("[build]\njobs = 4\n"));
+        // A block whose first line has other words after its start (a trial build of 1.0.1 wrote
+        // "Faceship's setup") is the same block: replaced and removed, not taken for the player's.
+        let trial = mixed.replace("FaceShip's setup", "Faceship's setup");
+        assert_ne!(trial, mixed);
+        assert_eq!(merge_config(Some(&trial), &block, triple).unwrap(), mixed);
+        assert_eq!(without_block(&trial).trim(), "[build]\njobs = 4");
         assert_eq!(without_block(&mixed).trim(), "[build]\njobs = 4");
         assert_eq!(without_block(&first), "");
         assert_eq!(without_block("[build]\n"), "[build]\n");

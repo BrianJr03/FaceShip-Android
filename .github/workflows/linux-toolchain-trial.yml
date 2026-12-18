@@ -1,4 +1,4 @@
-# A trial of the Linux build on a system with no C compiler, as a Steam Deck is: what Faceship's
+# A trial of the Linux build on a system with no C compiler, as a Steam Deck is: what FaceShip's
 # own C toolchain is for (tools/sb4/src/toolchain.rs, sb4.sh). The PC the releases are made on
 # cannot run it (its Linux is WSL 1, whose kernel Zig does not run on), so it is tried here, on
 # a real Linux kernel, in a bare Ubuntu 24.04: no compiler, no linker, no C headers, no

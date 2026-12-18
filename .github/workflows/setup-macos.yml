@@ -51,18 +51,18 @@ jobs:
           git archive --format=zip -o "$RUNNER_TEMP/source.zip" HEAD
           rustup toolchain install stable --profile minimal
           rustup default stable
-          # The oldest Rust Faceship asks for (see OLDEST_RUST in tools/sb4/src/build.rs): older
+          # The oldest Rust FaceShip asks for (see OLDEST_RUST in tools/sb4/src/build.rs): older
           # ones have compiler bugs that were fixed in point releases.
           have=$(rustc --version | cut -d' ' -f2 | cut -d- -f1)
           [ "$(printf '%s\n%s\n' 1.99.1 "$have" | sort -V | head -n 1)" = 1.99.1 ] || { echo "Rust $have is older than 1.99.1"; exit 1; }
           export SB4_SETUP_SOURCE="$RUNNER_TEMP/source.zip"
-          export RUSTFLAGS="--remap-path-prefix=$HOME/.cargo=cargo --remap-path-prefix=$PWD=Faceship"
+          export RUSTFLAGS="--remap-path-prefix=$HOME/.cargo=cargo --remap-path-prefix=$PWD=FaceShip"
           cargo build --release --locked -p sb4 --features gui
           strip target/release/sb4
           # The app, and the zip of it that is the release's file.
           sh tools/sb4/setup-app.sh target/release/sb4 "$TAG" "$RUNNER_TEMP/app"
           mkdir -p out
-          cp "$RUNNER_TEMP/app/Faceship-Setup-$TAG-macos-arm64.zip" out/
+          cp "$RUNNER_TEMP/app/FaceShip-Setup-$TAG-macos-arm64.zip" out/
 
       - name: Try it as a player gets it
         env:
@@ -73,8 +73,8 @@ jobs:
           mkdir -p "$TRY" shots
           # Unpacked as Finder unpacks a download: the app comes out whole, still allowed to run,
           # with its signature unbroken.
-          ditto -x -k "out/Faceship-Setup-$TAG-macos-arm64.zip" "$TRY"
-          APP="$TRY/Faceship Setup.app"
+          ditto -x -k "out/FaceShip-Setup-$TAG-macos-arm64.zip" "$TRY"
+          APP="$TRY/FaceShip Setup.app"
           test -x "$APP/Contents/MacOS/faceship-setup"
           codesign --verify --deep --strict --verbose=2 "$APP"
           # As a command it still answers.
@@ -140,7 +140,7 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          FILE="Faceship-Setup-$TAG-macos-arm64.zip"
+          FILE="FaceShip-Setup-$TAG-macos-arm64.zip"
           test -f "$FILE"
           # The release's checksums, with this file's line replaced. A release without the file
           # starts one; any other failure to fetch it stops here, so that nothing is lost.

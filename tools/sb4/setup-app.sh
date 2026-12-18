@@ -4,10 +4,10 @@
 #   sh tools/sb4/setup-app.sh <setup program> <version> <out folder>
 #
 # <setup program> is `sb4` built with a release's source in it (SB4_SETUP_SOURCE, the `gui`
-# feature; see tools/sb4/src/setup.rs). It is put into "<out folder>/Faceship Setup.app", an app
+# feature; see tools/sb4/src/setup.rs). It is put into "<out folder>/FaceShip Setup.app", an app
 # with the star as its icon, signed ad hoc (with no Apple developer account: the first start
 # still has to be allowed in System Settings, Privacy & Security), and that app into
-# "<out folder>/Faceship-Setup-v<version>-macos-arm64.zip", which is the release's file.
+# "<out folder>/FaceShip-Setup-v<version>-macos-arm64.zip", which is the release's file.
 #
 # Why an app in a zip: the program alone, as version 1.0.0 was published, lost its permission to
 # run when it was downloaded, so a double-click did not start it, and Finder has no way to give
@@ -33,8 +33,8 @@ numbers=${version%%-*}
 
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
-app="$out/Faceship Setup.app"
-zip="$out/Faceship-Setup-v$version-macos-arm64.zip"
+app="$out/FaceShip Setup.app"
+zip="$out/FaceShip-Setup-v$version-macos-arm64.zip"
 rm -rf "$app" "$zip"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
@@ -61,7 +61,7 @@ else
 fi
 
 # What the system is to know of the app. Its identifier follows the project's address on GitHub,
-# as Faceship.app's does (tools/sb4/src/bundle.rs). The three folders are the ones setup looks in
+# as FaceShip.app's does (tools/sb4/src/bundle.rs). The three folders are the ones setup looks in
 # for the player's copy of the game: macOS asks the player before it lets an app read them, with
 # these words.
 looks="Setup looks here for your copy of the game: a disc image or an extracted folder."
@@ -73,7 +73,7 @@ cat > "$app/Contents/Info.plist" <<EOF
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>Faceship Setup</string>
+	<string>FaceShip Setup</string>
 	<key>CFBundleExecutable</key>
 	<string>faceship-setup</string>
 	<key>CFBundleIconFile</key>
@@ -83,7 +83,7 @@ cat > "$app/Contents/Info.plist" <<EOF
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>Faceship Setup</string>
+	<string>FaceShip Setup</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>

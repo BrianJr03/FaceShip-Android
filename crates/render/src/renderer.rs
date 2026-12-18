@@ -6034,7 +6034,7 @@ impl Renderer {
     }
 
     /// Frame generation is at work: a picture is made between each two the game draws
-    /// (Faceship's own interpolation stays off then).
+    /// (FaceShip's own interpolation stays off then).
     pub fn generates_frames(&self) -> bool {
         self.framegen.as_ref().is_some_and(|f| f.working(self.swapchain.as_ref()))
     }

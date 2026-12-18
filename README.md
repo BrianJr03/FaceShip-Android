@@ -89,9 +89,9 @@ git-ignored and stay on your machine.
 The simplest way is the setup program, one file that does everything. From the repository's
 Releases page, download the one for your system:
 
-- Windows 10 and 11: `Faceship-Setup-v1.0.1-windows-x64.exe`
-- Linux, x86-64 (experimental): `Faceship-Setup-v1.0.1-linux-x86_64`
-- macOS, Apple Silicon (experimental): `Faceship-Setup-v1.0.1-macos-arm64.zip`
+- Windows 10 and 11: `FaceShip-Setup-v1.0.1-windows-x64.exe`
+- Linux, x86-64 (experimental): `FaceShip-Setup-v1.0.1-linux-x86_64`
+- macOS, Apple Silicon (experimental): `FaceShip-Setup-v1.0.1-macos-arm64.zip`
 
 Put your disc image (or extracted game folder) beside it, or leave it in your Downloads, Desktop
 or Documents folder, and start it:
@@ -99,17 +99,17 @@ or Documents folder, and start it:
 - **Windows:** double-click it. It is not signed, so Windows may say "Windows protected your
   PC": choose More info, then Run anyway.
 - **Linux:** allow it to run as a program (in the file manager's Properties, or
-  `chmod +x Faceship-Setup-v1.0.1-linux-x86_64` in a terminal), then double-click it or start it
+  `chmod +x FaceShip-Setup-v1.0.1-linux-x86_64` in a terminal), then double-click it or start it
   from a terminal. Its window needs Vulkan; where none can open, it asks in a terminal instead.
   On a Steam Deck, do this in Desktop Mode (Steam button, Power, Switch to Desktop).
-- **macOS:** the download is a zip with one app in it, `Faceship Setup`. Safari unpacks it by
-  itself; otherwise double-click the zip. Then double-click `Faceship Setup`. It is not signed
+- **macOS:** the download is a zip with one app in it, `FaceShip Setup`. Safari unpacks it by
+  itself; otherwise double-click the zip. Then double-click `FaceShip Setup`. It is not signed
   with an Apple developer account, so the first time macOS says it could not verify it and
   does not open it: press Done, open System Settings, Privacy & Security, scroll down to
-  "Faceship Setup was blocked", press Open Anyway and confirm. (On macOS 14 and older:
+  "FaceShip Setup was blocked", press Open Anyway and confirm. (On macOS 14 and older:
   right-click the app, Open, Open.) After that a double-click starts it. The same from
   Terminal, in the folder it was downloaded to:
-  `xattr -dr com.apple.quarantine "Faceship Setup.app"`, then `open "Faceship Setup.app"`.
+  `xattr -dr com.apple.quarantine "FaceShip Setup.app"`, then `open "FaceShip Setup.app"`.
   macOS asks whether it may look in your Downloads folder, then your Desktop, then your
   Documents: that is where it looks for your copy of the game. Keep the game in one of those
   three, or choose it with the button in the window: the first time, macOS starts a downloaded
@@ -117,7 +117,7 @@ or Documents folder, and start it:
 
 A small window opens, with everything on one page: your game (found by itself, or chosen with
 a button or dropped on the window), the Wii's common key if your image is encrypted, where
-FaceShip goes (a `Faceship` folder in your home folder, unless you choose another; a copy that
+FaceShip goes (a `FaceShip` folder in your home folder, unless you choose another; a copy that
 version 1.0.0 put in a `Starship` folder is found and updated where it is), the optional
 parts (see [Building](#building)), and on Windows the desktop and Start menu shortcuts. It says
 what it installs first and how much room it needs. Press Install, and it works on its own,
@@ -170,7 +170,7 @@ To update, run a newer setup program: it offers the folder it used last, and kee
 files, your choices and the HD pack. To add or leave out an optional part, run it again and
 change them. `SHA256SUMS.txt` on the release lists the programs' checksums. The setup program is
 `sb4` with the release's source in it, so it takes `sb4`'s commands too, from a terminal:
-`Faceship-Setup-v1.0.1-windows-x64.exe setup <disc image> --out <folder>` asks its questions
+`FaceShip-Setup-v1.0.1-windows-x64.exe setup <disc image> --out <folder>` asks its questions
 there instead (`--common-key <file>`, `--no-shortcuts`, `--no-start`, `--yes` to agree to the
 installs beforehand, and `sb4 build`'s options also work). On Windows it is a windowed program,
 so start it with `start /wait` in cmd, or `Start-Process -Wait -NoNewWindow` in PowerShell, for
@@ -295,10 +295,10 @@ cargo build --release -p sb4                      # the tools
 target/release/sb4 build                          # everything, from extracted/
 ```
 
-`sb4 build` on a Mac ends by making `target/release/Faceship.app`: one app with the launcher and
+`sb4 build` on a Mac ends by making `target/release/FaceShip.app`: one app with the launcher and
 the game, which plays on a Mac without Homebrew, because MoltenVK and SDL (and the Vulkan
 loader, where Homebrew has it) are copied into it. Start it by double-clicking it, or with
-`open target/release/Faceship.app`.
+`open target/release/FaceShip.app`.
 `sb4 app` makes it again alone from the programs already built. Its icon is the ship from your
 game files. It is signed ad hoc and not notarized, so on another Mac the first start has to be
 allowed: System Settings, Privacy & Security, Open Anyway (on macOS 14 and older: right-click,
@@ -390,7 +390,7 @@ the same. On Linux, `sb4 build` leaves out the upscaler kits (DLSS, FSR 3, XeSS 
 frame generation are Windows programs) and SDL3.dll. Each program's icon is a PNG file beside it:
 `target/release/sb4-launcher.png` and `game/target/release/sb4-game.png`. Last, the build puts
 `sb4-launcher.desktop` and `sb4-game.desktop` in `~/.local/share/applications`, so the launcher
-is in the desktop's app menu as Faceship Launcher, and the game's window has its name and icon.
+is in the desktop's app menu as FaceShip Launcher, and the game's window has its name and icon.
 `--no-desktop` leaves them out. The build also says where the game's SDL 3 is, or that none was
 found. The programs are `target/release/sb4-launcher` and `game/target/release/sb4-game`.
 
@@ -415,7 +415,7 @@ What is different from Windows:
 ## Playing
 
 Start `target/release/sb4-launcher.exe` (on Linux and macOS `target/release/sb4-launcher`, which
-`sb4 build` on Linux also puts in the desktop's app menu as Faceship Launcher), pick your game
+`sb4 build` on Linux also puts in the desktop's app menu as FaceShip Launcher), pick your game
 folder or disc image if it does not find it on its own, set your controls, and press Play. The
 launcher stays open while you play. The game can also be started on its own: from `game/`, run
 `target/release/sb4-game` (`.exe` on Windows). [PLAN.md](PLAN.md) lists its options.
@@ -455,7 +455,7 @@ files to a built launcher; the Linux one was run under WSL up to the build; the 
 built by GitHub Actions and has not yet been run.
 
 1.0.1 is a repair of the setup programs, and the first release under the new name in the
-programs themselves (the window, the launcher, the folder and the shortcuts say Faceship; a
+programs themselves (the window, the launcher, the folder and the shortcuts say FaceShip; a
 copy that 1.0.0 set up is found and updated where it is):
 
 - **Windows.** A PC with a Visual Studio and no C++ tools was told the tools "were not added"
@@ -468,7 +468,7 @@ copy that 1.0.0 set up is found and updated where it is):
   downloads one of its own (Zig) into FaceShip's folder, with no password, and the launcher
   reads gamepads through SDL, so that libudev's development files and pkg-config are not needed.
 - **macOS.** The setup program was a bare file that a double-click could not start. It is now
-  an app in a zip, `Faceship Setup`, and it no longer needs Homebrew.
+  an app in a zip, `FaceShip Setup`, and it no longer needs Homebrew.
 
 How far these repairs were tried. (The setup programs that were tried are builds of the commit
 before the last one, made as the release's are; the release differs from that commit in this
@@ -508,7 +508,7 @@ Known gaps:
   HD texture pack builder has not been tried (build with `sb4 build --no-hd`); VR has not been
   tried with a headset; and HDR needs KDE Plasma 6 on Wayland or gamescope.
 - On macOS there is no path tracing, upscaler or VR; a Low latency mode stands in for Reflex, and
-  HDR goes through EDR. `sb4 build` makes `Faceship.app`, which has not yet been tried on another
+  HDR goes through EDR. `sb4 build` makes `FaceShip.app`, which has not yet been tried on another
   Mac.
 
 [PLAN.md](PLAN.md) has the design, the measurements and what is open.

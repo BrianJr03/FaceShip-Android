@@ -12,7 +12,7 @@
 //!
 //! Chosen in the settings with an upscaler of its maker's kit or one it takes (FSR's with FSR or
 //! XeSS, DLSS's with DLSS), as it uses what that upscaler is given; at the next start, as its
-//! swapchain and queues are part of how the graphics card is set up. Faceship's own frame
+//! swapchain and queues are part of how the graphics card is set up. FaceShip's own frame
 //! interpolation is off with it (one or the other), and so is the wait for each picture to come
 //! up (each maker paces what it shows itself). A picture the upscaler did not run for is shown
 //! alone, nothing generated before it.
