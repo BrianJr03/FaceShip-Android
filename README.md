@@ -168,7 +168,9 @@ list to choose from where several versions are found; or chosen with a button or
 window), the Wii's common key if your image is encrypted, where FaceShip goes (a `FaceShip`
 folder in your home folder, unless you choose another; a copy that version 1.0.0 put in a
 `Starship` folder is found and updated where it is), the optional
-parts (see [Building](#building)), and on Windows the desktop and Start menu shortcuts. It says
+parts (see [Building](#building)), on Windows the desktop and Start menu shortcuts, and where
+Steam is found, adding FaceShip to it (for Big Picture and the Steam Deck; Steam has to be
+closed when the setup ends, or run the setup again later). It says
 what it installs first and how much room it needs. Press Install, and it works on its own,
 showing how far it has got:
 
@@ -185,7 +187,7 @@ showing how far it has got:
 3. It extracts your game into `extracted/` there (or `extracted-<game ID>/` where another
    version is in `extracted/` already).
 4. It builds the launcher and the game from your game's files, as `sb4 build` does.
-5. It adds the shortcuts. Then Play starts the launcher.
+5. It adds the shortcuts, and the Steam entry if you chose it. Then Play starts the launcher.
 
 What it printed is kept in `setup-log.txt` in FaceShip's folder.
 
@@ -222,7 +224,7 @@ Starship: a copy in a folder named Starship is updated where it is.) To add or l
 change them. `SHA256SUMS.txt` on the release lists the programs' checksums. The setup program is
 `sb4` with the release's source in it, so it takes `sb4`'s commands too, from a terminal:
 `FaceShip-Setup-v1.0.1-windows-x64.exe setup <disc image> --out <folder>` asks its questions
-there instead (`--common-key <file>`, `--no-shortcuts`, `--no-start`, `--yes` to agree to the
+there instead (`--common-key <file>`, `--no-shortcuts`, `--no-steam`, `--no-start`, `--yes` to agree to the
 installs beforehand, and `sb4 build`'s options also work). On Windows it is a windowed program,
 so start it with `start /wait` in cmd, or `Start-Process -Wait -NoNewWindow` in PowerShell, for
 the terminal to wait for it.
@@ -479,6 +481,12 @@ Start `target/release/sb4-launcher.exe` (on Linux and macOS `target/release/sb4-
 folder or disc image if it does not find it on its own, set your controls, and press Play. The
 launcher stays open while you play. The game can also be started on its own: from `game/`, run
 `target/release/sb4-game` (`.exe` on Windows). [PLAN.md](PLAN.md) lists its options.
+
+To start it from Steam (Big Picture, or the Steam Deck's Game Mode), `target/release/sb4 steam`
+adds the launcher to Steam as a non-Steam game, for every Steam user on the PC, on Windows and
+Linux. Close Steam first (Steam > Exit): while it runs, it writes its own list over the one
+added to. Running it again updates the entry instead of adding another, and keeps what you set
+on it in Steam.
 
 In the game, F2 opens the settings menu (on macOS also Cmd+,): graphics, sound, controls and the
 game's own options, and Quit Game. Settings are kept in one file the launcher and the game share

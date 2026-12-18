@@ -217,6 +217,8 @@ struct Setup {
     /// The drive space all of it takes and what is free there, worked out when a choice changes.
     space: Option<(f64, Option<f64>)>,
     shortcuts: bool,
+    /// Whether to add the launcher to Steam; `None` where Steam is not found.
+    steam: Option<bool>,
     picking: Option<Receiver<(Pick, Option<PathBuf>)>>,
     /// A path being typed in, where there is no file picker (a Linux desktop without zenity or
     /// kdialog).
@@ -264,6 +266,9 @@ impl Setup {
         let mut setup = Setup::blank(ctx, rgba, width, height);
         setup.set_folder(setup::suggested_folder());
         setup.rescan(ctx);
+        // (Steam is looked for here, not in `blank`, which the window's tests start from: they do
+        // not look at this PC's Steam.)
+        setup.steam = crate::steam::found().then_some(true);
         setup
     }
 
@@ -294,6 +299,7 @@ impl Setup {
             touched: false,
             space: None,
             shortcuts: cfg!(windows),
+            steam: None,
             picking: None,
             typing: None,
             work: None,
@@ -462,6 +468,9 @@ impl Setup {
         }
         if cfg!(windows) && !self.shortcuts {
             command.arg("--no-shortcuts");
+        }
+        if self.steam != Some(true) {
+            command.arg("--no-steam");
         }
         if let Some(game) = &self.game {
             if let KeyState::Ready(key) = &self.key {
@@ -786,6 +795,10 @@ impl Setup {
             }
             if cfg!(windows) {
                 ui.checkbox(&mut self.shortcuts, "Shortcuts on the desktop and in the Start menu");
+            }
+            if let Some(steam) = &mut self.steam {
+                ui.checkbox(steam, "Add to Steam, for Big Picture and the Steam Deck's Game Mode")
+                    .on_hover_text("Steam has to be closed when the setup ends: while it runs, it writes its own list of games over the one added to.");
             }
         });
 

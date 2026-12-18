@@ -29,6 +29,7 @@ mod libs;
 mod linux;
 mod sdl;
 mod setup;
+mod steam;
 mod toolchain;
 
 type AnyResult<T> = Result<T, Box<dyn Error>>;
@@ -83,7 +84,7 @@ USAGE:
                                                   (the launcher, the HD pack and the kits serve all);
                                                   one built before from the same sources is put back
   sb4 setup [disc-image | extracted-dir] [--out <dir>] [--common-key <file>] [--no-shortcuts]
-            [--no-start] [--yes] [build's options]
+            [--no-steam] [--no-start] [--yes] [build's options]
                                                   Everything at once, asking first: get Rust and the
                                                   system's build tools where they are missing, put
                                                   the game's files in extracted/ (from a disc image,
@@ -91,7 +92,8 @@ USAGE:
                                                   itself beside this program or in Downloads, Desktop
                                                   or Documents; a second version goes in its own
                                                   folder, extracted-<game ID>/), build as
-                                                  `sb4 build` does, add shortcuts (Windows) and start
+                                                  `sb4 build` does, add shortcuts (Windows) and
+                                                  the Steam entry (where Steam is found) and start
                                                   the launcher. The release's setup program (sb4 with
                                                   the release's source in it) does this when started
                                                   with nothing, first unpacking FaceShip into a folder
@@ -111,6 +113,10 @@ USAGE:
   sb4 hd-pack [extracted-dir] [--model <name>] [--limit <n>]
                                                   Make or update the HD texture pack (hd/pack) alone:
                                                   every texture upscaled 4x per side on the GPU
+  sb4 steam                                       Add the launcher to Steam as a non-Steam game, for
+                                                  every Steam user on this PC (Big Picture, the Steam
+                                                  Deck's Game Mode); an entry for it is replaced, not
+                                                  doubled. Steam shows it after a restart
   sb4 sdl                                         Put SDL's library beside the game alone, for
                                                   PlayStation and Switch pads' motion, touchpad and
                                                   vibration. Windows: SDL3.dll from the official SDL
@@ -135,7 +141,7 @@ struct Args {
 }
 
 /// Flags that take no value.
-const SWITCHES: &[&str] = &["hd", "no-hd", "dlss", "no-dlss", "fsr", "no-fsr", "xess", "no-xess", "no-kits", "sequential", "dry-run", "no-desktop", "game-only", "no-shortcuts", "no-start", "yes"];
+const SWITCHES: &[&str] = &["hd", "no-hd", "dlss", "no-dlss", "fsr", "no-fsr", "xess", "no-xess", "no-kits", "sequential", "dry-run", "no-desktop", "game-only", "no-shortcuts", "no-steam", "no-start", "yes"];
 
 /// Flags that take a value.
 const VALUED: &[&str] = &["common-key", "out", "parts", "config", "from", "to", "list", "model", "limit"];
@@ -332,6 +338,14 @@ fn run(raw: &[String]) -> AnyResult<()> {
             }
             let root = checkout_root()?;
             Ok(sdl::place(&root.join("sdl"), &sdl_dirs(&root))?)
+        }
+        "steam" => {
+            match steam::add_launcher(&checkout_root()?) {
+                Ok(said) => println!("{said}"),
+                Err(e) if e == steam::RUNNING => return Err(format!("{e}, then run `sb4 steam` again").into()),
+                Err(e) => return Err(e.into()),
+            }
+            Ok(())
         }
         "toolchain" => {
             // What a build does first on Linux, alone: nothing where the system's compiler
