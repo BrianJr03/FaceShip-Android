@@ -4086,7 +4086,9 @@ errors.
   draw the game makes (`renderer.rs`, `KINDS`) are made first of all and on every thread, as a draw has to
   wait for its own; one that no thread has begun yet is made by the drawing thread itself. A kind that is not in `KINDS`
   is made there when its first draw shows (0.3 to 1.2 s with the driver's own cache cold: seen on 17 December in Starship
-  Mario's arrival, blend `0x289`, and in Rightside Down, constant-alpha `0x819`, both added since); with `--frame-log` the
+  Mario's arrival, blend `0x289`, and in Rightside Down, constant-alpha `0x819`, both added since; on 18 December six more, from the
+  31 galaxies from Kachikochi Lava on, the eight world maps and scenarios 2 and 3 of five big galaxies, 0.3 to 0.4 s each, `0x1a9`, `0x589`,
+  `0x109`, and the constant-alpha `0x111`, `0x179` and `0x639`); with `--frame-log` the
   log prints each as `[render] pipeline made on the drawing thread` with its key, which is what to add. All are kept in
   `pipelines.bin` beside the settings file, for this device, driver and shader only, written as the
   game ends. Should the drawing thread still stand still for longer than 0.4 s, `watch.rs` writes down

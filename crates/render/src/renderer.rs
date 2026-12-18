@@ -2307,7 +2307,7 @@ fn sample_count(wanted: u8, limits: &vk::PhysicalDeviceLimits) -> vk::SampleCoun
 }
 
 /// The kinds of draw the game makes: the parts of a [`PipelineKey`] but the material, as [`blend_kind`]
-/// leaves them. Seen in the story and 41 galaxies (and the hub's arrival and Rightside Down since), the commonest first; a kind that is not here
+/// leaves them. Seen in the story and 41 galaxies (and the hub's arrival and Rightside Down since, and 31 more galaxies, the world maps and some scenarios 2 and 3: the last six), the commonest first; a kind that is not here
 /// works too, but holds the picture up for a moment (a third of a second) the first time.
 #[rustfmt::skip]
 const KINDS: &[(u32, bool, Topology, bool, bool)] = &[
@@ -2349,6 +2349,15 @@ const KINDS: &[(u32, bool, Topology, bool, bool)] = &[
     (0x819, false, Topology::Triangles, false, false),
     (0x289, false, Topology::Triangles, false, false),
     (CONSTANT_ALPHA | 0x819, false, Topology::Triangles, false, false),
+    // Seen on 18 December in the 31 galaxies from Kachikochi Lava on, the world maps and the scenarios 2 and 3 of five big ones: the
+    // fifth world map (`WorldMap05Galaxy`) 0x1a9, Sky Station's scenario 3 and Puzzle Plank's 2 and 3 0x589 (and 0x109, drawn
+    // lit by the light traced, in Puzzle Plank's 3), the Twister Tower and Koopa Jr.'s battles the constant-alpha 0x111, 0x179 and 0x639.
+    (0x1a9, false, Topology::Triangles, false, false),
+    (0x589, false, Topology::Triangles, false, false),
+    (0x109, false, Topology::Triangles, false, false),
+    (CONSTANT_ALPHA | 0x111, false, Topology::Triangles, false, false),
+    (CONSTANT_ALPHA | 0x179, false, Topology::Triangles, false, false),
+    (CONSTANT_ALPHA | 0x639, true, Topology::Triangles, false, false),
 ];
 
 /// What the title, the file select and the hub's arrival draw first, in the order they ask for it: a kind of draw
