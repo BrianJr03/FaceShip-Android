@@ -239,6 +239,8 @@ fetched: a finished pack stays in use, and turning it on again goes on where it 
 launcher also installs, rebuilds and uninstalls the pack itself (Graphics settings, HD textures; Updates, HD Pack):
 it says what is there, what making it takes and the models it downloads, asks first, builds
 in the background with a bar, and an uninstall frees the room and keeps updates from making it again.
+The build uses the same graphics card as the game, so it stops when a game starts (what it made is
+kept) and goes on by itself when the game ends.
 `sb4 build --dry-run` says what would be built.
 
 **Upscaler kits.** Each is its maker's own program, fetched from the maker's release page into

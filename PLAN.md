@@ -2612,6 +2612,12 @@ and 25 because they were small; all of them have copies now.
   and about 18k after. The model start-up is longer by the half-precision check (35 to 90 s with
   the card busy), which a build of the whole pack does not notice. From that, the whole pack
   takes about 50 minutes there, against 80.
+  Short dispatches (`nets/dispatch.rs`): every convolution and linear layer is cut into pieces of at most
+  1.7 billion multiply-adds, rows of the picture and tokens at a time, so that no dispatch of the card holds up the
+  windows that draw beside the builder for more than a few milliseconds (20 to 50 ms before; see *Launcher frame
+  times*). The values come out to the bit as before, in full and half precision (checked by drawing a test picture
+  with and without through `sb4-hd-pack raw`, in half precision with a temporary switch of it); a build of 200 textures takes 8 to 12 per cent longer, the first use of the
+  new shapes, and the frames of a launcher beside it over 25 ms are a quarter as many.
   Not done: persisting the tuning of the card's kernels between runs (the library needs a new
   crate for that), fewer distinct tile shapes (square tiles would cost a fifth more work), and
   tiles of small textures in one run (the card's per-run cost shows on the 64-texel ones, about
@@ -3265,19 +3271,79 @@ picture goes through `/tmp` and a move, but the save itself is written in place.
 ### Launcher frame times
 
 `sb4-launcher --frame-log <file.csv>` writes one line per frame (seconds since the start, milliseconds since the last
-frame began, milliseconds the frame's own work took on the drawing thread, the screen, and which parts of the work
-took 0.5 ms or more); `--tour <seconds>` walks the screens unattended and `--start hd-build|check` starts the HD pack
-build or an update check, so that a window nobody touches can be timed. A run with a frame log is drawn as if seen
-(it is looked at in a window that may be covered). Measured on a hidden desktop, which paces at 60 a second (the desktop
-compositor's refresh is not told there, so the 175 a second of the owner's screen is not reproduced): idle, through
-every screen, with an update check, at the first start and beside a running game, the launcher draws every frame in
-17 ms or less, its own work 0.5 ms at the median and 3 ms at most. While the HD pack is built, the card is what is left:
-the cargo build of the builder (16 jobs, below normal priority) costs no frame; the builder's loading of its networks
-(about 30 s) and its upscaling stall presented frames (2 to 10 per cent of them take over 25 ms, up to 170 to 400 ms)
-though the launcher's own work stays under 1 ms. Tried without effect on that: the builder's processor priority and
-affinity, its graphics card scheduling class (`D3DKMTSetProcessSchedulingPriorityClass`; this PC has hardware scheduling
-of the card on), cubecl's autotune level, one texture at a time, and a pause after each tile. The checks of the game
-paths (every two seconds) are made on a thread of their own now, since they ask the disk dozens of times.
+frame began, milliseconds the frame's own work took on the drawing thread, the screen, how long a refresh was taken to
+be and who said so (`dwm`: the compositor, `mode`: the display mode of the screen the window is on, `none`: a sixtieth
+of a second), the time of day in milliseconds since 1970 (to lay beside another program's log), and which parts of the
+work took 0.5 ms or more); `--tour <seconds>` walks the screens unattended and `--start hd-build|check` starts the HD
+pack build or an update check, so that a window nobody touches can be timed. A run with a frame log is drawn as if seen
+(it is looked at in a window that may be covered). On a hidden desktop, idle, through every screen, with an update
+check, at the first start and beside a running game, the launcher draws every frame in 17 ms or less at 60 a second
+(its own work 0.5 ms at the median and 3 ms at most); the cargo build of the HD builder (16 jobs, below normal priority)
+costs no frame.
+
+**The refresh the launcher goes by.** `DwmGetCompositionTimingInfo` refuses a window that has not presented and one on a
+desktop the compositor does not draw (0x88980090 in every case tried without showing a window), and the launcher then
+paced itself at a sixtieth of a second on any screen: that is the likeliest reason a covered window of the first round,
+on the 175 Hz screen, also drew 60 a second (not proven for that run: it did not log the refresh). It now falls back to
+the refresh rate of the display mode of the screen the window is on (`mode`), which a hidden desktop gets too, so the
+launcher's own work at the owner's rate could be timed there: at 175 a second (period 5.714 ms) the work is 0.5 ms at the
+median, and the frames come 4.2 and 8.3 ms apart (mean 5.7): on this PC the compositor's own beat, `DwmFlush` with no
+window, is 4.17 ms (240 Hz, the portrait screen beside the primary one), and a present waits for it, so a 175 a second
+pace lands on that beat in twos and ones. What a window on the 175 Hz screen shows of that cannot be seen without a
+window on it, and none was shown: whether the compositor answers `DwmGetCompositionTimingInfo` for it (and what rate
+it says) is the first thing the new `period_ms`/`period_from` columns tell from the next run of a window that is shown.
+
+**The pace against Fifo presenting.** The frames are spaced by a timer, `Pacer`, and presented Fifo (two frames
+deep): a present waits for a free place, which a refresh frees. With frames spaced exactly a refresh apart and the
+rate told a hair off the panel's (the system gives whole hertz, panels run a hundredth off), a pace slower than the
+panel slides against the refreshes and leaves one without a new frame every `1/(error)` frames (a stand-in screen in
+the tests of `app.rs`: 2 in 30 s for 0.05 per cent, 14 for 0.3 per cent); a pace faster than the panel only fills the
+two places, and the presenting holds the frames back, so that none is missed and none is shown twice (Fifo never
+shows two on one refresh). The frames are therefore spaced `AHEAD_OF_REFRESH` (0.99) of a refresh apart where the
+launcher alone draws, and the screen sets the pace; beside a game (`refreshes_per_frame`) the timer alone holds the
+launcher back, as there is no refresh to wait for between its frames, and the share is a whole number of refreshes.
+Not measured on a screen (see above).
+
+**While the HD pack is built.** The builder's use of the card is what is left, and it is a matter of how long one
+dispatch of the card is: the compositor itself is hardly touched (`DwmFlush` without a window of ours: no gap over
+6.2 ms in 130 s of a build, two of 38 ms in the first seconds of a benchmark of the largest tile), but a window of
+another program that draws in the middle of a dispatch is delayed by the whole of it. Per tile size (the launcher's frames
+laid beside the builder's own trace by their time of day) the frames over 25 ms went with the tile area: 0.5 a second
+in tiles of 96x96 (a 64 ms tile), 5.5 to 7.7 in 160x160 and 160x288 tiles (116 and 320 ms), with no more of them for
+the cargo build, the processor priority or affinity, `tasks_max` or the length of the builder's submissions. The
+`cubecl-wgpu` setting `CUBECL_WGPU_MAX_TASKS` (compute tasks gathered in one submission, 32) was tried at 32, 8, 4, 2
+and 1 on the same 200 textures, one run each: the upscaling took 141, 147, 160, 177 and about 250 s (191 textures of 200
+by then), and the frames over 25 ms were 167, 164, 156, 154 and 119 (in 141 to 250 s): it makes the build slower for hardly fewer stalls, since each
+dispatch stays as long as it was. Resting the card for as long as it worked (waiting for it to finish every 4 or 8 ms of
+work and sleeping 2 to 8 ms) did the same: the same stalls per tile, 25 to 40 per cent more time. What the stalls were:
+with every layer waited for, one 3x3 convolution of 180 channels over a 160x160 tile is a single dispatch of 22 ms (7 of
+them per forward), a convolution of 64 channels over 320x320 (the network's upsampling) one of 53 ms, and the `MatmulEntry` kernels
+44 ms at most in a 288 tile; the launcher's present waits behind such a dispatch. `tools/hd-pack/src/nets/dispatch.rs`
+now cuts the layers: a convolution (padded once with the zeros it would add) a few rows of the picture at a time and a
+linear layer a few tokens at a time, each piece of at most 1.7 billion multiply-adds (`DISPATCH_MACS`, a few
+milliseconds; `SB4_HD_DISPATCH_MACS` changes it, 0 leaves layers whole). The cut by rows gives the networks' values
+to the bit (the three networks, full and half precision, a test picture of 160x160: 0 values of 1.2 million differ;
+plain against plain was also bit-equal in half precision), where cutting convolutions by output channels instead
+changed 14 per cent of DAT's values in half precision by up to 1.2/255 (the card picks another kernel for another
+shape); it is quicker, too (a DAT forward of a 160x160 tile 0.64 s, 0.58 s cut). Measured the same way on 200
+textures (launcher on its tour at 175 a second on the hidden desktop, whole against cut layers, alternating, two runs
+each): the upscaling took 143 and 134 s whole, 155 and 150 s cut (8 to 12 per cent more, most of it the first use of
+the new shapes: in the tiles themselves the cut layers were quicker); frames over 25 ms 385 and 365 whole, 92 and 97 cut
+(2.7 a second, 0.6), over 50 ms 133 and 141, 15 and 17, the slowest 175 and 154 ms, 79 and 75, p99 of the frame interval
+41.7 and 16.7 ms. In the steady tiles (a 100 texture run with the builder's trace beside the log) no frame went over
+21 ms (93 over 25 ms before). Not cut: the attention's matmuls (about 8 ms), the loading of the networks (30 s at the
+start of a build, 150 to 190 frames over 25 ms as before) and the first use of each tile shape (compiling and tuning
+kernels, a few seconds each, the rest of the stalls).
+
+**A game and a build at once.** On the owner's settings (Cosmic Cove, path tracing, HD, frame interpolation, 175 a second
+without a build, two runs each, alternating): the game runs 59.9 game frames a second and 175 pictures a second with
+no gap over 12 ms; with the builder on the card, 59.5 game frames a second, 1.00 picture per game frame (60 a second:
+the frames between are left out, since a picture costs the card 7.5 to 9 ms instead of 3) and 22 to 23 gaps over 33 ms,
+up to 182 ms. So the launcher stops a build when the game starts (`State::hd_pause_for_game`: any program of the
+game, also one it did not start) and goes on at the game's end, as a build asked for while a game runs waits
+(`hd.waiting`); what the build made is kept, and the loading of its networks and the texture in the making are done
+again. The row says so (`The build is paused while the game runs ...`, in the three languages). A build the player
+stopped stays stopped, and the cargo build of the builder is not stopped (it does not use the card).
 
 ## Settings menu in the game
 

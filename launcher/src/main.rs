@@ -42,7 +42,7 @@ sb4-launcher [options]: the Faceship launcher
 Options for timing the launcher's frames (development):
   --frame-log <file.csv>         write each frame's time to this file: seconds since the start,
                                  milliseconds since the last frame, milliseconds its work took,
-                                 and the screen shown
+                                 the screen shown, and the refresh the pace was taken from
   --start <hd-build|check>       start the HD texture pack's build, or an update check, as if
                                  the player had asked, once the window is up (repeat for both)
   --tour <seconds>               go to the next screen every this many seconds, unattended:

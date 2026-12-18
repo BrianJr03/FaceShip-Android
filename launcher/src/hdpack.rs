@@ -553,6 +553,12 @@ pub struct Manager {
     pub focus: usize,
     /// A build waits for the game to end.
     pub waiting: Option<BuildKind>,
+    /// The build was stopped because the game started: the game needs the graphics card the build
+    /// was using, and the build goes on by itself when the game ends. While the program of the
+    /// build is ending this says so, and after it `waiting` does.
+    pub paused_for_game: bool,
+    /// What waits for the game was a build that was paused, not one the player started late.
+    pub was_paused: bool,
     /// Removing the pack, on a thread.
     removing: Option<Receiver<Result<Removed, String>>>,
     /// Something changed that the launcher's pictures and the game's path depend on.
@@ -707,6 +713,8 @@ impl Manager {
             if game_running {
                 notes.push((PackTone::Warn, "The game is running: it uses the same graphics card as the build, so both slow down. Stop the build, or close the game.".to_string()));
             }
+        } else if let (Some(_), true) = (self.waiting, self.was_paused) {
+            notes.push((PackTone::Warn, "The build is paused while the game runs: both use the same graphics card, and the game's frames come first. It goes on by itself when the game ends, and keeps what it made.".to_string()));
         } else if let Some(kind) = self.waiting {
             notes.push((
                 PackTone::Warn,
@@ -963,6 +971,7 @@ impl State {
         }
         self.hd_take_looks();
         self.hd_take_job();
+        self.hd_pause_for_game();
         self.hd_take_removal();
         match self.hd.want.take() {
             Some(Want::Main) => self.hd_main_pressed(),
@@ -979,6 +988,21 @@ impl State {
         }
         if self.hd.take_changed() {
             self.hd_changed();
+        }
+    }
+
+    /// Stops a build whose program is using the graphics card when a game starts, and has it go
+    /// on when the game ends. Both on the card, the build made the game's frames uneven (see
+    /// PLAN.md, "Performance"), and the game is what the player is here for. What the build made
+    /// is kept, so only the textures it was in the middle of and the loading of its networks
+    /// (half a minute) are lost.
+    fn hd_pause_for_game(&mut self) {
+        let on_the_card = self.hd.job.as_ref().is_some_and(|job| !job.stopping && !job.pretend && matches!(job.phase, Phase::Starting | Phase::Downloading | Phase::Making));
+        if on_the_card && self.game_runs() {
+            if let Some(job) = &mut self.hd.job {
+                job.stop_now();
+            }
+            self.hd.paused_for_game = true;
         }
     }
 
@@ -1076,6 +1100,9 @@ impl State {
             Ended::Failed => Outcome::Failed(explain_failure(&job.tail, free, needed)),
             Ended::Could(why) => Outcome::Failed(why),
         });
+        // A build that was stopped for the game goes on when the game ends (a build that ended by
+        // itself first, or failed, is what it is).
+        let paused = std::mem::take(&mut self.hd.paused_for_game);
         if let (Some(Outcome::Made { .. } | Outcome::Added { .. }), Some(root)) = (&self.hd.outcome, &self.hd.root) {
             // What was made is what updates keep up to date from now on.
             let mut choices = Choices::read(&root.dir);
@@ -1093,6 +1120,11 @@ impl State {
                 *textures = Some(finished.textures);
             }
             self.hd.there = there;
+        }
+        if paused && matches!(self.hd.outcome, Some(Outcome::Stopped)) {
+            self.hd.outcome = None;
+            self.hd.waiting = Some(self.hd.kind());
+            self.hd.was_paused = true;
         }
     }
 
@@ -1150,6 +1182,7 @@ impl State {
     /// error that does not say what to do.
     fn hd_begin(&mut self, kind: BuildKind) {
         self.hd.waiting = None;
+        self.hd.was_paused = false;
         self.hd.outcome = None;
         let Some(root) = self.hd.root.clone() else { return };
         let fail = |this: &mut State, why: &str| this.hd.outcome = Some(Outcome::Failed(why.to_string()));
