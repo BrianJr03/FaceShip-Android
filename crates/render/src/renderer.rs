@@ -3463,6 +3463,12 @@ impl Renderer {
         if !self.cover_wanted() && !self.split_wanted() {
             return vec![0; frame.commands.len()];
         }
+        self.interface_kinds(frame, blocks, blended)
+    }
+
+    /// [`Self::hud_kinds`] whether or not HDR or an upscaler wants it (VR's immersive view puts
+    /// the interface on its panel).
+    fn interface_kinds(&self, frame: &Frame, blocks: Option<&[Blocks]>, blended: Option<&dyn Blend>) -> Vec<u8> {
         let consts = &frame.consts;
         // The framebuffer copies the frame makes, as the draws after them read them.
         let copied: FastSet<u64> = frame.commands.iter().filter_map(|c| if let Command::CopyToTexture(copy) = c { Some(copy.id) } else { None }).collect();
@@ -5827,7 +5833,7 @@ impl Renderer {
         self.swap_target(&mut target);
         self.immersive_eye = Some(words);
         // (The game's interface goes on the panel: which draws it is, as the window's HDR finds it.)
-        self.immersive_hud = self.hud_kinds(frame, None, None);
+        self.immersive_hud = self.interface_kinds(frame, None, None);
         let result = self.render_pass(frame, None, true, Pass::Eye { image: out, screen: None });
         self.immersive_eye = None;
         self.immersive_hud.clear();
