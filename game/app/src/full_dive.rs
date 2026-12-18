@@ -56,6 +56,22 @@ const INVERSE_VIEW: u32 = 0x44;
 /// stands, in the game's units (he is about 170 tall).
 const EYE_JOINT: &[u8] = b"EyePosition\0";
 const EYE_HEIGHT: f32 = 150.0;
+/// From the eye joint (at his chin, where the neck meets the head) to his eyes: up along his up,
+/// and ahead the way the body faces, in the game's units. `SB4_DIVE_EYE=<up>,<ahead>` puts them
+/// elsewhere (a development aid, read once).
+const EYE_RAISE: f32 = 18.0;
+const EYE_AHEAD: f32 = 6.0;
+
+fn eye_offset() -> (f32, f32) {
+    static SET: std::sync::OnceLock<(f32, f32)> = std::sync::OnceLock::new();
+    *SET.get_or_init(|| {
+        let asked = std::env::var("SB4_DIVE_EYE").ok().and_then(|v| {
+            let (up, ahead) = v.split_once(',')?;
+            Some((up.trim().parse().ok()?, ahead.trim().parse().ok()?))
+        });
+        asked.unwrap_or((EYE_RAISE, EYE_AHEAD))
+    })
+}
 /// The joints hidden while the player sees through his eyes: his head (its face and eyes) and his
 /// cap.
 const HIDDEN_JOINTS: [&[u8]; 2] = [b"Head\0", b"Cap0\0"];
@@ -144,8 +160,9 @@ fn head_shown(c: &mut Cpu, name_at: u32, shown: bool) {
     HEAD_HIDDEN.store(!shown, Ordering::Relaxed);
 }
 
-/// Where Mario's eyes are in the world: his eye joint's place, or a head's height over his feet.
-fn eyes(c: &mut Cpu, name_at: u32, feet: Vec3, up: Vec3) -> Vec3 {
+/// Where Mario's eyes are in the world: from his eye joint (see [`EYE_RAISE`]), or a head's
+/// height over his feet.
+fn eyes(c: &mut Cpu, name_at: u32, feet: Vec3, up: Vec3, forward: Vec3) -> Vec3 {
     let mario = call(c, fn_803b7310, 0, 0);
     put_name(c, name_at, EYE_JOINT);
     if mario != 0 && has_joint(c, mario, name_at) {
@@ -153,7 +170,8 @@ fn eyes(c: &mut Cpu, name_at: u32, feet: Vec3, up: Vec3) -> Vec3 {
         if sb4_runtime::Mem::is_ram(m, 48) {
             let at = [c.mem.rf32(m + 12), c.mem.rf32(m + 28), c.mem.rf32(m + 44)];
             if at.iter().all(|v| v.is_finite()) {
-                return at;
+                let (raise, ahead) = eye_offset();
+                return [0, 1, 2].map(|k| at[k] + up[k] * raise + forward[k] * ahead);
             }
         }
     }
@@ -207,7 +225,7 @@ fn dive(c: &mut Cpu, slot: u32, name_at: u32) {
     let forward = turned(forward, up, -sb4_input::vr_turning() * TURN_SPEED);
     *facing = Some(forward);
     drop(facing);
-    let eye = eyes(c, name_at, feet, up);
+    let eye = eyes(c, name_at, feet, up, forward);
     let (view, inverse_view) = view_at(eye, forward, up);
     for (k, (v, i)) in view.iter().zip(&inverse_view).enumerate() {
         c.mem.wf32(context + VIEW + 4 * k as u32, *v);

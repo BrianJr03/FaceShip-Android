@@ -1854,7 +1854,7 @@ impl App {
                 // The immersive view: the game's own frame, seen from this eye.
                 if vr.immersive {
                     match self.pace.current.as_ref() {
-                        Some(current) => self.renderer.render_immersive_eye(current, eye, image, crate::vr::immersive_eye(view, vr.dive))?,
+                        Some(current) => self.renderer.render_immersive_eye(current, eye, image, crate::vr::immersive_eye(view, vr.dive, crate::vr::between_eyes(views)))?,
                         None => both = false,
                     }
                     continue;

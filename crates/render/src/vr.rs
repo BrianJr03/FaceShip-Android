@@ -210,9 +210,14 @@ impl Vr {
 
 /// The immersive view's words for an eye (see `sb4_gx::frame::Blocks::eye`): from the game's
 /// view to where the eye is (your head's place and turn since the view was put straight, in the
-/// game's units), and the eye's own lens.
-pub(crate) fn immersive_eye(view: &sb4_xr::View, dive: bool) -> [f32; EYE_WORDS] {
-    let (q, p) = (view.pose.orientation, view.pose.position);
+/// game's units), and the eye's own lens. In full dive the head's place is left out (`middle`:
+/// halfway between the eyes): the eyes stay where Mario's are, as far apart as the player's,
+/// and the head only turns them, so leaning never takes them out of his head.
+pub(crate) fn immersive_eye(view: &sb4_xr::View, dive: bool, middle: [f32; 3]) -> [f32; EYE_WORDS] {
+    let (q, mut p) = (view.pose.orientation, view.pose.position);
+    if dive {
+        (p.x, p.y, p.z) = (p.x - middle[0], p.y - middle[1], p.z - middle[2]);
+    }
     let k = IMMERSIVE_UNITS_PER_METRE;
     let eye = math::from_pose([q.x, q.y, q.z, q.w], [p.x * k, p.y * k, p.z * k]);
     let to_eye = math::inverse(&eye).unwrap_or(math::IDENTITY);
@@ -229,6 +234,12 @@ pub(crate) fn immersive_eye(view: &sb4_xr::View, dive: bool) -> [f32; EYE_WORDS]
     words[18] = PANEL_DISTANCE * k;
     words[19] = if dive { NEAR * k } else { 0.0 };
     words
+}
+
+/// Halfway between the two eyes, in the seat's space.
+pub(crate) fn between_eyes(views: &[sb4_xr::View; 2]) -> [f32; 3] {
+    let [a, b] = views.map(|v| v.pose.position);
+    [(a.x + b.x) / 2.0, (a.y + b.y) / 2.0, (a.z + b.z) / 2.0]
 }
 
 /// The head's turn about the vertical from straight ahead, in radians (left positive), from the
@@ -295,12 +306,25 @@ mod tests {
     }
 
     fn immersive_eye_test(v: &sb4_xr::View) -> [f32; EYE_WORDS] {
-        immersive_eye(v, false)
+        immersive_eye(v, false, [0.0; 3])
     }
 
     fn through(words: &[f32; EYE_WORDS], p: [f32; 3]) -> [f32; 3] {
         let row = |r: usize| words[r * 4] * p[0] + words[r * 4 + 1] * p[1] + words[r * 4 + 2] * p[2] + words[r * 4 + 3];
         [row(0), row(1), row(2)]
+    }
+
+    #[test]
+    fn in_full_dive_the_head_turns_the_eyes_but_does_not_move_them() {
+        // The head leant 30 cm to the right, the eyes 6.4 cm apart: the left eye stays 3.2 cm left
+        // of Mario's eyes, wherever the head is.
+        let (left, right) = (view(0.0, [0.268, 0.1, 0.0]), view(0.0, [0.332, 0.1, 0.0]));
+        let middle = between_eyes(&[left, right]);
+        let words = immersive_eye(&left, true, middle);
+        let seen = through(&words, [0.0, 0.0, -300.0]);
+        assert!((seen[0] - 3.2).abs() < 1e-3 && seen[1].abs() < 1e-3, "{seen:?}");
+        // Its near plane is close in full dive, and the game's own in immersive.
+        assert!(words[19] > 0.0 && immersive_eye(&left, false, middle)[19] == 0.0);
     }
 
     #[test]
