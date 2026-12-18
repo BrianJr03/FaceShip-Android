@@ -1872,6 +1872,10 @@ pub struct Renderer {
     /// ([`Self::hud_kinds`]), and whether the draw being made is one.
     immersive_hud: Vec<u8>,
     panel_now: bool,
+    /// Each eye's own copies of the picture (and their spares), put in place of the window's
+    /// while that eye's frame is drawn: a picture the game copies and shows again later (a
+    /// frozen frame as a menu fades in) is then that eye's own, not the eye's drawn last.
+    eye_copies: [(FastMap<u64, Image>, FastMap<u64, Image>); 2],
     /// VR: the game's pictures shown are copied into `screen` as well…
     vr_screen: bool,
     /// …which the eyes' passes copy into the headset's image of the screen.
@@ -2943,6 +2947,7 @@ impl Renderer {
             eye_at: 0,
             immersive_hud: Vec::new(),
             panel_now: false,
+            eye_copies: Default::default(),
             vr_screen: false,
             screen: None,
             menu_screen: None,
@@ -5834,13 +5839,34 @@ impl Renderer {
         self.immersive_eye = Some(words);
         // (The game's interface goes on the panel: which draws it is, as the window's HDR finds it.)
         self.immersive_hud = self.interface_kinds(frame, None, None);
+        self.swap_copies(eye);
         let result = self.render_pass(frame, None, true, Pass::Eye { image: out, screen: None });
+        self.swap_copies(eye);
         self.immersive_eye = None;
         self.immersive_hud.clear();
         (self.eye_at, self.panel_now) = (0, false);
         self.swap_target(&mut target);
         self.eyes[eye] = Some(target);
         result
+    }
+
+    /// VR's immersive view: swaps eye `eye`'s copies of the picture with the ones in use (the
+    /// window's, or after its frame the eye's own back again). A copy the eye has not made yet
+    /// is not there while its frame is drawn, until it makes it.
+    fn swap_copies(&mut self, eye: usize) {
+        let ids: Vec<u64> = self.copies.iter().copied().collect();
+        let (kept, kept_spares) = &mut self.eye_copies[eye];
+        for id in ids {
+            for (now, apart) in [(&mut self.textures, &mut *kept), (&mut self.spares, &mut *kept_spares)] {
+                let mine = apart.remove(&id);
+                if let Some(theirs) = now.remove(&id) {
+                    apart.insert(id, theirs);
+                }
+                if let Some(mine) = mine {
+                    now.insert(id, mine);
+                }
+            }
+        }
     }
 
     /// VR's immersive view: makes the eyes' render targets `width`×`height` pixels for the
@@ -8078,7 +8104,8 @@ impl Drop for Renderer {
             self.gpu.destroy_image(&mut self.alloc, image);
         }
         self.overlay.destroy(&self.gpu, &mut self.alloc);
-        let textures: Vec<Image> = self.textures.drain().chain(self.spares.drain()).map(|(_, i)| i).collect();
+        let eyes = std::mem::take(&mut self.eye_copies).into_iter().flat_map(|(copies, spares)| copies.into_iter().chain(spares));
+        let textures: Vec<Image> = self.textures.drain().chain(self.spares.drain()).chain(eyes).map(|(_, i)| i).collect();
         for image in textures {
             self.gpu.destroy_image(&mut self.alloc, &image);
         }

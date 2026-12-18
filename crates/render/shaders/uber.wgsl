@@ -737,7 +737,11 @@ fn clip_position(at: vec3<f32>) -> vec4<f32> {
     // (the game's depth range kept); the game's interface on a panel in front of the player.
     let e = pc.eye & 0x7FFFFFFFu;
     let panel = pc.eye != 0u && (pc.eye >> 31u) != 0u;
-    if (pc.eye != 0u && perspective && !panel) {
+    // (Only the world as the picture shows it, over the whole framebuffer: a model drawn into a
+    // corner of it to be copied (the file select's planets, Mario's shadow) is drawn as the game
+    // draws it, the viewport's half width and height being 0x1A and 0x1B.)
+    let whole = abs(xrf(0x1Au)) * 2.0 >= WHOLE_VIEWPORT.x && abs(xrf(0x1Bu)) * 2.0 >= WHOLE_VIEWPORT.y;
+    if (pc.eye != 0u && perspective && !panel && whole) {
         pos = eye_turned(e, pos);
         p0 = float(e + 12u);
         p1 = float(e + 13u);
@@ -767,6 +771,10 @@ fn clip_position(at: vec3<f32>) -> vec4<f32> {
     // The game's y axis points up; Vulkan's framebuffer y points down.
     return vec4<f32>(clip.x, -clip.y, depth, clip.w);
 }
+
+// VR's immersive view: a viewport this large or larger (framebuffer pixels across and down; the
+// picture is 640 by 456) shows the world, and is seen from the eye.
+const WHOLE_VIEWPORT: vec2<f32> = vec2<f32>(600.0, 400.0);
 
 // VR's immersive view: a place in the game's view space as the eye sees it (the eye's 3x4
 // matrix at `e` in `consts`, by rows).
