@@ -1390,6 +1390,80 @@ drawing thread that takes 3.4 to 5.6 ms of it: on three game frames in ten a pic
 shown. Not measured: Wild Glide and Ancient Excavation (before and after) in turns (the card was held by others), the cold
 start (every shader of the tracer is new: 12 s to compile on a cold driver cache, once), anything on
 NVIDIA's or Intel's cards, and Linux.
+### Eleventh pass (18 December 2026): the drawing thread's processor time
+
+Ghost Conveyor Galaxy and Dig Mine Galaxy (about 2,500 draws a picture) showed 144 to 158 pictures a second at the player's settings
+(3424x1346, FSR Quality, four bounces, HDR10, HD textures, uncapped) with the card half busy, the drawing thread taking 10 ms of each 16.7
+between game frames. Measured with the card to itself (`tools/excl.sh`), by the frame log (`--frame-log`) and by sampling the thread
+(below), before (`b06006d`, the first round's) and after, two runs each, alternating, pictures counted from game frame 3000 of a run of
+70 s (the pool 64 s: `--stage StarCreekGalaxy:1@f1400 --stick 0,1@f2900 --hold Z:400@f3300`; the others walk Mario about from frame 2800).
+Dig Mine had 1,650 draws a picture over those frames (its 2,500 come later in the walk).
+
+**How it was found.** The Windows Performance Toolkit samples the process: `wpr -start` with a profile of `SampledProfile` and its stacks
+alone (16 s of a level from game second 52 is 40 MB), `xperf -i trace.etl -symbols -o dump.txt -a dumper`, then the samples of the drawing
+thread (the process's main thread) by function, by caller and, through DbgHelp from the instruction's address, by source line. A release
+build has no names for its private functions (the samples fall to the public one before them: a third of the thread was `Renderer::new`
+and `Pairing::new`); `cargo build --release --config 'profile.release.package.sb4-render.debug=1'` gives the renderer's, in a pdb beside
+the exe that `_NT_SYMBOL_PATH` points `xperf` to. A clock read in each step of a draw costs 30 ns here and with nine to a draw was a fifth
+of the thread: the timers went round the steps of a picture, the sampling inside them.
+
+**Where it went.** The thread took 10.9 ms of each game frame (sampled: 10,441 samples in 16 s, 960 game frames; 4.7 ms a picture shown at
+2.3 a game frame). By picture, the frame log's `cpu_us` (which counts waits for the card as well) was 4.8 to 5.3 ms for the one traced, 2.0
+to 3.0 for each between and 1.5 to 2.4 for the game's frame drawn for its copies. Timers round the steps of a picture said: finding the
+traced scene among the draws (`find_scene`: which are solid, seen through, glowing, mirrors or shadows; which lights light them) took 2.6,
+1.4 and 0.7 ms of those, on each, though the last two are lit by the light of the first and need only the answer; and 40% of it was asking for
+the blended words of a picture between one by one (`Pairing::word`: a binary search and a lookup each, thirty a draw). Then, with the
+names in: textures looked up draw by draw (hashes of eight textures and a sampler each), 0.6 ms; the draws' own work 0.2 microseconds each, 1.7 ms of
+three pictures; the Vulkan driver 2.4 ms (1.6 in the draws' calls, 0.5 recording the acceleration structures); the blended words written into
+the card's memory (`Job::fill`) 1.0; copying the frame's vertices, indices and words into the slots 0.5.
+
+- **The kinds of the draws are kept for the game frame** (`Renderer::traced_kept`, in `trace_scene`): a picture that is not traced and comes
+  after one of its game frame takes how the draws are lit from it, by the frame's number and its commands' count, and finds nothing again
+  (1.4 and 0.7 ms to nothing).
+- **Blended words are worked out once each** (`Remembering` in front of `Between::word`, kept by place for the picture); and what finds the
+  scene reads the frame's own words for whether a model is mirrored (twelve words) and where it is (six, now three unless it is at the eye),
+  once for a model's blocks: a model does not turn inside out between two game frames.
+- **What a set of textures shows is kept** (`units_cache`) until a picture begins, a copy of the framebuffer is made (it changes what a
+  texture is), or the upscaler's bias is not the one it was made with (the interface's draws leave it off). What finds the scene takes
+  the slots of a set's views and samplers once, and looks for a draw among those that reflect by a binary search (a scan of a thousand
+  in a sea level).
+- **The same pictures.** With the HD textures off (the moment their copies come at is in the pictures otherwise: FSR's pictures of Ghost
+  Conveyor differed by 39% of samples between the old build and the new, not between two runs of the old) and path tracing off, frames
+  3000, 3250 and 3500 of both levels are the same to the byte before and after, with FSR and without (9 of 9); with them on, 9 of 12 are, the three
+  with FSR in Ghost Conveyor not. With path tracing on, the pictures traced differ by what two runs of the old build differ (2.1 to
+  2.3% of samples by 0.03 of 255 on average); and 36 pictures shown at the real pace, those between among them, were looked at beside the old
+  build's (surfaces lit, shadows, reflections): nothing differs.
+
+| | Pictures a second | Game frames a second | Gap median, ms | Gap p99, ms | Traced, ms | Between, ms | For copies, ms |
+|---|---|---|---|---|---|---|---|
+| Ghost Conveyor, before | 145.0, 156.3 | 59.9, 59.9 | 5.7, 5.7 | 13.8, 13.9 | 4.8, 5.3 | 2.0, 2.0 | 2.1, 1.5 |
+| Ghost Conveyor, after | 174.8, 173.9 | 59.9, 59.9 | 5.8, 5.8 | 11.7, 12.1 | 4.3, 3.9 | 1.6, 1.0 | 0.7, 0.7 |
+| Dig Mine, before | 173.6, 166.5 | 59.9, 60.0 | 5.5, 5.7 | 10.7, 13.2 | 3.5, 3.7 | 2.3, 2.2 | 1.0, 1.1 |
+| Dig Mine, after | 175.0, 175.0 | 60.0, 59.9 | 5.8, 5.6 | 9.7, 9.3 | 2.5, 2.7 | 1.0, 1.5 | 0.7, 0.7 |
+| Cosmic Cove pool, before | 145.4, 140.6 | 59.1, 58.7 | 5.4, 5.7 | 15.8, 15.6 | 3.7, 3.3 | 2.5, 2.4 | 1.4, 1.4 |
+| Cosmic Cove pool, after | 158.3, 162.1 | 59.8, 59.7 | 5.1, 5.1 | 15.4, 15.2 | 2.7, 2.4 | 1.2, 1.1 | 1.2, 0.8 |
+
+(Medians of the frame log's `cpu_us`, in ms, for the picture traced, a picture between and the one drawn for its copies; each pair of
+figures is its two runs.) Sampled the same way after (Ghost Conveyor): 9.0 ms a game frame and 3.1 ms a picture shown, at 2.9 pictures a
+game frame instead of 2.3. Finding the scene, summed over a game frame's pictures (timers): 4.9 ms before, 2.0 after.
+
+The card has room: of the 16.7 ms between game frames it takes 9.6 in Ghost Conveyor (7.2 ms for a picture traced, 1.3 for each between,
+0.7 for the one for copies), 8.7 in Dig Mine and 13.0 in the pool (10.7, 1.3, 0.85). The drawing thread's time for a game frame by the frame
+log was 7.4 to 9.3 ms before and is 4.7 to 7.7 now: under the card's time in each.
+
+**What it did not reach.** Even gaps. The shown pictures' times in the frame log are when the drawing thread finished each, and the p99 of
+their gaps is 11.7 and 12.1 ms against a median of 5.8 in Ghost Conveyor (before 13.8, 13.9) and 9.3 and 9.7 against 5.7 in Dig Mine.
+That is the thread's view; the screen shows each when the card finishes it, and one queue does them in the order they were recorded: the
+traced picture takes it 7.2 ms and the one or two between that follow it (1.3 ms each) are done just behind it, so a game frame's three come
+within 2 to 3 ms of each other, then about 14 ms of none (a model of the queue from the frame log's card times, picture by picture: the
+gaps between pictures finished, p10 1.1 to 1.3 ms, p50 1.8 to 5.1, p90 13 to 16, p99 16 to 21, before and after alike; this was
+not measured on the screen). Recording faster does not change it. A third frame in flight (`FRAMES_IN_FLIGHT` 3) took the wait for a place
+out of the thread (the picture for the copies waited 3 to 5 ms for the traced one to leave its slot) and changed neither the pictures a
+second (173.7 twice, against 174.9 and 173.8, the same but for the last commit) nor the gaps (p99 11.9 against 12.7 and 13.4), for a picture more of delay: it is not made.
+Even gaps need the card's finish of the pictures after the first spaced out (their presents held to a refresh after the one before's
+finish, as `half_rate_hold` does at half rate; the thread, which now uses 4.7 to 7.7 of 16.7 ms, can wait, or hand its presents to the loop's
+wake-ups) or the trace on a queue of its own beside the pictures between. Neither is done. Not changed either: the driver's 2.4 ms (a
+fifth of a microsecond a draw; 160 bytes of push constants each) and the blended words' writing (1.0 ms).
 
 ## Graphics API
 
