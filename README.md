@@ -478,15 +478,19 @@ copy that 1.0.0 set up is found and updated where it is):
   Each page now gives its buttons their room first, and the rest scrolls where the window is too
   short for it; the window is made taller where the screen has the room, and can be resized. What
   setup installs first has a box of its own, and the notes are shorter and say each thing once.
-- **Linux, AMD cards.** With Mesa 26.3.0 or 26.3.1 the game stopped about two seconds after its
-  window opened (seen on a Radeon 660M): a crash in the driver, which Mesa 26.3.2 mended. The
-  game works around it on those two versions (adriadam10's work). Its log now names the graphics card and its driver at
-  every start, and the launcher's box after a crash gives the crash report's path once, without
-  the log's last lines, which said nothing of the crash.
+- **Linux, AMD cards.** With Mesa 26.3.0 or 26.3.1 the game crashed at the title screen, about
+  two seconds after its window opened (seen on a Radeon 660M): a crash in the driver (RADV),
+  which Mesa 26.3.2 mended. The game works around it on those two versions (adriadam10's
+  work). Its log now names the graphics card and its driver at every start, and the launcher's
+  box after a crash gives the crash report's path once, without the log's last lines, which
+  said nothing of the crash.
 
-How far these repairs were tried. (The setup programs that were tried are builds of the commit
-before the last one, made as the release's are; the release differs from that commit in this
-README and in PLAN.md only.)
+How far these repairs were tried. The three paragraphs that follow are of the setup programs as
+they stood before the last changes (the window's layout, the name written FaceShip, the shorter
+notes, the driver workaround and what is shown after a crash); the paragraph after them is of
+those. (The setup programs that were run to their end last are builds of the commit two before
+the last, made as the release's are. The two after it give setup's window its own look on a
+system set to light, which is said below, and change this README and PLAN.md.)
 
 On Windows, on one PC (Windows 11), for real: with no Visual Studio at all setup installed
 Microsoft's build tools through winget, and with winget taken away through Microsoft's own
@@ -514,13 +518,39 @@ On macOS, the app was built, unpacked and opened on GitHub's macOS 26 runner, wh
 came up, and the setup tool's tests passed there; the question macOS asks at the first start
 of a download, and a whole setup, have not been tried on a Mac.
 
+The last changes. On the same Windows PC the setup program was run twice to its end: into a new
+folder (built in 3 min 15 s), and over a copy that 1.0.0 had unpacked into a Starship folder,
+which it found and updated where it was. The launcher and the game started each time. The
+launcher of a git checkout of 1.0.0 found 1.0.1 on a local copy of the repository, installed
+it, and started as FaceShip Launcher. Setup's window is drawn by tests without a screen (its
+fullest first page at four sizes, a failed setup with a long message), on Windows and on Linux,
+and was looked at on Windows filled with the lines of the Linux report, at its full height and
+squeezed short. It has not been seen on a Linux desktop, where how far it may grow is the
+desktop's to grant.
+
+On GitHub's runners, on the commit two before the last: the Linux trial passed again (a bare
+Ubuntu 24.04 with no compiler: the toolchain fetched, the programs built with it, 1,118 tests),
+and the macOS app was built and opened, its window in the new layout, and the setup tool's 93
+tests passed on the Mac. That window's picture showed one more fault, which 1.0.0 had too: on a
+system set to a light look (the runner; Windows as it comes) the window took the toolkit's
+light look, grey buttons and dark words on its dark blue. It has its own look everywhere now,
+which a test draws under both; the macOS app of the release itself is built and opened on a
+runner once more before it is published.
+
+The driver workaround was tried by its author on a Radeon 660M: with Mesa 26.3.1 the game
+crashed at the title in seven runs of seven, and with the workaround it ran on, the title and
+the intro drawn. Whether the report that led to it (a crash two seconds after the window
+opened, on Bazzite, the card not known) was that crash is not known: neither the game's log nor
+its crash report named the card or its driver then.
+
 Known gaps:
 
 - In the HD pack, the textures whose smaller mip levels are painted to change with distance
   (cloud layers, lava, some grass) still show their originals.
 - On Linux, the game has been seen on one PC with a GPU, to the title screen and the intro; its
-  sound and pads have not been reported on; the HD texture pack builder has not been tried (build with `sb4 build --no-hd`); VR has not been
-  tried with a headset; and HDR needs KDE Plasma 6 on Wayland or gamescope.
+  sound and pads have not been reported on; the HD texture pack builder has not been tried
+  (build with `sb4 build --no-hd`); VR has not been tried with a headset; and HDR needs KDE
+  Plasma 6 on Wayland or gamescope.
 - On macOS there is no path tracing, upscaler or VR; a Low latency mode stands in for Reflex, and
   HDR goes through EDR. `sb4 build` makes `FaceShip.app`, which has not yet been tried on another
   Mac.

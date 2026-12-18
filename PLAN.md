@@ -2763,6 +2763,55 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   window, not Terminal), and the setup tool's 87 tests passed on the Mac, the first time the
   tests of its macOS parts were compiled anywhere. Linux: the trial again, every step passing
   with the sampler test left out, 1114 tests.
+  Later the same day a player's first run of those candidates on Linux (Bazzite: a read-only
+  system with no C compiler) brought three more things into 1.0.1, on the same branch.
+  Setup's window drew its last lines over the Extras box: what is installed first and the
+  notes were laid out from the window's bottom up with no limit, and Linux has up to four
+  notes. Each page now lays its buttons out first, in a row of a known height (`buttons_row`),
+  and scrolls the rest in the room over them (`above`); what setup installs first and the
+  notes have a box of their own. The window is made taller where its page needs it and the
+  screen has the room (`tallest`, `fitted_height`: a window that opened in the screen's middle
+  has half of what the screen has over 610 points below it, less the bars; where the desktop
+  says where the window is, what is left under it), each height asked for once and never while
+  an edge is dragged, and it can be resized. The pages are drawn in tests with a headless egui
+  context (`drawn`).
+  The game stopped with signal 11 two seconds after its window opened. Pull request 7
+  (adriadam10, 77ffd58), the workaround for RADV of Mesa 26.3.0 and 26.3.1, was merged as it
+  is (see "AMD cards" under Linux). Whether the player's crash is that one is not known:
+  neither the log nor the crash report named the card. The log now does at every start
+  (`driver_line`), and the launcher's box after a crash shows the game's own "[crash]" lines
+  and the report's path once, in place of the log's last three lines.
+  The name is written FaceShip (it was Faceship in the programs since the rename) everywhere a
+  person reads it, the release files' names included; the repository's address stays as GitHub
+  has it, and so do the small-letter names nobody reads (`faceship-setup`, `faceship-cc`, the
+  mark in cargo's settings). Three places needed more than the spelling: the toolchain's block
+  in `.cargo/config.toml` is found by the start of its first line (`block_start`), since the
+  words after it changed; a copy is looked for under today's name, the trial builds' and
+  1.0.0's (`copy_in`); and on Windows this copy's shortcut is removed before it is made again,
+  as Windows keeps the letters a file already has.
+  Setup's texts were read through against the code and corrected: the Linux notes say each
+  thing once (they said "no password" up to five times on one page), the room needed counts
+  Microsoft's tools where FaceShip goes on the system's drive, the stage shown while it works
+  is the step without its folders, and the last page no longer says "ready to play" over a
+  line saying that the game cannot start.
+  How these were tried. Every test on Windows (1,306) and on Linux under WSL (1,206). The
+  candidates built from ce420f8: the Windows one run twice to its
+  end on this PC, into a new folder (built in 3 min 15 s) and over a 1.0.0 copy unpacked into a
+  Starship folder, which it found and updated where it was, the launcher and the game started
+  each time; the Linux one as far as WSL goes (a dry run). The launcher's update of a 1.0.0
+  checkout against a local copy of the repository holding the tag: "New release: v1.0.1",
+  installed, "FaceShip Launcher v1.0.1", up to date. The window looked at on Windows, filled
+  with the report's lines through a switch that is not in the code, at full height and
+  squeezed to 610 points. On GitHub's runners, of ce420f8: the Linux trial, every step
+  passing, 1,118 tests; the macOS trial, the app built, signed and opened (its window, not
+  Terminal), and the setup tool's 93 tests passed on the Mac. The Mac's picture of the window
+  showed the toolkit's light look in it (grey buttons, dark words on the dark blue): the
+  runner is set to light, and egui keeps what `style` sets for the theme in use when it is
+  called (dark, before the system's is known) and takes its default light style once the
+  system says light, as Windows does as it comes; 1.0.0 had the same. `style` now sets the
+  theme to dark for good, and a test draws the window under both (8d895f5, the commit after).
+  Not tried: the window on a Linux or macOS desktop with such
+  notes; the workaround on a card of ours (its author's Radeon 660M is the only one).
   What an update builds is chosen on the same screen (*HD Texture Pack*, *NVIDIA DLSS*) and kept in
   the checkout's `hd/choices.txt`, not in the settings (see "Build choices and build speed").
   Tried end to end on 15 Dec with a copy one commit behind a local copy of the repository
