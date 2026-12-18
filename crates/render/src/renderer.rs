@@ -1749,6 +1749,10 @@ pub struct Renderer {
     traced_for_reconstruction: bool,
     /// A picture was drawn by the last light traced since it was (see `trace_scene`).
     light_drawn_again: bool,
+    /// How the draws of the game frame last found a scene in were lit (its number and its
+    /// commands' count, and `trace_scene`'s answer): the pictures after that one, which are not
+    /// traced, are lit the same way and do not find the scene again.
+    traced_kept: Option<((u64, usize), Vec<Traced>)>,
     /// The last picture upscaled had the settings menu over it: frame generation made nothing
     /// from it (see `upscale_picture`).
     generation_paused: bool,
@@ -3002,6 +3006,7 @@ impl Renderer {
             main_lights: None,
             traced_for_reconstruction: false,
             light_drawn_again: false,
+            traced_kept: None,
             generation_paused: false,
             metadata_due: None,
             trace_cut: true,
@@ -7114,6 +7119,7 @@ impl Renderer {
         self.light_before = false;
         self.traced_for_reconstruction = false;
         if !self.tracing_wanted() {
+            self.traced_kept = None;
             if let Some(tracer) = &mut self.tracer {
                 tracer.forget();
             }
@@ -7181,8 +7187,26 @@ impl Renderer {
                 return Vec::new();
             }
         }
+        // A picture that is not traced and comes after one of the same game frame is lit the same
+        // way: the draws' kinds are not worked out again (that was the most of what a picture
+        // between two game frames took the drawing thread).
+        let extent = self.efb_extent();
+        if !seen
+            && frame.number != 0
+            && let Some(tracer) = self.tracer.as_ref()
+            && self.traced_kept.as_ref().is_some_and(|(key, _)| *key == (frame.number, frame.commands.len()))
+            && tracer.extent() == Some(extent)
+            && let Some(views) = tracer.between_views().or_else(|| tracer.light_views())
+        {
+            // (Taken and set again, as below: what a picture that is traced is told.)
+            self.light_drawn_again = true;
+            self.traced_views = Some(views);
+            self.light_before = before.is_some();
+            return self.traced_kept.as_ref().map(|(_, traced)| traced.clone()).unwrap_or_default();
+        }
         match self.find_scene(f, frame, blocks, blended, before) {
             Ok(Some((scene, traced))) => {
+                self.traced_kept = (frame.number != 0).then(|| ((frame.number, frame.commands.len()), traced.clone()));
                 // Development aids, read once: `SB4_PT_DEBUG` (what to show instead of the light),
                 // `SB4_PT_FLIP=0`, `SB4_PT_LIGHT` and `SB4_PT_SKY` (gains), `SB4_PT_DENOISE=0`,
                 // `SB4_PT_PATHS` (paths a pixel, 1 to 4), `SB4_PT_RATE=1` (the light from around
