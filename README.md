@@ -6,9 +6,11 @@ translated ahead of time into Rust and runs natively against a Rust reimplementa
 console: no emulator core, no interpreter, no JIT.
 
 **Version 1.0.1.** Windows is the main platform, and the one the game has been played on. The
-Linux and macOS ports are experimental: they build, but the game has not yet been run on a Linux
-PC with a GPU or on a Mac. 1.0.1 repairs the setup programs of 1.0.0 on all three systems and
-brings the new name to the programs (see [Status](#status)); the game is the same.
+Linux and macOS ports are experimental: on Linux a contributor has run the title screen and the
+intro on an AMD card, and no more is known; the game has not yet been run on a Mac. 1.0.1 repairs
+the setup programs of 1.0.0 on all three systems, works around a crash of one graphics driver on
+Linux, and brings the name FaceShip to the programs (see [Status](#status)); the game plays the
+same.
 
 ## What it does
 
@@ -48,7 +50,7 @@ has no use for.
 
 | | Windows 10 and 11, x64 | Linux, x86-64 (experimental) | macOS, Apple Silicon (experimental) |
 |---|---|---|---|
-| Where it stands | played through | builds and passes its tests; the game runs headless; not yet run with a window and a GPU | the tools build; built and run with a stand-in for the game's code; the full game not yet run on a Mac |
+| Where it stands | played through | builds and passes its tests; the game runs headless; run with a window by a contributor, on one AMD card, to the title screen and the intro | the tools build; built and run with a stand-in for the game's code; the full game not yet run on a Mac |
 | Setup program | run from a disc's files to a built launcher | run up to the build, under WSL | built on GitHub; not yet run |
 | Path tracing | yes | with the port's own denoiser; not yet seen on a Linux GPU | no (MoltenVK has no ray tracing) |
 | DLSS, FSR 3, XeSS, frame generation | yes | no | no |
@@ -398,8 +400,8 @@ What is different from Windows:
 
 - **Graphics.** The upscaler and frame generation rows are not shown. Path tracing uses the
   port's own denoiser. Reflex is offered where NVIDIA's driver has `VK_NV_low_latency2`.
-- **AMD cards.** Mesa 26.3.0 and 26.3.1 have a driver crash the game works around by itself (it
-  says so in its log); Mesa 26.3.2 or newer is better, as those two are also slower here.
+- **AMD cards.** Mesa 26.3.0 and 26.3.1 have a driver crash at the title screen, which the game
+  works around by itself (it says so in its log). Mesa 26.3.2 or newer does not have it.
 - **HDR.** HDR10 works where the desktop offers it to games: KDE Plasma 6 on Wayland, or
   gamescope. Elsewhere the picture is SDR. Linux does not say whether a screen can show HDR, so
   the settings say so. The brightness comes from the settings and the HDR calibration.
@@ -448,13 +450,15 @@ See [launcher/README.md](launcher/README.md), "Updates".
 1.0.0 is the first release. On Windows the whole game plays: every mission and world map has
 been visited, and each option above was tried in the game ([PLAN.md](PLAN.md) has the
 measurements). The Linux port builds and passes its tests, and the game runs headless (no window,
-built and run under WSL), but it has not yet been run with a window, a GPU and sound. The macOS
+built and run under WSL). With a window and a GPU it has been run by a contributor, to the title
+screen and the intro on an AMD card (KDE Plasma 6, and inside gamescope); its sound and its pads
+there have not been reported on. The macOS
 port was built and run on a Mac with a stand-in for the game's code, but the game itself has not
 yet run on a Mac. Expect rough edges on both. The Windows setup program was run from a disc's
 files to a built launcher; the Linux one was run under WSL up to the build; the macOS one is
 built by GitHub Actions and has not yet been run.
 
-1.0.1 is a repair of the setup programs, and the first release under the new name in the
+1.0.1 is a repair of the setup programs, and the first release under the name FaceShip in the
 programs themselves (the window, the launcher, the folder and the shortcuts say FaceShip; a
 copy that 1.0.0 set up is found and updated where it is):
 
@@ -469,6 +473,16 @@ copy that 1.0.0 set up is found and updated where it is):
   reads gamepads through SDL, so that libudev's development files and pkg-config are not needed.
 - **macOS.** The setup program was a bare file that a double-click could not start. It is now
   an app in a zip, `FaceShip Setup`, and it no longer needs Homebrew.
+- **Setup's window.** On a system that has much to say before Install (a Linux with read-only
+  system files and no C compiler), the window's last lines were drawn over the box above them.
+  Each page now gives its buttons their room first, and the rest scrolls where the window is too
+  short for it; the window is made taller where the screen has the room, and can be resized. What
+  setup installs first has a box of its own, and the notes are shorter and say each thing once.
+- **Linux, AMD cards.** With Mesa 26.3.0 or 26.3.1 the game stopped about two seconds after its
+  window opened (seen on a Radeon 660M): a crash in the driver, which Mesa 26.3.2 mended. The
+  game works around it on those two versions (adriadam10's work). Its log now names the graphics card and its driver at
+  every start, and the launcher's box after a crash gives the crash report's path once, without
+  the log's last lines, which said nothing of the crash.
 
 How far these repairs were tried. (The setup programs that were tried are builds of the commit
 before the last one, made as the release's are; the release differs from that commit in this
@@ -504,8 +518,8 @@ Known gaps:
 
 - In the HD pack, the textures whose smaller mip levels are painted to change with distance
   (cloud layers, lava, some grass) still show their originals.
-- On Linux, the window, drawing, sound and pads have not yet been seen on a PC with a GPU; the
-  HD texture pack builder has not been tried (build with `sb4 build --no-hd`); VR has not been
+- On Linux, the game has been seen on one PC with a GPU, to the title screen and the intro; its
+  sound and pads have not been reported on; the HD texture pack builder has not been tried (build with `sb4 build --no-hd`); VR has not been
   tried with a headset; and HDR needs KDE Plasma 6 on Wayland or gamescope.
 - On macOS there is no path tracing, upscaler or VR; a Low latency mode stands in for Reflex, and
   HDR goes through EDR. `sb4 build` makes `FaceShip.app`, which has not yet been tried on another

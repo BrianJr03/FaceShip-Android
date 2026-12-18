@@ -410,6 +410,12 @@ pub const CONFIG_END: &str = "# <<< faceship toolchain";
 /// looks for the same start.
 const CONFIG_MARK: &str = "# >>> faceship toolchain";
 
+/// Where the block starts in `text`: at a line that starts with the mark (as `sb4.sh` looks for
+/// it), not at the mark anywhere, which a comment of the player's own could quote.
+fn block_start(text: &str) -> Option<usize> {
+    text.match_indices(CONFIG_MARK).map(|(at, _)| at).find(|at| *at == 0 || text.as_bytes()[at - 1] == b'\n')
+}
+
 /// A string as TOML writes it.
 fn toml_string(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
@@ -431,7 +437,7 @@ pub fn config_block(layout: &Layout, triple: &str) -> String {
 
 /// `existing` settings without FaceShip's block.
 pub fn without_block(existing: &str) -> String {
-    let (Some(begin), Some(end)) = (existing.find(CONFIG_MARK), existing.find(CONFIG_END)) else {
+    let (Some(begin), Some(end)) = (block_start(existing), existing.find(CONFIG_END)) else {
         return existing.to_string();
     };
     if end < begin {
@@ -473,7 +479,7 @@ fn config_path(root: &Path) -> PathBuf {
 
 /// Whether the checkout's cargo settings point at a toolchain.
 pub fn configured(root: &Path) -> bool {
-    std::fs::read_to_string(config_path(root)).is_ok_and(|text| text.contains(CONFIG_MARK))
+    std::fs::read_to_string(config_path(root)).is_ok_and(|text| block_start(&text).is_some())
 }
 
 fn write_config(root: &Path, layout: &Layout) -> Result<(), String> {
@@ -491,7 +497,7 @@ fn write_config(root: &Path, layout: &Layout) -> Result<(), String> {
 fn remove_config(root: &Path) {
     let path = config_path(root);
     let Ok(text) = std::fs::read_to_string(&path) else { return };
-    if !text.contains(CONFIG_MARK) {
+    if block_start(&text).is_none() {
         return;
     }
     let rest = without_block(&text);
@@ -873,6 +879,12 @@ mod tests {
         assert_ne!(trial, mixed);
         assert_eq!(merge_config(Some(&trial), &block, triple).unwrap(), mixed);
         assert_eq!(without_block(&trial).trim(), "[build]\njobs = 4");
+        // The mark quoted in a line of the player's own is not the block's start.
+        let quoting = format!("[build]\njobs = 4 {CONFIG_MARK} is what setup writes\n");
+        assert_eq!(block_start(&quoting), None);
+        assert_eq!(without_block(&format!("{quoting}{CONFIG_END}\n")), format!("{quoting}{CONFIG_END}\n"));
+        assert_eq!(block_start(&block), Some(0));
+        assert_eq!(block_start(&mixed), Some("[build]\njobs = 4\n\n".len()));
         assert_eq!(without_block(&mixed).trim(), "[build]\njobs = 4");
         assert_eq!(without_block(&first), "");
         assert_eq!(without_block("[build]\n"), "[build]\n");

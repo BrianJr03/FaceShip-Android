@@ -3390,6 +3390,9 @@ machine with a GPU is to be the user's Xbox Ally X20, over SSH. Done:
 Not tried: opening the window (X11 or Wayland), drawing, sound, keyboard, mouse and pads, the
 launcher's window and its "Playing now", HDR, VR (no headset on Linux) and the HD texture pack
 builder (its crates were not fetched for Linux). Those need a Linux machine with a GPU and SDL 3.
+(Since then a contributor has seen the window, the title screen and the intro drawn on one
+Radeon 660M, under KDE Plasma 6 on Wayland and inside gamescope: see "AMD cards" below. The
+rest of the list is as it was.)
 Known risks to look at there:
 
 - With FIFO (VSync on) on Wayland, a compositor that stops a hidden window's frame callbacks

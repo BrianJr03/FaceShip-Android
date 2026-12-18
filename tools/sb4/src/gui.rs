@@ -30,6 +30,8 @@ const LEAST: [f32; 2] = [480.0, 400.0];
 const EDGE: f32 = 22.0;
 /// What the desktop's own bar and the window's title bar take of the screen's height.
 const BARS: f32 = 80.0;
+/// What the desktop's own bar alone takes of it.
+const DESKTOP_BAR: f32 = 48.0;
 
 // The star's colours.
 const NAVY: Color32 = Color32::from_rgb(9, 20, 48);
@@ -215,6 +217,11 @@ struct Setup {
     /// The window has not been looked at yet: one that opened taller than its screen is made to
     /// fit then, and never made shorter after that.
     opening: bool,
+    /// The window's size on the frame before this one: while it changes (an edge is being
+    /// dragged, or a height that was asked for is arriving) no height is asked for.
+    last_size: Option<egui::Vec2>,
+    /// The field for a typed path has just been shown, and is to be brought into sight.
+    typing_fresh: bool,
 }
 
 /// How a page was laid out: the room its buttons took at the bottom, the room left above them for
@@ -276,6 +283,8 @@ impl Setup {
             finished: None,
             asked_height: None,
             opening: true,
+            last_size: None,
+            typing_fresh: false,
         }
     }
 
@@ -531,6 +540,7 @@ impl Setup {
             let _ = frame;
             if !linux_picker_found() {
                 self.typing = Some((kind, String::new()));
+                self.typing_fresh = true;
                 return;
             }
             let (send, receive) = channel();
@@ -742,8 +752,15 @@ impl Setup {
             let mut done = false;
             ui.add_space(GAP);
             ui.label(what);
+            let fresh = std::mem::take(&mut self.typing_fresh);
             ui.horizontal(|ui| {
                 let edit = ui.add(egui::TextEdit::singleline(text).desired_width(ui.available_width() - 60.0));
+                if fresh {
+                    // It is the page's last line, and may be below what the window shows: it is
+                    // brought into sight and typed into at once.
+                    edit.request_focus();
+                    edit.scroll_to_me(Some(Align::Center));
+                }
                 done = ui.button("Use").clicked() || (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
             });
             if done {
@@ -911,18 +928,25 @@ impl Setup {
     /// once: a desktop that does not give it is not asked again, and a player who then makes the
     /// window smaller keeps it so.
     fn fit(&mut self, ctx: &egui::Context, over: f32) {
-        let (screen, filled) = ctx.input(|i| {
+        let (screen, top, filled) = ctx.input(|i| {
             let window = i.viewport();
-            (window.monitor_size, window.maximized == Some(true) || window.fullscreen == Some(true))
+            (window.monitor_size, window.inner_rect.map(|inside| inside.min.y), window.maximized == Some(true) || window.fullscreen == Some(true))
         });
+        let now = ctx.screen_rect().size();
+        let steady = self.last_size == Some(now);
+        self.last_size = Some(now);
         // Not every desktop says its screen's size at once: until it does the window is left alone.
         let Some(screen) = screen.filter(|screen| screen.y > 1.0) else { return };
         let opening = std::mem::take(&mut self.opening);
         if filled {
             return;
         }
-        let now = ctx.screen_rect().size();
-        let height = fitted_height(now.y, over, screen.y, opening);
+        if !steady && !opening {
+            // Its size is changing: it is looked at again once it has stopped.
+            ctx.request_repaint();
+            return;
+        }
+        let height = fitted_height(now.y, over, tallest(screen.y, top), opening);
         if (height - now.y).abs() >= 1.0 && self.asked_height != Some(height) {
             self.asked_height = Some(height);
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(now.x, height)));
@@ -1070,14 +1094,23 @@ fn above(ui: &mut egui::Ui, bottom: egui::Rect, rest: impl FnOnce(&mut egui::Ui)
     Laid { bottom, rest: shown.inner_rect, over: shown.content_size.y - shown.inner_rect.height() }
 }
 
+/// The tallest the window may be made on a screen `screen` tall, so that its bottom stays on the
+/// screen. The window opened in the screen's middle at `SIZE`, so half of what the screen has over
+/// that is below it, less the desktop's bar and the window's title bar (`BARS`). Where the desktop
+/// says where the window is now (`top`, the top of its inside; Wayland does not say), a window
+/// that was moved down has less: what is between its top and the desktop's bar. A top that is not
+/// on this screen (another screen's, whose place is not known) is left out of account.
+fn tallest(screen: f32, top: Option<f32>) -> f32 {
+    let opened = (screen + SIZE[1]) / 2.0 - BARS;
+    let here = top.filter(|top| (0.0..screen).contains(top)).map_or(opened, |top| screen - top - DESKTOP_BAR);
+    opened.min(here).floor().max(LEAST[1])
+}
+
 /// The height for a window that is `now` tall, whose page is `over` taller than the window shows,
-/// on a screen `screen` tall: as tall as its page, while its bottom stays on the screen. The window
-/// opened in the screen's middle at `SIZE`, so half of what the screen has over that is below it,
-/// less the desktop's bar and the window's title bar (`BARS`); past that the page scrolls. A window
-/// is never made shorter than it is, but for one that opened taller than its screen shows
-/// (`opening`), on a small or much scaled screen.
-fn fitted_height(now: f32, over: f32, screen: f32, opening: bool) -> f32 {
-    let most = ((screen + SIZE[1]) / 2.0 - BARS).floor().max(LEAST[1]);
+/// and that may be `most` tall at most (`tallest`): as tall as its page, up to that; past it the
+/// page scrolls. A window is never made shorter than it is, but for one that opened taller than
+/// its screen shows (`opening`), on a small or much scaled screen.
+fn fitted_height(now: f32, over: f32, most: f32, opening: bool) -> f32 {
     if opening && now > most + 4.0 {
         most
     } else if over > 0.5 {
@@ -1128,11 +1161,15 @@ fn log_view(ui: &mut egui::Ui, log: &[String], open: bool) {
 /// them, and whether that is too little. What is needed is rounded up and what is free down, so
 /// that too little never reads as "needs 10 GB, and only 10 GB is free".
 fn space_line(need: f64, free: Option<f64>) -> (String, bool) {
-    let need_shown = need.ceil();
-    match free {
-        Some(free) if free < need => (format!("Needs about {need_shown:.0} GB of space, and only {:.0} GB is free where FaceShip goes.", free.floor()), true),
-        Some(free) => (format!("Needs about {need_shown:.0} GB of space ({:.0} GB free).", free.floor()), false),
-        None => (format!("Needs about {need_shown:.0} GB of space."), false),
+    let Some(free) = free else { return (format!("Needs about {:.0} GB of space.", need.ceil()), false) };
+    let short = free < need;
+    // Whole gigabytes where they tell the two apart the right way round; where there is just
+    // enough (10.3 free for 10.2), tenths, or it would read "needs 11, 10 free".
+    let (need_shown, free_shown) = if short || free.floor() >= need.ceil() { (format!("{:.0}", need.ceil()), format!("{:.0}", free.floor())) } else { (format!("{need:.1}"), format!("{free:.1}")) };
+    if short {
+        (format!("Needs about {need_shown} GB of space, and only {free_shown} GB is free where FaceShip goes."), true)
+    } else {
+        (format!("Needs about {need_shown} GB of space ({free_shown} GB free)."), false)
     }
 }
 
@@ -1696,25 +1733,38 @@ mod tests {
     #[test]
     fn the_window_is_as_tall_as_its_page_where_the_screen_has_room() {
         // A screen 1080 tall leaves a window that opened in its middle 155 more: (1080 + 610) / 2 - 80 = 765.
-        assert_eq!(fitted_height(610.0, 100.0, 1080.0, false), 710.0);
-        assert_eq!(fitted_height(610.0, 99.2, 1080.0, false), 710.0);
-        assert_eq!(fitted_height(610.0, 400.0, 1080.0, false), 765.0);
+        let fitted = |now: f32, over: f32, screen: f32, opening: bool| fitted_height(now, over, tallest(screen, None), opening);
+        assert_eq!(tallest(1080.0, None), 765.0);
+        assert_eq!(fitted(610.0, 100.0, 1080.0, false), 710.0);
+        assert_eq!(fitted(610.0, 99.2, 1080.0, false), 710.0);
+        assert_eq!(fitted(610.0, 400.0, 1080.0, false), 765.0);
         // A page that fits leaves the window as it is.
-        assert_eq!(fitted_height(610.0, 0.0, 1080.0, false), 610.0);
-        assert_eq!(fitted_height(610.0, -80.0, 1080.0, false), 610.0);
+        assert_eq!(fitted(610.0, 0.0, 1080.0, false), 610.0);
+        assert_eq!(fitted(610.0, -80.0, 1080.0, false), 610.0);
         // A Steam Deck's screen (800) has room for 15 more, and one 768 tall for none: there the page scrolls.
-        assert_eq!(fitted_height(610.0, 100.0, 800.0, false), 625.0);
-        assert_eq!(fitted_height(610.0, 100.0, 768.0, false), 610.0);
+        assert_eq!(fitted(610.0, 100.0, 800.0, false), 625.0);
+        assert_eq!(fitted(610.0, 100.0, 768.0, false), 610.0);
         // A window the player made taller is not made shorter, whatever the page needs.
-        assert_eq!(fitted_height(900.0, 0.0, 1080.0, false), 900.0);
-        assert_eq!(fitted_height(900.0, 50.0, 1080.0, false), 900.0);
+        assert_eq!(fitted(900.0, 0.0, 1080.0, false), 900.0);
+        assert_eq!(fitted(900.0, 50.0, 1080.0, false), 900.0);
         // A window that opened taller than its screen shows is made to fit it, once.
-        assert_eq!(fitted_height(610.0, 0.0, 614.0, true), 532.0);
-        assert_eq!(fitted_height(610.0, 120.0, 614.0, true), 532.0);
-        assert_eq!(fitted_height(610.0, 0.0, 614.0, false), 610.0);
+        assert_eq!(fitted(610.0, 0.0, 614.0, true), 532.0);
+        assert_eq!(fitted(610.0, 120.0, 614.0, true), 532.0);
+        assert_eq!(fitted(610.0, 0.0, 614.0, false), 610.0);
         // One a few points over is left alone, and no screen makes it smaller than the least.
-        assert_eq!(fitted_height(610.0, 0.0, 768.0, true), 610.0);
-        assert_eq!(fitted_height(610.0, 0.0, 300.0, true), LEAST[1]);
+        assert_eq!(fitted(610.0, 0.0, 768.0, true), 610.0);
+        assert_eq!(fitted(610.0, 0.0, 300.0, true), LEAST[1]);
+        // Where the desktop says where the window is: one still where it opened (its inside 266
+        // down a screen 1080 tall) has the same room, and one moved down has what is left under
+        // it, so that its buttons do not go below the screen.
+        assert_eq!(tallest(1080.0, Some(266.0)), 765.0);
+        assert_eq!(tallest(1080.0, Some(100.0)), 765.0);
+        assert_eq!(tallest(1080.0, Some(400.0)), 632.0);
+        assert_eq!(fitted_height(610.0, 200.0, tallest(1080.0, Some(400.0)), false), 632.0);
+        assert_eq!(fitted_height(610.0, 200.0, tallest(1080.0, Some(700.0)), false), 610.0);
+        // A window on another screen, whose place is not known, is treated as where it opened.
+        assert_eq!(tallest(1080.0, Some(-900.0)), 765.0);
+        assert_eq!(tallest(1080.0, Some(1500.0)), 765.0);
     }
 
     #[test]
@@ -1732,6 +1782,9 @@ mod tests {
         assert_eq!(space_line(10.4, Some(10.2)), ("Needs about 11 GB of space, and only 10 GB is free where FaceShip goes.".to_string(), true));
         assert_eq!(space_line(8.0, Some(633.9)), ("Needs about 8 GB of space (633 GB free).".to_string(), false));
         assert_eq!(space_line(7.2, None), ("Needs about 8 GB of space.".to_string(), false));
+        // Just enough is not shown as too little.
+        assert_eq!(space_line(10.2, Some(10.3)), ("Needs about 10.2 GB of space (10.3 GB free).".to_string(), false));
+        assert_eq!(space_line(10.0, Some(10.0)), ("Needs about 10 GB of space (10 GB free).".to_string(), false));
         assert!(time_line(true, true).contains("installed first") && time_line(true, false).contains("fast graphics card") && !time_line(false, false).contains("more"));
         assert_eq!(clock(Duration::from_secs(75)), "1:15");
         assert_eq!(clock(Duration::from_secs(3725)), "1:02:05");

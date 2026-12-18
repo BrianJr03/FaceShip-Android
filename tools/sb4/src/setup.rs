@@ -854,6 +854,7 @@ impl Needs {
 }
 
 /// What Microsoft's C++ tools take, in gigabytes, as `Install::describe` says it.
+#[cfg(windows)]
 const BUILD_TOOLS_GB: f64 = 5.0;
 
 /// What Microsoft's C++ tools take of the drive that holds `root`. They go where Visual Studio
@@ -1779,11 +1780,11 @@ fn unpack_source(root: &Path) -> AnyResult<()> {
 const SHORTCUT_SCRIPT: &str = "$shell = New-Object -ComObject WScript.Shell; \
     foreach ($dir in @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('Desktop'))) { \
     $old = Join-Path $dir ($env:SB4_OLD_NAME + '.lnk'); \
-    if ((Test-Path -LiteralPath $old) -and ($shell.CreateShortcut($old).TargetPath -eq $env:SB4_LAUNCHER)) { Remove-Item -LiteralPath $old } \
+    if ((Test-Path -LiteralPath $old) -and ($shell.CreateShortcut($old).TargetPath -eq $env:SB4_LAUNCHER)) { Remove-Item -LiteralPath $old -Force } \
     $path = Join-Path $dir ($env:SB4_NAME + '.lnk'); \
     if (Test-Path -LiteralPath $path) { \
     if ($shell.CreateShortcut($path).TargetPath -ne $env:SB4_LAUNCHER) { Write-Output \"kept $path\"; continue } \
-    Remove-Item -LiteralPath $path } \
+    Remove-Item -LiteralPath $path -Force } \
     $link = $shell.CreateShortcut($path); \
     $link.TargetPath = $env:SB4_LAUNCHER; $link.WorkingDirectory = $env:SB4_ROOT; \
     $link.IconLocation = $env:SB4_LAUNCHER + ',0'; $link.Description = 'FaceShip Launcher'; $link.Save(); \

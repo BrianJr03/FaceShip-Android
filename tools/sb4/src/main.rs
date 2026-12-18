@@ -95,11 +95,11 @@ USAGE:
                                                   ask about
   sb4 app [extracted-dir]                         Make the macOS app alone, target/release/FaceShip.app,
                                                   from the launcher and the game as built: both
-                                                  programs, MoltenVK and SDL (Homebrew's, or the
-                                                  ones setup downloaded into sdl/), the Vulkan
-                                                  loader where Homebrew has it, and the ship from
-                                                  the game's files as the icon (default folder:
-                                                  extracted); signed ad hoc
+                                                  programs, MoltenVK, SDL where there is one
+                                                  (Homebrew's, or what setup downloaded into sdl/),
+                                                  the Vulkan loader where Homebrew has it, and the
+                                                  ship from the game's files as the icon (default
+                                                  folder: extracted); signed ad hoc
   sb4 kits [--dir <dir>] [--all | <kit>...] [--list]
                                                   Fetch the upscaler kits alone (default folder:
                                                   hd/kits); --list lists them and their sizes

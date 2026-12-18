@@ -131,9 +131,9 @@ pub fn shell_line(command: &[String]) -> String {
 pub fn plan(facts: &Facts) -> Plan {
     let mut notes = Vec::new();
     if facts.steamos {
-        notes.push("This is SteamOS: its system files are read-only, and an update wipes what is put into them. Setup puts what building needs into FaceShip's own folder instead.".to_string());
+        notes.push("This is SteamOS: its system files are read-only, and an update wipes what is put into them. What setup downloads for building goes into FaceShip's own folder instead.".to_string());
     } else if facts.immutable {
-        notes.push("This system's files are read-only (it boots from an image). Setup puts what building needs into FaceShip's own folder instead.".to_string());
+        notes.push("This system's files are read-only (it boots from an image). What setup downloads for building goes into FaceShip's own folder instead.".to_string());
     }
     let toolchain = facts.compiler.is_err();
     if let Err(why) = &facts.compiler {
@@ -143,7 +143,7 @@ pub fn plan(facts: &Facts) -> Plan {
         if facts.supported_processor {
             notes.push(format!("No C compiler that works here ({why}): setup downloads its own, Zig {}, from ziglang.org.", crate::toolchain::ZIG_VERSION));
         } else {
-            notes.push(format!("No C compiler that works ({why}), and FaceShip has no toolchain of its own for this processor: install one with your system's packages (README.md, \"Building on Linux\")."));
+            notes.push(format!("No C compiler that works here ({why}), and FaceShip has no toolchain of its own for this processor: install one with your system's packages (README.md, \"Building on Linux\")."));
         }
     }
     let mut wanted = Vec::new();
