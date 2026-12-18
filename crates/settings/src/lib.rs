@@ -1847,23 +1847,31 @@ impl From<VrTheme> for String {
     }
 }
 
-/// How the game is seen in VR: on a screen in a room of its own (the theater), or all round you
-/// from the game's own camera, which your head looks round in (immersive).
+/// How the game is seen in VR: on a screen in a room of its own (the theater); all round you from
+/// the game's own camera, which your head looks round in (immersive); or all round you from
+/// Mario's own eyes (full dive).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(from = "String", into = "String")]
 pub enum VrView {
     #[default]
     Theater,
     Immersive,
+    FullDive,
 }
 
 impl VrView {
-    pub const ALL: [Self; 2] = [Self::Theater, Self::Immersive];
+    pub const ALL: [Self; 3] = [Self::Theater, Self::Immersive, Self::FullDive];
+
+    /// The game's world all round the player (immersive or full dive), not the theater.
+    pub fn all_round(self) -> bool {
+        self != Self::Theater
+    }
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Theater => "Theater",
             Self::Immersive => "Immersive",
+            Self::FullDive => "Full Dive",
         }
     }
 
@@ -1871,6 +1879,7 @@ impl VrView {
         match self {
             Self::Theater => "theater",
             Self::Immersive => "immersive",
+            Self::FullDive => "full_dive",
         }
     }
 }

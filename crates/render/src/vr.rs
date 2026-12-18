@@ -5,7 +5,7 @@
 use crate::renderer::{EYE_WORDS, Renderer};
 use crate::room::Room;
 use sb4_j3d::{feed, math};
-use sb4_settings::{EyeResolution, VrSettings, VrView};
+use sb4_settings::{EyeResolution, VrSettings};
 use sb4_xr::{Screen, Session, Xr};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -117,7 +117,7 @@ impl Vr {
         let (instance, physical_device, device, queue_family) = renderer.vulkan_handles();
         let session = xr.session(sb4_xr::Vulkan { instance, physical_device, device, queue_family })?;
         let eye_size = eye_size(&xr, &settings);
-        let immersive = settings.view == VrView::Immersive;
+        let immersive = settings.view.all_round();
         if immersive {
             renderer.set_game_eyes(Some(eye_size))?;
         } else {
@@ -134,7 +134,7 @@ impl Vr {
             xr.runtime_name,
             eye_size.0,
             eye_size.1,
-            if immersive { "immersive".to_string() } else { format!("the {} theme", settings.theme.label()) }
+            if immersive { settings.view.label().to_lowercase() } else { format!("the {} theme", settings.theme.label()) }
         );
         Ok(Vr {
             screen: screen(&settings),

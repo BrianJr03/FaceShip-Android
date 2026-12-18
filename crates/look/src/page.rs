@@ -626,7 +626,7 @@ pub fn vr_page(ui: &Ui, cx: &Cx, rows: &mut Rows, page: VrPage) {
     rows.note(
         ui,
         cx,
-        "Theater: the game on a big screen in a room of its own. Immersive: the game's world all round you, from its own camera, which your head looks round in. From the next start.",
+        "Theater: the game on a big screen in a room of its own. Immersive: the game's world all round you, from its own camera, which your head looks round in. Full Dive: from Mario's own eyes. From the next start.",
         color::FAINT,
     );
 
