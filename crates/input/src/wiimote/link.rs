@@ -59,6 +59,7 @@ const TOLD_FAILURES: u32 = 4;
 const ABSENT_BEFORE_OTHER_WAY: u32 = 5;
 /// How often SDL's list is asked on Windows while the system's own names no remote: should
 /// the system's list of input devices leave a remote out, SDL's finds it.
+#[cfg(windows)]
 const ASK_SDL: Duration = Duration::from_secs(60);
 
 /// Held by the thread for as long as it runs: one that is started while another is still
@@ -362,13 +363,19 @@ struct Lists {
     /// SDL's list is the one to ask: always where the system's own cannot be asked without
     /// opening devices, and on Windows once SDL's has named a remote that the system's left out.
     sdl: bool,
-    /// When SDL's was last asked while the system's own named none.
+    /// When SDL's was last asked while the system's own named none (Windows: elsewhere SDL's
+    /// is the only one).
+    #[cfg(windows)]
     asked_sdl: Option<Instant>,
 }
 
 impl Lists {
     fn new() -> Lists {
-        Lists { sdl: !cfg!(windows), asked_sdl: None }
+        Lists {
+            sdl: !cfg!(windows),
+            #[cfg(windows)]
+            asked_sdl: None,
+        }
     }
 
     /// The paths of the devices listed with a remote's numbers. On Windows they are in the
@@ -397,6 +404,9 @@ impl Lists {
                 return paths;
             }
         }
+        // (Elsewhere SDL's list was returned above: `sdl` is always set there.)
+        #[cfg(not(windows))]
+        let _ = now;
         Vec::new()
     }
 }

@@ -1692,9 +1692,14 @@ mod tests {
 
     #[test]
     fn the_build_commands_use_the_cargo_given_and_say_where_the_pack_goes() {
-        let root = Path::new("C:/games/faceship");
-        let cargo = Path::new("C:/tools/cargo/bin/cargo.exe");
-        let commands = build_commands(root, cargo, Path::new("C:/games/extracted"), true, Some("5"));
+        // (Paths as each system writes them: elsewhere than on Windows a colon parts the PATH's
+        // folders, so a folder of Windows' cannot be put on it.)
+        let (root, cargo, extracted) = if cfg!(windows) {
+            (Path::new("C:/games/faceship"), Path::new("C:/tools/cargo/bin/cargo.exe"), Path::new("C:/games/extracted"))
+        } else {
+            (Path::new("/games/faceship"), Path::new("/tools/cargo/bin/cargo"), Path::new("/games/extracted"))
+        };
+        let commands = build_commands(root, cargo, extracted, true, Some("5"));
         assert_eq!(commands.len(), 2);
         assert!(commands.iter().all(|c| c.program == cargo));
         let run: Vec<String> = commands[1].args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
@@ -1702,7 +1707,7 @@ mod tests {
         assert!(run.iter().any(|a| a.replace('\\', "/").ends_with("hd/pack")) && run.iter().any(|a| a.replace('\\', "/").ends_with("hd/models")));
         let path = &commands[0].env.iter().find(|(name, _)| name == "PATH").unwrap().1;
         assert_eq!(std::env::split_paths(path).next().as_deref(), cargo.parent());
-        let plain = build_commands(root, cargo, Path::new("C:/games/extracted"), false, None);
+        let plain = build_commands(root, cargo, extracted, false, None);
         assert!(!plain[1].args.iter().any(|a| a == "--again" || a == "--limit"));
     }
 
