@@ -47,6 +47,8 @@ unsafe extern "Rust" {
     /// `MarioActor::updateFace()`: shows his face model and its expression; and `MR::hideModel(actor)`.
     safe fn orig_fn_803c8f30(c: &mut Cpu);
     safe fn fn_80034350(c: &mut Cpu);
+    /// `MR::isPlayerElementModeYoshi()`: Mario rides Yoshi.
+    safe fn fn_80050180(c: &mut Cpu);
     /// `MR::getJ3DModel(actor)`.
     safe fn fn_80042c70(c: &mut Cpu);
     /// `ScenarioSelectScene::update(this)` and `ScenarioSelectScene::isActive(this)`: the scene a
@@ -73,6 +75,15 @@ const EYE_HEIGHT: f32 = 150.0;
 /// elsewhere (a development aid, read once).
 const EYE_RAISE: f32 = 18.0;
 const EYE_AHEAD: f32 = 14.0;
+
+/// On Yoshi: how much higher the eyes are, in the game's units. `SB4_DIVE_YOSHI=<up>` puts them
+/// elsewhere (a development aid, read once).
+const YOSHI_RAISE: f32 = 50.0;
+
+fn yoshi_raise() -> f32 {
+    static SET: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *SET.get_or_init(|| std::env::var("SB4_DIVE_YOSHI").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(YOSHI_RAISE))
+}
 
 fn eye_offset() -> (f32, f32) {
     static SET: std::sync::OnceLock<(f32, f32)> = std::sync::OnceLock::new();
@@ -316,7 +327,11 @@ fn eyes(c: &mut Cpu, name_at: u32, feet: Vec3, up: Vec3, forward: Vec3) -> Vec3 
         if sb4_runtime::Mem::is_ram(m, 48) {
             let at = [c.mem.rf32(m + 12), c.mem.rf32(m + 28), c.mem.rf32(m + 44)];
             if at.iter().all(|v| v.is_finite()) {
-                let (raise, ahead) = eye_offset();
+                let (mut raise, ahead) = eye_offset();
+                // On Yoshi, Mario sits higher than his head bone stands: over Yoshi's head.
+                if call(c, fn_80050180, 0, 0) & 0xFF != 0 {
+                    raise += yoshi_raise();
+                }
                 return [0, 1, 2].map(|k| at[k] + up[k] * raise + forward[k] * ahead);
             }
         }
@@ -334,6 +349,11 @@ const STAGE_NAME: u32 = 0x40;
 /// [`hle_scenario_select`]).
 static LOOP_FRAMES: AtomicU64 = AtomicU64::new(0);
 static PICKING_AT: AtomicU64 = AtomicU64::new(0);
+/// The file select's stage, and Starship Mario's; and whether a galaxy's star picked counts now
+/// (see [`see_world_map`]).
+const FILE_SELECT: &[u8] = b"FileSelect\0";
+const STARSHIP: &[u8] = b"MarioFaceShipGalaxy\0";
+static PICKS_SEEN: AtomicBool = AtomicBool::new(false);
 /// The star picked in a scene updated this many main loop frames ago still counts.
 const PICKING_FRAMES: u64 = 2;
 
@@ -358,10 +378,16 @@ pub(crate) fn see_world_map(c: &Cpu) {
     let ram = sb4_runtime::Mem::is_ram;
     let holder = c.mem.r32(c.r[13].wrapping_sub(SCENE_HOLDER));
     let stage = if ram(holder, SCENE_STAGE + 4) { c.mem.r32(holder + SCENE_STAGE) } else { 0 };
-    let on = ram(stage, STAGE_NAME + 16) && {
-        let name: Vec<u8> = (0..16).map(|i| c.mem.r8(stage + STAGE_NAME + i)).collect();
-        name.starts_with(b"WorldMap0") && (b'1'..=b'8').contains(&name[9]) && &name[10..16] == b"Galaxy"
-    };
+    let name: Vec<u8> = if ram(stage, STAGE_NAME + 16) { (0..16).map(|i| c.mem.r8(stage + STAGE_NAME + i)).collect() } else { Vec::new() };
+    let on = name.len() == 16 && name.starts_with(b"WorldMap0") && (b'1'..=b'8').contains(&name[9]) && &name[10..16] == b"Galaxy";
+    // (The scene is up for a moment as a file is loaded too: not counted from the file select
+    // until Starship Mario or a world map, from which alone a galaxy's star is picked.)
+    if name.starts_with(FILE_SELECT) {
+        PICKS_SEEN.store(false, Ordering::Relaxed);
+    } else if on || name.starts_with(STARSHIP) {
+        PICKS_SEEN.store(true, Ordering::Relaxed);
+    }
+    let picking = picking && PICKS_SEEN.load(Ordering::Relaxed);
     sb4_input::set_vr_world_map(on || picking);
 }
 

@@ -1933,6 +1933,10 @@ pub struct Renderer {
     /// VR's immersive view: the depths marked draws are seen at this frame, in the game's units,
     /// each with words of the eye's own (see [`Renderer::render_immersive_eye`]).
     immersive_marked: Vec<u32>,
+    /// VR's immersive view: the frame's flat draws of a copy of the picture made in a frame
+    /// before (the pause menu's still of the game behind it), by their place among its commands:
+    /// not drawn in the eyes, where a flat picture of another moment's view is out of place.
+    immersive_stale: Vec<bool>,
 
     /// Each eye's own copies of the picture (and their spares), put in place of the window's
     /// while that eye's frame is drawn: a picture the game copies and shows again later (a
@@ -3014,6 +3018,7 @@ impl Renderer {
             cursor_in_world: false,
             depth_now: 0,
             pointer_now: false,
+            immersive_stale: Vec::new(),
             immersive_marked: Vec::new(),
 
             eye_copies: Default::default(),
@@ -3367,6 +3372,9 @@ impl Renderer {
             let depth_marked = mark.map_or(0, |m| m >> 2);
             let mark = mark.map(|m| m & 3);
             if self.cursor_in_world && self.immersive_eye.is_none() && mark == Some(MARKED_CURSOR) {
+                continue;
+            }
+            if self.immersive_stale.get(i).copied().unwrap_or(false) {
                 continue;
             }
             let was = self.motion_on.then(|| before.and_then(|b| b.get(i)).copied().unwrap_or(draw_blocks));
@@ -5333,6 +5341,9 @@ impl Renderer {
                     if mark == Some(MARKED_CURSOR) && self.cursor_in_world && self.immersive_eye.is_none() {
                         continue;
                     }
+                    if self.immersive_stale.get(i).copied().unwrap_or(false) {
+                        continue;
+                    }
                     // The scene's depth, for the upscaler, before the game writes over it (see
                     // `Renderer::scene_depth`).
                     if self.motion_on && world_drawn && fills_depth(&draw.state) {
@@ -5954,6 +5965,16 @@ impl Renderer {
         };
         self.swap_target(&mut target);
         self.immersive_eye = Some(words);
+        let copied: FastSet<u64> = frame.commands.iter().filter_map(|c| if let Command::CopyToTexture(copy) = c { Some(copy.id) } else { None }).collect();
+        self.immersive_stale = frame
+            .commands
+            .iter()
+            .map(|command| {
+                let Command::Draw(draw) = command else { return false };
+                let flat = frame.consts.get(draw.blocks.xf_regs as usize + 0x26).is_some_and(|&p| p != 0);
+                flat && draw.textures.iter().any(|t| t.id != 0 && self.copies.contains(&t.id) && !copied.contains(&t.id))
+            })
+            .collect();
         // The depths the frame's marked draws ask for, each with its own words.
         self.immersive_marked.clear();
         for command in &frame.commands {
@@ -5980,6 +6001,7 @@ impl Renderer {
         self.swap_copies(eye);
         self.immersive_eye = None;
         self.immersive_hud.clear();
+        self.immersive_stale.clear();
         (self.eye_at, self.panel_now, self.cursor_now) = (0, false, false);
         self.swap_target(&mut target);
         self.eyes[eye] = Some(target);
