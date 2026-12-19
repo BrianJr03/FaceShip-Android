@@ -455,7 +455,9 @@ pub(crate) fn see_world_map(c: &Cpu) {
 pub fn hle_camera_view(c: &mut Cpu) {
     orig_fn_8001ce60(c);
     let on = sb4_input::vr_view() == sb4_input::VR_FULL_DIVE;
-    if !on && !BODY_HIDDEN.load(Ordering::Relaxed) && DIVE_FOVY.lock().unwrap().is_none() {
+    // (A second player's window camera is let go of here too: a full dive left while the
+    // headset had no head pose has no field of view of its own to come back from.)
+    if !on && !BODY_HIDDEN.load(Ordering::Relaxed) && !BODY_MARKED.load(Ordering::Relaxed) && DIVE_FOVY.lock().unwrap().is_none() {
         *FACING.lock().unwrap() = None;
         head_used(None);
         return;
