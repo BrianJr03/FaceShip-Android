@@ -2330,6 +2330,9 @@ pub struct Renderer {
     ahead: Arc<StagingAhead>,
     /// Development aid: time spent recording frames, and how many, since the last report.
     timing: Option<(std::time::Duration, u32)>,
+    /// With `timing`: the draws of a material since the last line, and those of them drawn with
+    /// the generic pipeline, their own not yet made.
+    material_draws: [u32; 2],
     overlay: Overlay,
 }
 
@@ -3642,6 +3645,7 @@ impl Renderer {
             room_pack: None,
             picture_size: None,
             timing: std::env::var_os("SB4_GX_TIMING").map(|_| (std::time::Duration::ZERO, 0)),
+            material_draws: [0; 2],
             overlay,
             log,
             query_rows: [None; FRAMES_IN_FLIGHT],
@@ -4392,6 +4396,10 @@ impl Renderer {
     /// The pipeline for `key`: its own when its material's has been made, otherwise the generic
     /// one for the same state (made now, once), asking for the material's to be made.
     fn pipeline(&mut self, key: PipelineKey) -> Result<vk::Pipeline> {
+        if key.material != 0 && self.timing.is_some() {
+            self.material_draws[0] += 1;
+            self.material_draws[1] += u32::from(!self.pipelines.contains_key(&key));
+        }
         if let Some(&p) = self.pipelines.get(&key) {
             return Ok(p);
         }
@@ -6670,15 +6678,18 @@ impl Renderer {
                 // on a tiled GPU, as a Mac's is, each writes the target out and reads it back.)
                 let kinds = |kind: &str| frame.commands.iter().filter(|c| command_kind(c) == kind).count();
                 eprintln!(
-                    "[render-timing] {:.3} ms to record a frame of {} commands ({} vertices, {} consts streamed; {} framebuffer copies, {} read back, {} clears)",
+                    "[render-timing] {:.3} ms to record a frame of {} commands ({} vertices, {} consts streamed; {} framebuffer copies, {} read back, {} clears; {} of {} material draws generic)",
                     total.as_secs_f64() * 1000.0 / 600.0,
                     frame.commands.len(),
                     frame.vertices.len() / VERTEX_SIZE,
                     frame.consts.len(),
                     kinds("a framebuffer copy"),
                     kinds("a copy read back"),
-                    kinds("a clear")
+                    kinds("a clear"),
+                    self.material_draws[1],
+                    self.material_draws[0]
                 );
+                self.material_draws = [0; 2];
                 (*total, *count) = (std::time::Duration::ZERO, 0);
             }
         }
