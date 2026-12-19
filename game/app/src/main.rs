@@ -5,6 +5,7 @@
 extern crate sb4_runtime;
 
 mod hooks;
+mod menus;
 mod messages;
 mod remote;
 mod removed;
@@ -1411,6 +1412,16 @@ impl Start {
 }
 
 fn main() -> ExitCode {
+    // AMD Anti-Lag on Linux: Mesa before 26.3 has it as a Vulkan layer of its own, which is off
+    // unless this is set (from 26.3 the driver has it itself, and where there is no such layer
+    // this does nothing). Low latency can be turned on in the game's menu, so the layer is there
+    // from the start; it does nothing until the game calls it. A value the player set is kept,
+    // and `DISABLE_LAYER_MESA_ANTI_LAG=1` still keeps the layer out.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("ENABLE_LAYER_MESA_ANTI_LAG").is_none() {
+        // SAFETY: the first thing the program does, before any thread is started.
+        unsafe { std::env::set_var("ENABLE_LAYER_MESA_ANTI_LAG", "1") };
+    }
     let options = match parse_options() {
         Ok(o) => o,
         Err(e) => {

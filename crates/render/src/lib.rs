@@ -7,6 +7,7 @@
 #[macro_use(eprintln)]
 extern crate sb4_runtime;
 
+mod anti_lag;
 mod exact;
 mod framegen;
 mod gpu;

@@ -2312,6 +2312,14 @@ fn finish_create(
             && renderer.gpu_names().iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
         ray_tracing: renderer.has_ray_tracing(),
     });
+    // Low latency the graphics card cannot do (no Reflex, no AMD Anti-Lag, no present wait on a
+    // Mac) is turned off, in effect and in the settings file.
+    if !renderer.has_reflex() && menu.settings.graphics.reflex != sb4_settings::Reflex::Off {
+        let before = menu.settings.clone();
+        renderer.set_reflex(sb4_settings::Reflex::Off);
+        menu.settings.graphics.reflex = sb4_settings::Reflex::Off;
+        menu.unsaved = Some((before, menu.settings.clone()));
+    }
     menu.screen = screen;
     menu.menu.set_screen(screen);
     let (tx, rx) = sync_channel::<Frame>(QUEUE);

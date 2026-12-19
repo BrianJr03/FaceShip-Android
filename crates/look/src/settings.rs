@@ -257,8 +257,8 @@ pub struct Host<'a> {
 pub struct Kits {
     /// NVIDIA Reflex Low Latency, or the game's own low latency in its place.
     pub reflex: bool,
-    /// Low latency is the game's own pacing (which needs present wait), not NVIDIA's Reflex: on a
-    /// Mac, and on Linux with another maker's card.
+    /// Low latency is not NVIDIA's Reflex, so it has no boost: the game's own pacing on a Mac
+    /// (which needs present wait), AMD's Anti-Lag on Linux with another maker's card.
     pub own_low_latency: bool,
     /// AMD FSR 3.1's kit was fetched.
     pub fsr: bool,
@@ -1354,7 +1354,7 @@ impl Pages<'_> {
         );
 
         if host.kits.reflex {
-            // The game's own pacing, where it is not NVIDIA's, has no boost to offer.
+            // Low latency that is not NVIDIA's (the Mac's own pacing, AMD's Anti-Lag) has no boost.
             let own = host.kits.own_low_latency;
             let modes: &[Reflex] = if own { &Reflex::ALL[..2] } else { &Reflex::ALL };
             let labels: Vec<&str> = modes.iter().map(|m| m.label()).collect();
@@ -1363,7 +1363,7 @@ impl Pages<'_> {
             let (name, note) = if own && !cfg!(target_os = "macos") {
                 (
                     "Low latency",
-                    "Keeps the fewest frames queued and starts each just in time for the screen, so what you do shows sooner. With VSync off, one frame at most is kept ahead.",
+                    "AMD Anti-Lag: the driver starts each frame just in time for the graphics card, so what you do shows sooner.",
                 )
             } else if own {
                 (

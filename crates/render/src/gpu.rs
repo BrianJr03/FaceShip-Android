@@ -1006,6 +1006,8 @@ pub struct Gpu {
     pub hdr_metadata: Option<ash::ext::hdr_metadata::Device>,
     /// NVIDIA Reflex Low Latency (`VK_NV_low_latency2`), if the GPU and its driver have it.
     pub low_latency: Option<ash::nv::low_latency2::Device>,
+    /// AMD Anti-Lag (`VK_AMD_anti_lag`), on Linux, if the driver has it: low latency there.
+    pub anti_lag: Option<crate::anti_lag::AntiLag>,
     /// Attachments may be blended each their own way (`independentBlend`), which an
     /// upscaler's motion vectors need.
     pub independent_blend: bool,
@@ -1514,6 +1516,14 @@ impl Gpu {
         let mut timeline = vk::PhysicalDeviceVulkan12Features::default();
         unsafe { instance.get_physical_device_features2(physical, &mut vk::PhysicalDeviceFeatures2::default().push_next(&mut timeline)) };
         let low_latency = has(ash::nv::low_latency2::NAME) && present_wait && timeline.timeline_semaphore == vk::TRUE;
+        // AMD Anti-Lag, on Linux, where the driver has it (Mesa's RADV, 26.3 and newer).
+        let anti_lag = cfg!(target_os = "linux") && has(crate::anti_lag::NAME) && {
+            let mut has_anti_lag = crate::anti_lag::Features::default();
+            let mut query = vk::PhysicalDeviceFeatures2::default().push_next(&mut has_anti_lag);
+            unsafe { instance.get_physical_device_features2(physical, &mut query) };
+            has_anti_lag.anti_lag == vk::TRUE
+        };
+        let mut anti_lag_on = crate::anti_lag::Features::on();
         // A kit's own queues (Streamline's, for DLSS frame generation); a kit that does the
         // frame's Reflex work itself (also Streamline, then) has it in place of the game's.
         let families = unsafe { instance.get_physical_device_queue_family_properties(physical) };
@@ -1647,6 +1657,10 @@ impl Gpu {
         }
         if hdr_metadata {
             device_exts.push(ash::ext::hdr_metadata::NAME.as_ptr());
+        }
+        if anti_lag {
+            device_exts.push(crate::anti_lag::NAME.as_ptr());
+            info = info.push_next(&mut anti_lag_on);
         }
         let ray_tracing_12 = |f: vk::PhysicalDeviceVulkan12Features<'static>| {
             f.buffer_device_address(ray_tracing)
@@ -1826,6 +1840,8 @@ impl Gpu {
         // The game's own Reflex, unless the kit does the frame's Reflex work (Streamline, with its
         // frame generation ready): the device has it either way, for a kit that ends up not.
         let low_latency = (low_latency && !kit_presents).then(|| ash::nv::low_latency2::Device::new(&instance, &device));
+        // (Not with a kit's device, whose chain of features has no Anti-Lag in it.)
+        let anti_lag = (anti_lag && !kit_ready).then(|| crate::anti_lag::AntiLag::new(&instance, &device)).flatten();
         let memory = unsafe { instance.get_physical_device_memory_properties(physical) };
         let dynamic_blend = dynamic_blend.then(|| DynamicBlend {
             eds3: ash::ext::extended_dynamic_state3::Device::new(&instance, &device),
@@ -1867,6 +1883,7 @@ impl Gpu {
             exclusive_control,
             hdr_metadata,
             low_latency,
+            anti_lag,
             independent_blend,
             logic_op,
             static_depth_test,
@@ -1977,12 +1994,11 @@ impl Gpu {
         matches!(self.window, NativeWindow::Wayland { .. })
     }
 
-    /// Whether this GPU's driver lets low latency be done by pacing alone, with no Reflex: on a
-    /// Mac, and on Linux where the card has no Reflex (AMD's and Intel's), wherever present wait
-    /// works.
+    /// Whether low latency is done by the game's own pacing, with no Reflex: on a Mac, wherever
+    /// present wait works. (On Linux it is NVIDIA's Reflex or AMD's Anti-Lag, where the driver
+    /// has one.)
     pub fn paces_just_in_time(&self) -> bool {
-        let system = cfg!(target_os = "macos") || (cfg!(target_os = "linux") && self.low_latency.is_none());
-        system && self.present_wait.is_some()
+        cfg!(target_os = "macos") && self.present_wait.is_some()
     }
 
     /// How many drawables the window's layer lets be out at once (`maximumDrawableCount`, which

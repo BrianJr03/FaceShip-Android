@@ -1759,6 +1759,12 @@ pub struct Renderer {
     /// was last asked to signal it with.
     reflex_start: vk::Semaphore,
     reflex_frames: u64,
+    /// AMD Anti-Lag: the number of the last frame started with it (both of a frame's calls
+    /// carry it), whether it is on (so the driver is told when it goes off), and the frame whose
+    /// present has yet to be marked.
+    anti_lag_frames: u64,
+    anti_lag_now: bool,
+    anti_lag_unpresented: Option<u64>,
     /// Streamline, where its Reflex is used in place of the game's (with DLSS frame generation).
     streamline: Option<std::rc::Rc<crate::kits::dlss::Dlss>>,
     /// Vsync at half rate: when the next frame may be handed to the screen.
@@ -2859,11 +2865,18 @@ impl Renderer {
             None => vk::Semaphore::null(),
         };
         // (Where it does, the swapchain says so as Reflex comes on.)
-        if settings.reflex != sb4_settings::Reflex::Off && gpu.low_latency.is_none() && streamline.is_none() && !gpu.paces_just_in_time() {
-            if cfg!(any(target_os = "macos", target_os = "linux")) {
-                eprintln!("[render] low latency is on in the settings, but this Vulkan driver has no present wait");
+        if settings.reflex != sb4_settings::Reflex::Off
+            && gpu.low_latency.is_none()
+            && gpu.anti_lag.is_none()
+            && streamline.is_none()
+            && !gpu.paces_just_in_time()
+        {
+            if cfg!(target_os = "macos") {
+                eprintln!("[render] low latency is on in the settings, but this Vulkan driver has no present wait: it is turned off");
+            } else if cfg!(target_os = "linux") {
+                eprintln!("[render] low latency is on in the settings, but this graphics card's driver has neither NVIDIA Reflex nor AMD Anti-Lag: it is turned off");
             } else {
-                eprintln!("[render] Reflex is on in the settings, but this graphics card or its driver does not have it");
+                eprintln!("[render] Reflex is on in the settings, but this graphics card or its driver does not have it: it is turned off");
             }
         }
 
@@ -2936,6 +2949,9 @@ impl Renderer {
             dump_screen: std::env::var_os("SB4_DUMP_SCREEN").is_some(),
             reflex_start,
             reflex_frames: 0,
+            anti_lag_frames: 0,
+            anti_lag_now: false,
+            anti_lag_unpresented: None,
             streamline,
             half_rate_hold: None,
             upscale,
@@ -5844,6 +5860,9 @@ impl Renderer {
                 let marker = vk::SetLatencyMarkerInfoNV::default().present_id(sc.presented).marker(vk::LatencyMarkerNV::PRESENT_START);
                 unsafe { low_latency.set_latency_marker(sc.handle, &marker) };
             }
+            if let (Some(frame), Some(anti_lag)) = (self.anti_lag_unpresented.take(), &self.gpu.anti_lag) {
+                anti_lag.mark(crate::anti_lag::Stage::Present, frame);
+            }
             let generated = self.framegen.as_mut().is_some_and(|framegen| framegen.presenting(sc));
             let queued = self.gpu.present(sc, &info);
             if let Some(waiting) = waiting {
@@ -6181,6 +6200,7 @@ impl Renderer {
             streamline.begin_frame();
             return;
         }
+        self.anti_lag_sleep();
         let (Some(low_latency), Some(sc)) = (&self.gpu.low_latency, &self.swapchain) else { return };
         if !sc.low_latency {
             return;
@@ -6194,6 +6214,28 @@ impl Renderer {
         let wait = vk::SemaphoreWaitInfo::default().semaphores(&semaphores).values(&values);
         // No longer than a tenth of a second, should the driver never signal it.
         let _ = unsafe { self.gpu.device.wait_semaphores(&wait, 100_000_000) };
+    }
+
+    /// AMD Anti-Lag: where it is on, the driver holds the frame about to start until just in
+    /// time for the graphics card (its sleep is here). Off, the driver is told once. Not with
+    /// NVIDIA's Reflex, nor through FSR frame generation, which presents on its own.
+    fn anti_lag_sleep(&mut self) {
+        let Some(anti_lag) = self.gpu.anti_lag else { return };
+        let wanted = self.settings.reflex != sb4_settings::Reflex::Off
+            && self.gpu.low_latency.is_none()
+            && self.swapchain.as_ref().is_some_and(|sc| sc.fsr.is_none());
+        if wanted {
+            if !self.anti_lag_now {
+                eprintln!("[render] AMD Anti-Lag on");
+            }
+            self.anti_lag_frames += 1;
+            anti_lag.mark(crate::anti_lag::Stage::Input, self.anti_lag_frames);
+            self.anti_lag_unpresented = Some(self.anti_lag_frames);
+        } else if self.anti_lag_now {
+            anti_lag.off();
+            self.anti_lag_unpresented = None;
+        }
+        self.anti_lag_now = wanted;
     }
 
     /// Reflex: tells the driver (or Streamline) where in the frame about to be presented the
@@ -6245,12 +6287,13 @@ impl Renderer {
     /// Whether the graphics card has Reflex Low Latency (its own, or Streamline's), or the game
     /// does it itself ([`Renderer::has_own_low_latency`]).
     pub fn has_reflex(&self) -> bool {
-        self.gpu.low_latency.is_some() || self.streamline.is_some() || self.gpu.paces_just_in_time()
+        self.gpu.low_latency.is_some() || self.streamline.is_some() || self.gpu.anti_lag.is_some() || self.gpu.paces_just_in_time()
     }
 
-    /// Whether low latency is the game's own pacing, not NVIDIA's Reflex.
+    /// Whether low latency is not NVIDIA's Reflex (so it has no boost): the game's own pacing on a
+    /// Mac, AMD's Anti-Lag on Linux.
     pub fn has_own_low_latency(&self) -> bool {
-        self.streamline.is_none() && self.gpu.paces_just_in_time()
+        self.streamline.is_none() && self.gpu.low_latency.is_none() && (self.gpu.paces_just_in_time() || self.gpu.anti_lag.is_some())
     }
 
     /// The settings menu: sharpening (0 to 1), from the next frame.
