@@ -167,6 +167,12 @@ pub fn follow(shown: Arc<AtomicU64>) {
     STATE.lock().unwrap().shown = Some(shown);
 }
 
+/// Whether the game's pointer `p` is to `len` bytes of its memory. (`Mem::is_ram` takes a null one
+/// too: the console keeps the disc's name at address 0.)
+pub(crate) fn points(p: u32, len: u32) -> bool {
+    p >= 0x8000_0000 && sb4_runtime::Mem::is_ram(p, len)
+}
+
 /// Calls a game function with its arguments in r3 and r4, and returns its r3.
 pub(crate) fn call(c: &mut Cpu, f: fn(&mut Cpu), r3: u32, r4: u32) -> u32 {
     c.r[3] = r3;

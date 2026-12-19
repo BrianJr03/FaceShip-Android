@@ -1887,6 +1887,8 @@ impl App {
                 sb4_input::vr_turn(0.0);
                 sb4_input::set_vr_hands([None, None]);
                 self.renderer.cursor_in_world = false;
+                self.renderer.third_person_window = false;
+                sb4_input::set_vr_third_person(false);
                 sb4_input::set_vr_aim(None);
                 self.menu.vr_fast_forward = false;
                 return Ok(VrStep::Exit);
@@ -1903,6 +1905,7 @@ impl App {
         }
         vr.follow_settings(&mut self.renderer);
         vr.see_world_map(sb4_input::vr_world_map(), &mut self.renderer);
+        self.renderer.third_person_window = sb4_input::vr_third_person();
         let frame = vr.session.wait()?;
         // Game frames that came while waiting.
         self.draw_pending();

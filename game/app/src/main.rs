@@ -12,6 +12,7 @@ mod messages;
 mod presence;
 mod remote;
 mod removed;
+mod second_player;
 mod text;
 mod vr_pointer;
 mod warp;
