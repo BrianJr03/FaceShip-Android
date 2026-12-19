@@ -130,8 +130,12 @@ const GAME_RATE: f32 = 60.0;
 static FACING: Mutex<Option<Vec3>> = Mutex::new(None);
 /// His body is hidden now.
 static BODY_HIDDEN: AtomicBool = AtomicBool::new(false);
-/// The shapes full dive hid (only those the game showed), to show again.
+/// The shapes full dive hid (only those the game showed), to show again, each once.
 static HIDDEN_SHAPES: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+/// A main loop frame with no Mario (a stage left, a life lost) has passed since those shapes were
+/// noted: their models may have gone with the stage, and their memory be used for something else,
+/// so the next look at his models keeps only the shapes that are still his (see [`body_shown`]).
+static MARIO_GONE: AtomicBool = AtomicBool::new(false);
 /// Mario's actor, his eyes and the way his body faces (forward, up) this frame, while the
 /// player's hands hold his gloves.
 static GLOVE_BODY: Mutex<Option<(u32, Vec3, Vec3, Vec3)>> = Mutex::new(None);
@@ -245,22 +249,75 @@ fn has_joint(c: &mut Cpu, mario: u32, at: u32) -> bool {
     call(c, fn_8002d610, mario, at) & 0xFFFF != 0xFFFF
 }
 
+/// Each main loop frame, while full dive has shapes to show again: notes a frame with no Mario
+/// (see [`MARIO_GONE`]).
+pub(crate) fn see_mario(c: &mut Cpu) {
+    if MARIO_GONE.load(Ordering::Relaxed) || HIDDEN_SHAPES.lock().unwrap().is_empty() {
+        return;
+    }
+    let saved = (c.r[1], c.r[3], c.r[4]);
+    // The calls below put their frames under the caller's.
+    c.r[1] -= 128;
+    let there = mario_is_there(c);
+    (c.r[1], c.r[3], c.r[4]) = saved;
+    if !there {
+        MARIO_GONE.store(true, Ordering::Relaxed);
+    }
+}
+
 /// Shows Mario's body again (once, when it was hidden), or hides it (each frame: his model may
-/// have changed, as it does with a power-up).
+/// have changed, as it does with a power-up). Called only with Mario there.
 fn body_shown(c: &mut Cpu, shown: bool) {
-    let ram = crate::warp::points;
+    // After a frame with no Mario the shapes noted before are kept only where they are still his:
+    // none is written to in memory that his last stage's models left.
+    let gone = MARIO_GONE.swap(false, Ordering::Relaxed);
     if shown {
         if BODY_HIDDEN.swap(false, Ordering::Relaxed) {
-            for shape in HIDDEN_SHAPES.lock().unwrap().drain(..) {
+            let mut hidden = std::mem::take(&mut *HIDDEN_SHAPES.lock().unwrap());
+            if gone {
+                hidden = still_his(hidden, &body_shapes(c));
+            }
+            for shape in hidden {
                 c.mem.w32(shape + SHAPE_FLAGS, c.mem.r32(shape + SHAPE_FLAGS) & !SHAPE_HIDDEN);
             }
         }
         return;
     }
     BODY_HIDDEN.store(true, Ordering::Relaxed);
+    let shapes = body_shapes(c);
+    let mut hidden = HIDDEN_SHAPES.lock().unwrap();
+    if gone {
+        *hidden = still_his(std::mem::take(&mut *hidden), &shapes);
+    }
+    for shape in shapes {
+        let flags = c.mem.r32(shape + SHAPE_FLAGS);
+        if flags & SHAPE_HIDDEN == 0 {
+            c.mem.w32(shape + SHAPE_FLAGS, flags | SHAPE_HIDDEN);
+            note_once(&mut hidden, shape);
+        }
+    }
+}
+
+/// Of the shapes `hidden` noted, those among `shapes` (his now).
+fn still_his(hidden: Vec<u32>, shapes: &[u32]) -> Vec<u32> {
+    hidden.into_iter().filter(|shape| shapes.contains(shape)).collect()
+}
+
+/// Notes `shape` in `hidden`, unless it is there already (the game may show a shape again, to be
+/// hidden again the next frame).
+fn note_once(hidden: &mut Vec<u32>, shape: u32) {
+    if !hidden.contains(&shape) {
+        hidden.push(shape);
+    }
+}
+
+/// The shapes of Mario's body models (see [`BODY_MODELS`]) and of Cloud Mario's cap, each once.
+fn body_shapes(c: &mut Cpu) -> Vec<u32> {
+    let ram = crate::warp::points;
+    let mut shapes = Vec::new();
     let mario = call(c, fn_803b7310, 0, 0);
     if !ram(mario, MODELS + 4) {
-        return;
+        return shapes;
     }
     let table = c.mem.r32(mario + MODELS);
     let mut models: Vec<u32> = if ram(table, 0x30) { BODY_MODELS.iter().map(|&slot| c.mem.r32(table + slot)).collect() } else { Vec::new() };
@@ -268,14 +325,14 @@ fn body_shown(c: &mut Cpu, shown: bool) {
     if ram(cap, 0x80) {
         models.push(call(c, fn_80042c70, cap, 0));
     }
-    let mut hidden = HIDDEN_SHAPES.lock().unwrap();
     for model in models {
-        hide_shapes(c, model, &mut hidden);
+        shapes_of(c, model, &mut shapes);
     }
+    shapes
 }
 
-/// Hides each shape of `model` (a `J3DModel`) that is shown, noting it in `hidden`.
-fn hide_shapes(c: &mut Cpu, model: u32, hidden: &mut Vec<u32>) {
+/// Adds each shape of `model` (a `J3DModel`) to `shapes`, once.
+fn shapes_of(c: &Cpu, model: u32, shapes: &mut Vec<u32>) {
     let ram = crate::warp::points;
     let data = if ram(model, 8) { c.mem.r32(model + MODEL_DATA) } else { 0 };
     if !ram(data, JOINT_COUNT + 2) {
@@ -294,11 +351,7 @@ fn hide_shapes(c: &mut Cpu, model: u32, hidden: &mut Vec<u32>) {
             }
             let shape = c.mem.r32(material + MATERIAL_SHAPE);
             if ram(shape, SHAPE_FLAGS + 4) {
-                let flags = c.mem.r32(shape + SHAPE_FLAGS);
-                if flags & SHAPE_HIDDEN == 0 {
-                    c.mem.w32(shape + SHAPE_FLAGS, flags | SHAPE_HIDDEN);
-                    hidden.push(shape);
-                }
+                note_once(shapes, shape);
             }
             material = c.mem.r32(material + MATERIAL_NEXT);
         }
@@ -683,6 +736,18 @@ mod tests {
         let place = [42.0, -7.0, 3.0];
         let (through, straight) = (apply(&compose(&own, &back), apply(&eyes, place)), apply(&own, place));
         assert!((0..3).all(|k| (through[k] - straight[k]).abs() < 1e-3), "{through:?} {straight:?}");
+    }
+
+    #[test]
+    fn shapes_are_noted_once_and_kept_only_while_they_are_his() {
+        let mut hidden = Vec::new();
+        for shape in [0x8100_0000, 0x8100_0040, 0x8100_0000] {
+            note_once(&mut hidden, shape);
+        }
+        assert_eq!(hidden, [0x8100_0000, 0x8100_0040]);
+        // A stage later his shapes are elsewhere, but for one: only that one is his still.
+        assert_eq!(still_his(hidden.clone(), &[0x8100_0040, 0x8200_0000]), [0x8100_0040]);
+        assert!(still_his(hidden, &[]).is_empty());
     }
 
     #[test]
