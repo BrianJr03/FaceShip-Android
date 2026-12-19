@@ -651,6 +651,8 @@ impl State {
                 xess: kits.is_some_and(|k| sb4_hd::kit_fetched(k, "xess")),
                 // DLSS runs on NVIDIA's RTX cards only.
                 dlss: kits.is_some_and(|k| sb4_hd::kit_fetched(k, "dlss")) && self.gpus.iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
+                // MetalFX is macOS's own (the game's menu checks MoltenVK hands over what it needs).
+                metalfx: cfg!(target_os = "macos"),
                 fsr_frame_generation: kits.is_some_and(|k| sb4_hd::frame_generation_fetched(k, "fsr")),
                 dlss_frame_generation: kits.is_some_and(|k| sb4_hd::frame_generation_fetched(k, "dlss"))
                     && self.gpus.iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),

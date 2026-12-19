@@ -1037,6 +1037,9 @@ pub enum Upscaler {
     Xess,
     /// NVIDIA Deep Learning Super Sampling, through NVIDIA Streamline (an NVIDIA RTX card).
     Dlss,
+    /// Apple's MetalFX temporal upscaler, part of macOS (a Mac only).
+    #[serde(rename = "metalfx")]
+    MetalFx,
     /// Last, as serde wants it so: also what any word the file has here that is not known reads as.
     #[default]
     #[serde(other)]
@@ -1044,7 +1047,7 @@ pub enum Upscaler {
 }
 
 impl Upscaler {
-    pub const ALL: [Self; 4] = [Self::Off, Self::Fsr, Self::Xess, Self::Dlss];
+    pub const ALL: [Self; 5] = [Self::Off, Self::Fsr, Self::Xess, Self::Dlss, Self::MetalFx];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -1052,13 +1055,15 @@ impl Upscaler {
             Self::Fsr => "AMD FSR 3.1",
             Self::Xess => "Intel XeSS",
             Self::Dlss => "NVIDIA DLSS",
+            Self::MetalFx => "Apple MetalFX",
         }
     }
 
-    /// The id of its kit, as `sb4 build` fetches it (`hd/kits/<id>/`).
+    /// The id of its kit, as `sb4 build` fetches it (`hd/kits/<id>/`): none for MetalFX, which
+    /// is macOS's own.
     pub fn kit(self) -> Option<&'static str> {
         match self {
-            Self::Off => None,
+            Self::Off | Self::MetalFx => None,
             Self::Fsr => Some("fsr"),
             Self::Xess => Some("xess"),
             Self::Dlss => Some("dlss"),
@@ -2586,7 +2591,8 @@ mod tests {
         assert_eq!(read("").upscale_quality, UpscaleQuality::Quality);
         assert_eq!(read("upscaler = \"fsr\"").upscaler, Upscaler::Fsr);
         assert_eq!(read("upscaler = \"dlss\"").upscaler, Upscaler::Dlss);
-        assert_eq!(read("upscaler = \"metalfx\"").upscaler, Upscaler::Off, "one there is no kit for");
+        assert_eq!(read("upscaler = \"metalfx\"").upscaler, Upscaler::MetalFx);
+        assert_eq!(read("upscaler = \"pssr\"").upscaler, Upscaler::Off, "one there is no kit for");
         assert_eq!(read("upscale_quality = \"ultra_performance\"").upscale_quality, UpscaleQuality::UltraPerformance);
         assert_eq!(read("upscale_quality = \"best\"").upscale_quality, UpscaleQuality::Quality);
         for (upscaler, quality) in Upscaler::ALL.into_iter().zip(UpscaleQuality::ALL.into_iter().cycle()) {
@@ -2613,8 +2619,8 @@ mod tests {
         use FrameGeneration as G;
         use Upscaler as U;
         assert!(U::ALL.iter().all(|&u| G::Off.works_with(u)));
-        assert_eq!(U::ALL.map(|u| G::Fsr.works_with(u)), [false, true, true, false], "FSR's with FSR and XeSS");
-        assert_eq!(U::ALL.map(|u| G::Dlss.works_with(u)), [false, false, false, true], "DLSS's with DLSS");
+        assert_eq!(U::ALL.map(|u| G::Fsr.works_with(u)), [false, true, true, false, false], "FSR's with FSR and XeSS");
+        assert_eq!(U::ALL.map(|u| G::Dlss.works_with(u)), [false, false, false, true, false], "DLSS's with DLSS");
     }
 
     #[test]

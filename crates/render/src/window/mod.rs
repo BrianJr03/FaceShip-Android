@@ -2435,6 +2435,7 @@ fn finish_create(
         fsr_kit,
         xess: fetched(sb4_settings::Upscaler::Xess),
         dlss: fetched(sb4_settings::Upscaler::Dlss) && renderer.gpu_names().iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
+        metalfx: renderer.runs_metalfx(),
         fsr_frame_generation: generations.contains(&sb4_settings::FrameGeneration::Fsr),
         dlss_frame_generation: generations.contains(&sb4_settings::FrameGeneration::Dlss)
             && renderer.gpu_names().iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),

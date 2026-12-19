@@ -293,6 +293,8 @@ pub struct Kits {
     pub xess: bool,
     /// NVIDIA DLSS's kit (NVIDIA Streamline) was fetched, and there is an NVIDIA card to run it.
     pub dlss: bool,
+    /// Apple's MetalFX can be offered: a Mac, where MoltenVK hands over its Metal objects.
+    pub metalfx: bool,
     /// AMD FSR 3 frame generation's program came with its kit.
     pub fsr_frame_generation: bool,
     /// NVIDIA DLSS frame generation's came with its kit, and there is an NVIDIA card to run it.
@@ -319,6 +321,8 @@ pub const FSR_CARD_NOTE: &str = "This graphics card cannot run the game's own FS
 pub fn upscaler_missing_note(upscaler: Upscaler) -> &'static str {
     match upscaler {
         Upscaler::Fsr => FSR_CARD_NOTE,
+        Upscaler::MetalFx if cfg!(target_os = "macos") => "MetalFX needs a MoltenVK that hands over its Metal objects (VK_EXT_metal_objects): drawn without it.",
+        Upscaler::MetalFx => "MetalFX is Apple's, part of macOS: here the game is drawn without it.",
         _ if !cfg!(windows) => "XeSS's and DLSS's kits are Windows programs: here the game is drawn without them.",
         Upscaler::Xess => "Its kit was not fetched (`sb4 build --xess` fetches it): drawn without it.",
         _ => "Its kit was not fetched (`sb4 build --dlss` fetches it): drawn without it.",
@@ -352,6 +356,7 @@ impl Kits {
             Upscaler::Fsr => self.fsr,
             Upscaler::Xess => self.xess,
             Upscaler::Dlss => self.dlss,
+            Upscaler::MetalFx => self.metalfx,
         }
     }
 }

@@ -405,6 +405,12 @@ The performance overlay's GPU load on a Mac is the whole graphics card's, marked
 (macOS keeps no figure for one program), so other apps using it raise it too. Where macOS gives
 none, the overlay estimates the game's own, marked "GPU", as before.
 
+**MetalFX** (Graphics, Upscaler) is Apple's own upscaler, part of macOS, and the Mac's
+counterpart of DLSS and XeSS: nothing to download. It is given what the other upscalers are
+(the picture drawn smaller, depth, motion and the jitter) and runs on the graphics card through
+Metal, between the picture's Vulkan work before and after it. It needs a MoltenVK that hands over
+its Metal objects (`VK_EXT_metal_objects`), as Homebrew's and the app's do.
+
 Not on macOS: path tracing (MoltenVK has no ray tracing), DLSS and XeSS and the frame
 generation (Windows libraries), and VR. The FSR upscaler is the game's own passes. In the game, Cmd+, opens the settings menu as F2 does,
 and Ctrl+Cmd+F switches fullscreen. The settings file is kept in
