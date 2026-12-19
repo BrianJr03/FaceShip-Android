@@ -138,7 +138,7 @@ pub fn layout(area: Rect, s: f32, logo_aspect: Option<f32>) -> Layout {
 /// The game's logo at the top left of a screen; where it could not be read, `name` in the
 /// logo's gold.
 pub fn header(painter: &egui::Painter, cx: &Cx, l: &Layout, name: &str) {
-    if !cx.theme.paint_logo(painter, l.logo, cx.time) {
+    if !cx.theme.paint_logo(painter, l.logo, cx.motion()) {
         cx.theme.text_ink(
             painter,
             Face::Title,
@@ -1885,13 +1885,6 @@ impl Pages<'_> {
                 graphics.path_tracing_bounces = bounces[i];
             }
             rows.note(ui, cx, "With more, light reaches further into the shade; each one costs more time.", color::FAINT);
-            page::switch_row(ui, cx, rows, "Materials", "path_tracing_materials", &mut graphics.path_tracing_materials);
-            rows.note(
-                ui,
-                cx,
-                "Lights surfaces as what they are made of: relief, roughness, metal, glow. From the HD texture pack's material maps, where it has them.",
-                color::FAINT,
-            );
             if host.kits.dlss {
                 page::switch_row(ui, cx, rows, "Ray Reconstruction", "ray_reconstruction", &mut graphics.ray_reconstruction);
                 rows.note(

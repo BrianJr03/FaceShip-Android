@@ -2451,6 +2451,7 @@ dependencies = [
  "sb4-hd",
  "sb4-hw",
  "sb4-input",
+ "sb4-interp",
  "sb4-look",
  "sb4-presence",
  "sb4-render",
@@ -2504,6 +2505,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sb4-interp"
+version = "1.0.1"
+dependencies = [
+ "sb4-ppc",
+ "sb4-runtime",
+]
+
+[[package]]
 name = "sb4-j3d"
 version = "1.0.1"
 dependencies = [
@@ -2540,6 +2549,10 @@ dependencies = [
  "libc",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "sb4-ppc"
+version = "1.0.1"
 
 [[package]]
 name = "sb4-presence"

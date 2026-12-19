@@ -411,7 +411,7 @@ pub fn menu(
         pos2(left - 26.0 * s, rows[shown].top() + row * 0.06),
         vec2((width + 26.0 * s).min(size * 9.6), row * 0.88),
     );
-    let pulse = 0.72 + 0.28 * (cx.time as f32 * 2.6).sin().abs();
+    let pulse = 0.72 + 0.28 * (cx.motion() as f32 * 2.6).sin().abs();
     let around = bar.expand(4.0 * s);
     cx.theme
         .game_box(ui.painter(), around, cx.glow_style(around.height(), 0.85 * pulse));
@@ -1108,7 +1108,7 @@ pub fn bind_button(
     let listening = state == BindState::Listening;
     // While it waits for a press, its edge pulses.
     let pulse = if listening {
-        0.5 + 0.5 * (cx.time as f32 * 6.0).sin()
+        0.5 + 0.5 * (cx.motion() as f32 * 6.0).sin()
     } else {
         0.0
     };
@@ -1354,6 +1354,20 @@ impl Rows {
             focus_band(ui, cx, band);
         } else if ui.rect_contains_pointer(band) {
             hover_band(ui, cx, band);
+        }
+        rect
+    }
+
+    /// A row the keyboard and gamepad can stop on that is a box of its own, as a text field
+    /// is: the box itself shows that they are on it ([`Rows::keys`]), so no plate is drawn
+    /// around it.
+    pub fn box_row(&mut self, height: f32) -> Rect {
+        let rect = self.strip(height);
+        let index = self.count;
+        self.count += 1;
+        self.current = self.focus == Some(index);
+        if self.current {
+            self.focused_rect = Some(rect);
         }
         rect
     }

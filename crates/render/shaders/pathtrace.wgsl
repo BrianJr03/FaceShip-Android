@@ -101,6 +101,16 @@ struct Trace {
     phase: u32,
     // How many of the game's glows there are, from `glow_record` on (other records follow them).
     glows: u32,
+    // The turn (a quaternion) from where the game's main light is now to where the shadows of the
+    // lights from afar are cast from: the game moves its lights as the player goes from one part
+    // of a level to another, and its light from afar, which casts the shadows, swung them all
+    // round with it (see `Renderer::steady_sun`).
+    sun_turn: vec4<f32>,
+}
+
+// `v` turned by the quaternion `q`.
+fn turned_by(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
+    return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v);
 }
 
 const NO_RECORD: u32 = 0xFFFFFFFFu;
@@ -454,7 +464,15 @@ fn cs_scene(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroup
         k = k - j + 3u - j;
     }
     let v = corner_vertex(k);
-    let p = eye_position(v.position, v.mtx0.x);
+    var p = eye_position(v.position, v.mtx0.x);
+    // A corner placed by numbers that are not (a matrix of the game's that has gone infinite, or
+    // not a number) leaves its triangle out: a triangle with a corner whose first number is not a
+    // number is none at all to the ray tracer, where one that reached to the infinite would
+    // stand in front of every ray, and the bounds of all the scene with it. (The game's own
+    // drawing does not show it either.)
+    if (!all(abs(p) < vec3<f32>(1e30))) {
+        p.x = bitcast<f32>(0x7FC00000u | (corner & 0u));
+    }
     corners[corner * 3u] = p.x;
     corners[corner * 3u + 1u] = p.y;
     corners[corner * 3u + 2u] = p.z;
@@ -1071,10 +1089,48 @@ fn mirrors(roughness: f32) -> f32 {
 // the GGX reflectance summed over the directions (B. Karis, "Physically Based Shading on
 // Mobile", 2014: a fit to it).
 fn reflects_of_around(head_on: vec3<f32>, roughness: f32, facing: f32) -> vec3<f32> {
+    let ab = around_terms(roughness, facing);
+    return clamp((head_on * ab.x + ab.y) * many_bounces(head_on, ab), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// The fit's two terms: what the surface reflects is what it reflects head on times the first,
+// and the second.
+fn around_terms(roughness: f32, facing: f32) -> vec2<f32> {
     let r = roughness * vec4<f32>(-1.0, -0.0275, -0.572, 0.022) + vec4<f32>(1.0, 0.0425, 1.04, -0.04);
     let a = min(r.x * r.x, exp2(-9.28 * facing)) * r.x + r.y;
-    let ab = vec2<f32>(-1.04, 1.04) * a + r.zw;
-    return clamp(head_on * ab.x + ab.y, vec3<f32>(0.0), vec3<f32>(1.0));
+    return vec2<f32>(-1.04, 1.04) * a + r.zw;
+}
+
+// How much more light a rough surface reflects than its microfacets reflecting it once each give:
+// what one reflects onto another, and that onto another, leaves the surface in the end, none of
+// it lost (a white surface's two terms add up to what one bounce keeps). As much more as a
+// surface reflects head on: a rough metal is a fifth to a half brighter by it, a rough stone a
+// few hundredths, anything polished next to nothing (C. Kulla and A. Conty, "Revisiting
+// Physically Based Shading at Imageworks", 2017; E. Turquin, "Practical multiple scattering
+// compensation for microfacet models", 2019).
+fn many_bounces(head_on: vec3<f32>, terms: vec2<f32>) -> vec3<f32> {
+    let kept = clamp(terms.x + terms.y, 0.05, 1.0);
+    return vec3<f32>(1.0) + head_on * (1.0 / kept - 1.0);
+}
+
+// How much of a surface's reflection of the light around it its hollows keep (`Material::hollows`,
+// how much of the light from around reaches it): what a crack or the gap between two bricks
+// reflects comes from the crack's sides, not from the open, and is the less the rougher the
+// surface and the more it faces the hollow's way out (S. Lagarde and C. de Rousiers, "Moving
+// Frostbite to Physically Based Rendering", 2014).
+fn hollows_keep(facing: f32, hollows: f32, roughness: f32) -> f32 {
+    return clamp(pow(facing + hollows, exp2(-16.0 * roughness - 1.0)) - 1.0 + hollows, 0.0, 1.0);
+}
+
+// What the diffuse light of a surface made of `m`, seen at cosine `facing`, keeps: what it
+// reflects is not there to be scattered. A metal smooth enough to mirror has none; a rougher one
+// keeps the game's diffuse light, which stands for its reflection of light from all round (that
+// of a rough metal is much its colour), with its highlights. A stone, by as much as it reflects:
+// a twentieth head on, a fifth or more at a grazing angle (see `cs_bounce` for what it reflects
+// that is not a mirror's).
+fn diffuse_keeps(m: Material, facing: f32) -> f32 {
+    let mirror = mirrors(m.roughness);
+    return (1.0 - m.metallic * mirror) * (1.0 - (1.0 - m.metallic * (1.0 - mirror)) * reflects_of_around(vec3<f32>(0.04), m.roughness, facing).x);
 }
 
 // What a material reflects of the light coming straight at it: a metal its own colour, anything
@@ -1245,7 +1301,9 @@ fn highlight_of(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, alpha: f32, head_on: v
     let facets = a2 / (3.14159265 * spread * spread);
     let seen = 0.5 / (nl * sqrt(nv * nv * (1.0 - a2) + a2) + nv * sqrt(nl * nl * (1.0 - a2) + a2));
     let grazing = pow(1.0 - clamp(dot(v, h), 0.0, 1.0), 5.0);
-    return 3.14159265 * facets * seen * nl * (head_on + (vec3<f32>(1.0) - head_on) * grazing);
+    // (With the light reflected from facet to facet: see `many_bounces`.)
+    let more = many_bounces(head_on, around_terms(sqrt(a), nv));
+    return 3.14159265 * facets * seen * nl * (head_on + (vec3<f32>(1.0) - head_on) * grazing) * more;
 }
 
 // How many places on a draw `cs_material` looks at.
@@ -1424,7 +1482,19 @@ fn cs_material_end(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     // (Nothing gathered of it: no light of its own.)
     let colors = gathered_colors(r);
-    emits[r] = Emits(vec4<f32>(glows_on_the_whole(colors[0]), colors[0]), vec4<f32>(colors[0] - colors[1], 0.0));
+    let gives = glows_on_the_whole(colors[0]);
+    emits[r] = Emits(vec4<f32>(gives, colors[0]), vec4<f32>(colors[0] - colors[1], 0.0));
+    // (And listed, for `given_light` to pick from.)
+    if (gives > 0.0 && records[r].corners >= 3u) {
+        let k = atomicAdd(&gathered[givers_at()], 1u);
+        atomicStore(&gathered[givers_at() + 1u + k], r);
+    }
+}
+
+// Where the list of the draws that give light of their own this picture is in `gathered`, past the
+// records' own words (see `cs_material_end`): how many, then each one's record.
+fn givers_at() -> u32 {
+    return trace.records * 8u;
 }
 
 // The colour of `h`, which a ray going `dir` from where its cone is `width` wide met: see
@@ -1747,6 +1817,95 @@ fn glow_light(s: Surface, origin: vec3<f32>, width: f32) -> vec3<f32> {
     return at_most(light * through * (total / f32(GLOW_TRIES)) / PI, MOST_LIGHT);
 }
 
+// How many points on the surfaces that give light of their own each surface the camera sees
+// weighs, to pick the one it is lit by (see `given_light`).
+const GIVEN_TRIES: u32 = 8u;
+
+// The light of the surfaces that give light of their own (lava, embers: see `cs_material`) on
+// surface `s`, which the camera sees, as a part of its light in the open, for its colour to
+// multiply, as `glow_light` has the game's glows: one point on one of them a pixel, with a shadow
+// ray to it, picked from `GIVEN_TRIES` (each a draw of the list at random, one of its triangles,
+// a point on it) by the light each would give with nothing in the way, by the colour its draw
+// gives on the whole, and weighed so that the light comes out right on average. From as far off as
+// it is: light falls off as the distance squared, and no more. (Before, a path's first bounce
+// found them by chance, within `OPEN_DISTANCE` and less towards its end: the stone by a sea of
+// lava was lit by it in specks, and the light came and went with how far off the lava was.)
+fn given_light(s: Surface, origin: vec3<f32>) -> vec3<f32> {
+    return given_light_by(s, origin, GIVEN_TRIES);
+}
+
+// How many points a surface seen in a reflection weighs (see `light_along`): fewer, as what is
+// reflected is seen blurred, and dimmer.
+const REFLECTED_GIVEN_TRIES: u32 = 2u;
+
+// Whether a surface seen in a reflection is lit by what gives light of its own (`light_along`):
+// in `cs_bounce` alone, whose numbers by chance differ from pixel to pixel and frame to frame and
+// are denoised. The layer seen through (`cs_layer`) is not denoised, and its numbers by chance
+// would be the same for every pixel, every frame: the light of the same two points of one
+// draw on all of what its water and ice reflect.
+var<private> reflections_given: bool = false;
+
+fn given_light_by(s: Surface, origin: vec3<f32>, tries: u32) -> vec3<f32> {
+    let at = givers_at();
+    let draws = min(atomicLoad(&gathered[at]), trace.records);
+    if (draws == 0u) {
+        return vec3<f32>(0.0);
+    }
+    var total = 0.0;
+    var picked = 0u;
+    var picked_to = vec3<f32>(0.0);
+    var picked_bright = 0.0;
+    for (var i = 0u; i < tries; i++) {
+        let r = atomicLoad(&gathered[at + 1u + min(u32(rand() * f32(draws)), draws - 1u)]);
+        let tris = records[r].corners / 3u;
+        let t = min(u32(rand() * f32(tris)), max(tris, 1u) - 1u);
+        let u = sqrt(rand());
+        let v = rand();
+        let c = (records[r].first_corner + t * 3u) * 3u;
+        let p0 = vec3<f32>(corners[c], corners[c + 1u], corners[c + 2u]);
+        let p1 = vec3<f32>(corners[c + 3u], corners[c + 4u], corners[c + 5u]);
+        let p2 = vec3<f32>(corners[c + 6u], corners[c + 7u], corners[c + 8u]);
+        let bary = vec2<f32>(u * (1.0 - v), u * v);
+        let to = p0 + (p1 - p0) * bary.x + (p2 - p0) * bary.y - s.position;
+        let d2 = dot(to, to);
+        let n = cross(p1 - p0, p2 - p0);
+        let bright = emits[r].whole.x * luminance(to_linear(emits[r].whole.yzw));
+        if (!(d2 > 1e-6) || !(dot(n, n) > 0.0) || !(bright > 0.0)) {
+            continue;
+        }
+        let dir = to * inverseSqrt(d2);
+        let facing = dot(s.normal, dir);
+        let cosine = select(max(facing, 0.0), abs(facing), s.thin);
+        // (As `glow_light`'s, by how bright the draw is too.)
+        let w = bright * cosine * abs(dot(n, dir)) * 0.5 / d2 * f32(draws) * f32(tris);
+        total += w;
+        if (w > 0.0 && rand() * total < w) {
+            picked = r;
+            picked_to = to;
+            picked_bright = bright;
+        }
+    }
+    if (!(total > 0.0)) {
+        return vec3<f32>(0.0);
+    }
+    let dist = length(picked_to);
+    let dir = picked_to / dist;
+    // The colour its draw shows on the whole (with the glows that lie on it; the display's signal,
+    // as light), not its colour at the point: the light of a sea of lava is that of all of it, and
+    // the texture stages run again for the point took as long as the rest of the light from around.
+    let light = to_linear(emits[picked].whole.yzw) * (emits[picked].whole.x * EMIT_GAIN);
+    var from_here = origin;
+    if (dot(dir, s.face) <= 0.0) {
+        if (!s.thin) {
+            return vec3<f32>(0.0);
+        }
+        from_here = s.position - s.face * ray_offset(s.position);
+    }
+    // (Short of the point, whose own surface is solid.)
+    let through = light_through(from_here, dir, 0.0, max(dist - 2.0 * ray_offset(s.position + picked_to), 0.0), MASK_SOLIDS, s.near);
+    return at_most(light * through * (total / f32(tries)) / (picked_bright * PI), MOST_LIGHT);
+}
+
 // How much of a light gets through to `origin + dir * t_max`: none past what is solid; through
 // what is seen through, as much as what is behind it shows through it, as the console blends it:
 // what its alpha leaves, and its colour in the rest (a dark grass card casts a shadow, a pale
@@ -1889,10 +2048,11 @@ fn reflectance(cosine: f32, head_on: f32) -> f32 {
 }
 
 // What the game's water and ice reflect head on (see `see_through_light`): as polished ice in the
-// open, where it drew models again turned over under them (`mirrored` in renderer.rs), and what
-// else is seen through, smoke and spray, a little.
+// open, where it drew models again turned over under them (`mirrored` in renderer.rs): the game
+// makes a mirror of them, which real ice and water (a fiftieth) are not; and what else is seen
+// through as glass does (a twenty-fifth), smoke and spray as rough as the pack says.
 const ICE_HEAD_ON: f32 = 0.25;
-const SEEN_THROUGH_HEAD_ON: f32 = 0.08;
+const SEEN_THROUGH_HEAD_ON: f32 = 0.04;
 // The roughness from which a surface seen through reflects nothing as a mirror does (see
 // `reflection`): what the pack takes for leaves, grass, cloth, rock, smoke.
 const SEEN_THROUGH_ROUGH: f32 = 0.8;
@@ -2038,7 +2198,10 @@ fn direct_light(s: Surface, view: vec3<f32>) -> Direct {
         }
         let color = to_linear(rgba(word(b + 3u)).rgb) * trace.light_gain;
         out.open += color * f;
-        let dir = cone_dir(to_light / dist, 0.02, fract(light_point + f32(i) * vec2<f32>(0.3819660113, 0.7236067977)));
+        // (The shadows of the light from afar that casts them come from where it is held still:
+        // see `Trace::sun_turn`. How much light it gives is the game's.)
+        let toward = select(to_light / dist, normalize(turned_by(trace.sun_turn, to_light / dist)), afar && i == key);
+        let dir = cone_dir(toward, 0.02, fract(light_point + f32(i) * vec2<f32>(0.3819660113, 0.7236067977)));
         // (What is near the light does not shade it: see `LIGHT_RADIUS`. A thin surface, seen
         // through, lets the light behind it through, and is not shaded by others: a column of
         // smoke shaded itself grey, where the game draws it white.)
@@ -2257,16 +2420,44 @@ fn sky(dir: vec3<f32>) -> vec3<f32> {
 // The light coming back along a ray that hit `h` (shading it with its own draw's lights and
 // colour), or the light of the sky and `ambient` where it hit nothing. A lit surface hit is
 // taken to get a share of `ambient` from further on.
+//
+// What gives light of its own (see `cs_material`) gives it here as where a path meets it, with
+// what the game's glows on it add, and what it hit is lit by those that do (`given_light`, by
+// fewer points) as what the camera sees is: lava seen in ice is as bright as lava, and the rock
+// over it, seen in the ice, as orange as where it is seen straight on. (Before, a reflection
+// showed lava as its colour alone, and what stood by it as if there were none.)
 fn light_along(h: Hit, dir: vec3<f32>, width: f32, ambient: vec3<f32>) -> vec3<f32> {
     if (!h.found) {
         return sky(dir) + ambient * END_AMBIENT;
     }
     let s = surface(h.record, h.prim, h.bary, dir, width, true);
     let c = to_linear(s.color.rgb);
-    if (!s.lit) {
-        return c;
+    let gives = emits[h.record].whole.x;
+    var own = vec3<f32>(0.0);
+    if (!s.lit && gives > 0.0 && gives <= 1.0) {
+        own = (c + to_linear(emits[h.record].glows.xyz)) * (gives * EMIT_GAIN);
     }
-    return c * (direct_light(s, -dir).diffuse + ambient * END_AMBIENT);
+    if ((records[h.record].material[1] & 0x20000000u) != 0u) {
+        use_record(h.record);
+        own = max(own, c * (texel_light(h.prim, h.bary) * EMIT_GAIN));
+    }
+    // (Not on what gives all of its light itself. After the lights: the shadow rays shade what
+    // they meet, which changes `rec`.)
+    let given_too = reflections_given && ((trace.flags >> 8u) & 2u) == 0u && gives < 0.999;
+    let origin = s.lifted + s.face * ray_offset(s.position);
+    if (!s.lit) {
+        var given = vec3<f32>(0.0);
+        if (given_too) {
+            given = given_light_by(s, origin, REFLECTED_GIVEN_TRIES);
+        }
+        return max(c, own) + c * given;
+    }
+    let lights = direct_light(s, -dir).diffuse;
+    var given = vec3<f32>(0.0);
+    if (given_too) {
+        given = given_light_by(s, origin, REFLECTED_GIVEN_TRIES);
+    }
+    return c * (lights + ambient * END_AMBIENT + given) + own;
 }
 
 // The light of the nearest surface seen through along the pixel's ray `dir` (from the camera)
@@ -2313,6 +2504,17 @@ fn nearest_see_through(dir: vec3<f32>, start: f32, t_max: f32) -> Hit {
 // How many times the sheets that lie in one place are listed, `HELD` at a time (see `find_layer`).
 const LAYER_SAME_PLACE: u32 = 4u;
 
+// What is drawn over the view, not in the world (bit 64 of its flags, `OVER_THE_VIEW`: placed
+// with no turn of its own against the eye, see `over_the_view` in renderer.rs), reflects nothing:
+// what it shows is drawn on it, it has no surface to be a mirror. The heat that shimmers over lava
+// in Shiverburn Galaxy is a sheet with two triangles that shows a copy of the screen, stood up
+// across the view, and it was reflected as water is: it showed star bits, Mario and the big switch
+// again, faintly, some way up the picture from where they were (the light coming back off it
+// towards the camera met them first), and they slid over the ground as the camera moved, the
+// "halo" round things there. (Told by its placing, not by how square to the camera it lies:
+// water, ice and glass looked at straight on lie as square, and keep their reflections.)
+const OVER_THE_VIEW: u32 = 64u;
+
 fn find_layer(dir: vec3<f32>, t_max: f32) -> Layer {
     var out: Layer;
     out.seen.found = false;
@@ -2340,7 +2542,9 @@ fn find_layer(dir: vec3<f32>, t_max: f32) -> Layer {
                 let s = g.held[i];
                 since = s;
                 if ((records[s.record].flags & 256u) != 0u) {
-                    if (!out.copy.found) {
+                    // (Not one drawn over the view: see `OVER_THE_VIEW`. Taken as the copy, the
+                    // water behind it was not.)
+                    if (!out.copy.found && (records[s.record].flags & OVER_THE_VIEW) == 0u) {
                         out.copy = s;
                     }
                     continue;
@@ -2405,6 +2609,10 @@ fn reflection(h: Hit, dir: vec3<f32>, head_on: f32) {
     var smooth_part = 1.0;
     if ((rec.flags & 256u) == 0u && (rec.material[1] & 0x1000000u) != 0u) {
         smooth_part = 1.0 - smoothstep(SEEN_THROUGH_ROUGH - 0.1, SEEN_THROUGH_ROUGH, f32(rec.material[2] & 255u) / 255.0);
+    }
+    // (Nor what is drawn over the view: see `OVER_THE_VIEW`.)
+    if ((rec.flags & OVER_THE_VIEW) != 0u) {
+        return;
     }
     if (dot(r, s.face) <= 0.0 || ((rec.flags & 256u) == 0u && (rec.flags & 8u) != 0u) || smooth_part <= 0.0) {
         return;
@@ -2542,9 +2750,8 @@ fn cs_direct(@builtin(global_invocation_id) id: vec3<u32>) {
     let made_of = stuff.told && (debug == 0u || debug == 14u);
     let facing = max(dot(stuff.normal, -dir), LEAST_FACING);
     // What its diffuse light keeps: a metal smooth enough to mirror has none, and what any
-    // surface reflects as a mirror is not there to be scattered.
-    let mirror = mirrors(stuff.roughness);
-    let keeps = (1.0 - stuff.metallic * mirror) * (1.0 - mirror * reflects_of_around(vec3<f32>(0.04), stuff.roughness, facing).x);
+    // surface reflects is not there to be scattered.
+    let keeps = diffuse_keeps(stuff, facing);
     if (guides) {
         var reflects = select(vec3<f32>(0.0), fresnel(dot(s.normal, -dir)) * s.shine, s.shiny);
         var albedo = select(vec3<f32>(1.0), to_linear(s.color.rgb), colored);
@@ -2765,7 +2972,26 @@ fn cs_bounce(@builtin(global_invocation_id) id: vec3<u32>) {
     if ((skip & 2u) == 0u && (trace.flags & 128u) != 0u) {
         glow = glow_light(s, origin, width);
     }
+    // (And of what gives light of its own: see `given_light`. The paths below leave its light at
+    // their first surface to it.)
+    let given = (skip & 2u) == 0u;
+    if (given) {
+        glow += given_light(s, origin);
+    }
     var glows_met = vec3<f32>(0.0);
+    // What a surface the pack tells of reflects of the light around it where it is too rough to
+    // mirror it (see `mirrors`): found along the first way the first path takes, weighed by how
+    // much a surface as rough reflects from there towards the camera (`highlight_of`) over how
+    // likely that way was. No ray of its own. A stone floor seen at a grazing angle shows the
+    // light of what stands over it, blurred, as a real one does; head on, hardly. Not a metal's,
+    // whose diffuse light stands for it (see `diffuse_keeps`); less in its hollows.
+    var sheen = vec3<f32>(0.0);
+    var sheen_part = 0.0;
+    var seen_facing = 1.0;
+    if (stuff.told) {
+        seen_facing = max(dot(stuff.normal, -dir), LEAST_FACING);
+        sheen_part = (1.0 - mirrors(stuff.roughness)) * (1.0 - stuff.metallic) * hollows_keep(seen_facing, stuff.hollows, stuff.roughness) * (1.0 - emit);
+    }
     // (Past the first surface's own shadow rays, what is cut out does not shade the light.)
     shadow_flags = RAY_FLAG_CULL_NO_OPAQUE;
     // The average of `trace.paths` paths (one, unless `SB4_PT_PATHS` says more: a development
@@ -2824,7 +3050,17 @@ fn cs_bounce(@builtin(global_invocation_id) id: vec3<u32>) {
             }
             // (Through what is seen through: grass cards and smoke hide no light from around.)
             let h = shoot_off(from_here, d, OPEN_DISTANCE, select(RAY_FLAG_NONE, RAY_FLAG_CULL_NO_OPAQUE, bounce > 0u), select(MASK_SOLIDS, MASK_SOLID, (skip & 32u) != 0u), spread, near);
+            let sheen_here = path == 0u && bounce == 0u && sheen_part > 0.0;
+            // (How much of what is that way the surface reflects to the camera: see `sheen`.)
+            var sheen_by = vec3<f32>(0.0);
+            if (sheen_here) {
+                sheen_by = sheen_part * highlight_of(stuff.normal, -dir, d, stuff.roughness * stuff.roughness, vec3<f32>(0.04)) / max(dot(n, d), 0.05);
+            }
             if (!h.found) {
+                // (Nothing near that way: as a reflection that meets nothing, see `light_along`.)
+                if (sheen_here) {
+                    sheen = sheen_by * (sky(d) + ambient * END_AMBIENT);
+                }
                 break;
             }
             weight *= mix(NEAR_KEEP, 1.0, smoothstep(0.0, NEAR_DISTANCE, h.t));
@@ -2859,8 +3095,14 @@ fn cs_bounce(@builtin(global_invocation_id) id: vec3<u32>) {
             // `GLOW_FROM` counts.) By a path's first surface alone, as its light is found by chance.
             var own = vec3<f32>(0.0);
             if (!t.lit) {
-                own = (c + to_linear(emits[h.record].glows.xyz)) * (gives * EMIT_GAIN);
-                if (bounce == 0u) {
+                // (What `given_light` lit the first surface by, all of it, is not counted again
+                // where its path meets it by chance; nor taken for a lit window.)
+                // (As `cs_material_end` lists them: a share, 0-1, not a glow's mark.)
+                let listed = given && emits[h.record].whole.x > 0.0 && emits[h.record].whole.x <= 1.0;
+                if (bounce > 0u || !listed) {
+                    own = (c + to_linear(emits[h.record].glows.xyz)) * (gives * EMIT_GAIN);
+                }
+                if (bounce == 0u && !listed) {
                     own = max(own, max(max(c - max(there.open, vec3<f32>(GLOW_FROM)), vec3<f32>(0.0)), c * (0.5 * glows_by_color(c))));
                 }
             }
@@ -2873,6 +3115,17 @@ fn cs_bounce(@builtin(global_invocation_id) id: vec3<u32>) {
             // (Past the first surface, by what those before it give back, and as much more as
             // the path that came this far by chance counts for: see `keep`.)
             glowing += at_most(carried * own * keep, MOST_LIGHT);
+            // (What is met, as lit as it is seen: its colour by its light, as a part of its light
+            // in the open, and that light where the game lights it; and its own, all of it, lava
+            // that `given_light` lights the surface by too: that is its diffuse light, this its
+            // reflection.)
+            if (sheen_here) {
+                var shines = own;
+                if (!t.lit) {
+                    shines = max(shines, (c + to_linear(emits[h.record].glows.xyz)) * (gives * EMIT_GAIN));
+                }
+                sheen = sheen_by * (select(c, c * there.open, t.lit) * (there.direct + there.around) * (1.0 - gives) + shines);
+            }
             weight *= tint(c) * (1.0 - gives);
             carried *= min(c, vec3<f32>(1.0));
             light += weight * there.direct;
@@ -2903,6 +3156,11 @@ fn cs_bounce(@builtin(global_invocation_id) id: vec3<u32>) {
     // (Light that is added, as reflections are: a surface the game draws dark is lit by it too.)
     if (any(glow > vec3<f32>(0.0))) {
         glow *= to_linear(candidate_color(Hit(true, length(s.position), hit.record, hit.prim, bary, true), dir, 0.0).rgb);
+        // (As much as its diffuse light keeps: a metal smooth enough to mirror scatters none of
+        // it, it reflects it, see `light_along`.)
+        if (stuff.told) {
+            glow *= diffuse_keeps(stuff, seen_facing);
+        }
     }
 
     // What the surface reflects of what is around it: one ray, and how much of its light the
@@ -2923,7 +3181,7 @@ fn cs_bounce(@builtin(global_invocation_id) id: vec3<u32>) {
     var blur = 0.0;
     if (stuff.told) {
         let facing = max(dot(stuff.normal, -dir), LEAST_FACING);
-        reflects = reflects_of_around(head_on_of(stuff), stuff.roughness, facing) * mirrors(stuff.roughness);
+        reflects = reflects_of_around(head_on_of(stuff), stuff.roughness, facing) * mirrors(stuff.roughness) * hollows_keep(facing, stuff.hollows, stuff.roughness);
         if (luminance(reflects) > REFLECTS_LEAST) {
             let alpha = stuff.roughness * stuff.roughness;
             let tx = tangent(stuff.normal);
@@ -2958,9 +3216,13 @@ fn cs_bounce(@builtin(global_invocation_id) id: vec3<u32>) {
     if (reflected > least && (skip & 4096u) == 0u) {
         let h = shoot_off(origin, back, 1e30, RAY_FLAG_NONE, MASK_SCENE, width, s.near);
         light_point = vec2<f32>(rand(), rand());
+        reflections_given = true;
         if (h.found || !s.glass) {
             specular += reflects * at_most(light_along(h, back, width + h.t * (trace.pixel_angle + blur), ambient), MOST_LIGHT);
         }
+    }
+    if ((skip & 4096u) == 0u) {
+        specular += at_most(sheen, MOST_LIGHT);
     }
 
     switch debug {

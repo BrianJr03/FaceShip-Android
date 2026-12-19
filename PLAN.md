@@ -1280,8 +1280,8 @@ one run, `SB4_PT_SHADER_B` and `SB4_PT_CYCLE=0,b0`):
 - *Reflections only where a surface mirrors*: see "Materials". With Ray Reconstruction and
   four bounces (traced at 1280x720), bounce 0.95 to 0.87 in Yoshi Star Galaxy.
 - *What it comes to.* The tracer is not faster than it was: what was won (the lights told
-  once, the ray not sent) pays for what telling lava costs, so with the Materials switch off
-  a frame is as before (Yoshi Star Galaxy 2.07 to 2.15 ms of the card, the airship 1.88 to
+  once, the ray not sent) pays for what telling lava costs, so without the materials (then a
+  switch; now `SB4_PT_MATERIALS=0`) a frame is as before (Yoshi Star Galaxy 2.07 to 2.15 ms of the card, the airship 1.88 to
   1.87), and the materials cost a tenth to a fifth on top: the maps read at every pixel, two
   more pictures written, the highlights, and a reflection ray wherever a surface mirrors. Yoshi
   Star Galaxy 2.07 to 2.28 ms a frame (direct 0.68 to 0.78, bounce 0.37 to 0.46), the airship
@@ -1740,6 +1740,78 @@ two runs differ by (13 to 82 pixels a picture). The card's time for a picture we
 2.56 ms in Cosmic Cove and from 2.21 to 2.19 ms in Yoshi Star (RTX 5090, no upscaler, the
 median of the last third of a minute's run, the game held at 60 pictures a second: what the
 branch gives at start-up, in the launcher and on other cards was not measured here).
+
+### Twelfth pass (18 December 2026): the halo, the shifting light, materials and reflections
+
+The user sent pictures of Shiverburn's lava level with a halo round things as the camera moved,
+of the lava castle of Bowser's Gravity Gauntlet (star 1, `LavaBabble2D01Zone`) where the light
+moved as Mario walked, and of Mario gone in a wall slide there; and asked for the materials to
+be as accurate as they can be and for the traced light to be as impressive as a modern path
+traced game's.
+
+- **The halo.** The heat that shimmers over lava is a two-triangle sheet that shows a copy of
+  the screen, stood across the view, and it was reflected as water is: the light coming back off
+  it met star bits, Mario and the switch again, some way up the picture, and they slid over the
+  ground as the camera moved. What is placed with no turn of its own against the eye is flagged
+  `OVER_THE_VIEW` (`over_the_view` in renderer.rs) and reflects nothing (`reflection`,
+  `find_layer`).
+- **Lava's light.** `given_light` picks one point on the draws that give light of their own
+  (lava, embers) a pixel, out of eight, by the light each would give, with a shadow ray to it:
+  the stone by a sea of lava is lit by all of it, not in specks found by the paths by chance.
+- **The shifting light.** The game slides its main light from one part's set to the next over
+  ten frames as Mario crosses a part's border (the castle's eye-space light 0 went from about
+  (140600, 35397, 129950) to (28369, 70000, 70000)); the shadows swung with it, by 2 to 6.5
+  degrees a frame. The shadows' light is now held still (`hold_sun`, `Trace::sun_turn`): turned
+  with the camera where the game's light keeps still in the world (told by which of the two,
+  the light carried by the camera's turn or left where it was, is much the nearer to where it is
+  now; the camera's turn is the one the largest still draws agree on, `agreed_turn`), kept where
+  it goes with the camera, coming round to the game's own half of the way in two seconds and
+  never more than 0.7 radians from it. Its brightness is the game's. Measured on the castle walk:
+  the game's light turned 2 to 6.5 degrees a frame through each slide, the shadows' 0.00 to 0.16.
+  Shiverburn, where the game's light never turned, is as before.
+- **Mario gone in a wall slide.** Not reproduced: about 40 wall slides and kicks by the brick
+  block of the picture, at 1920x1080 and with placements beside it, all showed Mario and his
+  shadow. A draw placed by a matrix that is not a number is now left out of the scene the rays
+  meet (its corners made NaN in `cs_scene`), as the raster leaves it out, and counted in the
+  `SB4_PT_LOG` log, so that a pose gone wrong cannot hide the rest of the light.
+- **Materials.** GGX's light reflected from facet to facet is given back (`many_bounces`, Kulla
+  and Conty 2017, Turquin 2019: a rough metal a fifth to a half brighter, a stone a few
+  hundredths); a stone's diffuse light keeps what it does not reflect at any roughness
+  (`diffuse_keeps`), and what it reflects where it is too rough to mirror is found along the
+  first path's first ray, weighed by the GGX lobe over that ray's chance (the sheen: no ray of its
+  own); reflections are less in the material map's hollows (`hollows_keep`, Lagarde 2014); a
+  mirror-smooth metal takes no diffuse light from lava or the game's glows, it reflects them;
+  glass reflects a twenty-fifth head on (was 0.08). The game's water and ice keep 0.25, as the
+  game makes a mirror of them (it draws the models turned over under them), which real water (a
+  fiftieth) is not.
+- **Reflections.** A reflection ray that meets lava shows its light, glows and all, and what it
+  meets is lit by lava as what the camera sees is (`light_along`, two points of `given_light`):
+  ice and polished things by lava show it.
+
+Measured (RTX 5090, 1920x1080, DLSS-RR off): the lava level's traced picture 2.22 ms before the
+materials and reflections and 2.31 after (median of 40 frames standing still); the pictures differ
+by 0.9 of 255 on average, on the switch's top, the star bits and the gold ring, which reflect the
+lava now. Not done: light of its own above white for displays that show no more (the user's HDR
+is off; on an HDR display what is over white is shown, see `hdr_gain`); shadows of the game's
+other lights from afar, as they go with the camera on most levels and their shadows would swing
+as it turns, the shifting the user saw (the light from around them is traced, with what hides
+it); a GGX lobe ray for rough surfaces.
+
+Two reports checked, nothing changed:
+
+- **The music fading in onto Starship Mario** is the game's own, not the launcher's (whose music is
+  silent while the game runs) or the output's. Logged in `hle_sound_mix`: the ship's tune
+  (sequence `0x01000073`) starts, is brought to nothing within a tenth of a second, held there
+  for 0.85 s, then raised evenly over about a second, while its fade (`f1`), its own volume and
+  its kind's stay as they were; the sea stream (`0x02000055`) plays at its level from the start.
+  The mix routine works that volume out from the sound's moves, which the game sets.
+- **165 to 44 pictures a second, the game slowed.** The log: "drawing falls behind the game (5.6
+  ms a picture)". The drop to 60 is `Pace::keep_up`, and it is needed: at that same figure
+  (3550x1498 with no upscaling, Cosmic Cove), the game went on at 59.8 to 59.9 frames a second
+  once the frames between were left, the card taking 14.9 ms for each; with them kept (tried,
+  and taken out again), it slowed to 56 to 58. Below 60 the traced picture alone takes more
+  than the time between game frames: about 22 ms at 44, against 8.4 ms in Cosmic Cove at the
+  user's settings. Not found where.
 
 ## Graphics API
 
@@ -2519,8 +2591,9 @@ dark maze), `BigWaterFallGalaxy` and `KoopaJrLv2Galaxy` (Bowser Jr.'s airship), 
 Starship Mario's hub; Vulkan only, as the rest.
 With DLSS as the upscaler, NVIDIA's DLSS Ray Reconstruction denoises the light where it can run
 (a switch under Lighting, on by default); otherwise, and on AMD and Intel cards, the game's own
-denoiser does. Since 17 December surfaces are lit as what they are made of (Lighting: Materials,
-on by default), where the HD texture pack has its material maps: see "Materials" below.
+denoiser does. Since 17 December surfaces are lit as what they are made of, where the HD texture
+pack has its material maps: see "Materials" below. (A switch under Lighting at first, on by
+default; since 18 December always, with no row: the key an older settings file has is ignored.)
 
 **Joined with HDR, the kept scenes and frame generation (15 Dec):** the uber shader's layout keeps
 HDR's interface coverage at binding 17 and has the light traced at 18-20; no scene is kept while
@@ -2906,8 +2979,7 @@ throughout; 2 bounces at their size 59.5; 1920x1080 with DLSS Quality and 2 boun
   taking the pack away), are carried over with the other versions' textures when a pack is
   made again, and are made once the pack is in place: maps that cannot be made are said, and
   are no failed pack. Left: a pack that has no maps yet gets them from `sb4 build` or
-  `sb4-hd-pack maps`, not from the launcher's row, whose Rebuild makes the whole pack again;
-  and the Materials row has no French or Spanish words.
+  `sb4-hd-pack maps`, not from the launcher's row, whose Rebuild makes the whole pack again.
 - **Limits checked**: 4096 + 16 sampled images and 512 + 16 samplers per stage, 42 storage
   buffers, 12 storage images, a storage buffer range of 256 MiB (the geometry arenas are read
   whole).
@@ -3948,6 +4020,78 @@ shows two on one refresh). The frames are therefore spaced `AHEAD_OF_REFRESH` (0
 launcher alone draws, and the screen sets the pace; beside a game (`refreshes_per_frame`) the timer alone holds the
 launcher back, as there is no refresh to wait for between its frames, and the share is a whole number of refreshes.
 Not measured on a screen (see above).
+
+**Frames nobody waited for** (2026-12-18). The launcher lagged while it was used, and in the background beside other
+windows: on this PC the presenting does not wait for the screen (a driver setting), so `Pacer` alone holds the frames back,
+and not every frame is one it asked for. The window library draws one for every move of the mouse, click, wheel notch and
+focus change, and egui asks for one at once while something of its own moves. Each was counted as an interval of the pace:
+the next timed frame was put an interval further off by every one, and came only once the clock had caught up. And egui
+takes the length of the frame it expects (`predicted_dt`, a sixtieth of a second: eframe never sets it) off every wait it is
+asked for, so that any wait under 16.7 ms meant "at once"; the pace had held only because it ran 16.7 ms ahead of the clock.
+Measured with `--frame-log` on the 165 Hz screen (`mode`), a 1280x800 window driven by posted window messages, on a copy of
+the settings and save (`C:\dev\sb4-test\launcher-lag`: `run.py`, `batch.sh`, `table.py`), median / p99 / worst frame interval and
+the share of frames more than one and a half refreshes after the one before, before and after:
+
+| | before | after |
+|---|---|---|
+| in front, idle | 6.01 / 6.41 / 6.5 ms, 0% | 6.02 / 6.13 / 6.4 ms, 0% |
+| in front, mouse moving (1,000 moves a second) | 0.34 / 0.43 / 0.7 ms (2,919 frames a second) | 6.02 / 6.10 / 6.4 ms, 0% |
+| in front, idle after the mouse | no frame for the 8 s that were left | 6.02 / 6.13 / 6.4 ms, 0% |
+| in front, clicks (20 a second) | 6.03 / 21.85 / 21.9 ms, 12% | 6.04 / 6.26 / 6.4 ms, 0% |
+| in front, a slider dragged / the wheel | 1,500 / 2,575 frames a second, then none for 3.8 s and more | 6.02-6.03 / 6.09-6.25 / 6.5 ms, 0% |
+| not in front, seen, mouse over it | 2,991 frames a second, then none for 6 s and more | 6.02 / 6.09 / 6.4 ms, 0% |
+| minimised, and brought back | a look every 233.8 ms; 6.01 / 6.40 / 6.4 ms | every 250.3 ms; 6.01 / 6.40 / 6.5 ms |
+| the screens walked through (`--tour 2`), no input | 1.39 / 6.40 ms, frozen 7.4 s (Audio and Music never drawn) | 6.02 / 6.34 / 6.5 ms, 0% |
+
+By the same arithmetic five seconds of moving the mouse put the next frame about a minute off, until the next input drew
+one. Now (`Pacer::frame`, `LauncherApp::pace`, from `raw_input_hook`, before anything of the frame is drawn) a frame asked for
+ahead of its time waits for it where the refresh is known, is drawn for the time it is then with the pointer where it is then
+(`GetCursorPos`), and the next is an interval after it; the pace is never more than an interval off; and egui is told the
+wait with its `predicted_dt` added back (`ask_for_frame_in`). Where no refresh is known (Linux, macOS, where the presenting
+waits for the screen) a frame for input is drawn as it comes, as before, and no longer puts the timed ones off. Input events
+that come during a wait are taken by the next frame together (eframe asks for a frame for them, `RepaintNext`, which the
+system folds into one paint), so they do not queue up. What started the bursts of the walk through the screens without input
+was not found; they were frames egui or eframe asked for at once, and are no longer counted. Not measured: beside a running
+game (the same code with an interval of two refreshes; the card was in use), a real mouse and keyboard (posted messages
+only; moves injected with `SendInput` drew nothing extra in either build, so whether eframe's frame for raw mouse motion
+anywhere on the screen, `device_event`, did the same is from its code alone), and a window covered all over (a run with a
+frame log is drawn as if seen).
+
+**Still while the game runs** (2026-12-18). While a game it started ran, the launcher went on moving wherever its window
+could be seen (the sky, the logo's bob, the glow round the menu bar), at an even share of the screen's rate. Now nothing
+on it moves then. What only moves (the sky, the logo, the menu bar's pulse, a binding's blink, the note beside the playing
+track) goes by a clock of its own, `Cx::motion` (`sb4_look::ui::set_motion_clock`, set every frame from `Motion` in
+`app.rs`), which stops while the game runs and goes on from where it stopped when it ends, so that nothing jumps; and no
+fade is drawn into the running screen. The game's own settings menu never sets that clock and moves as before. What goes
+by the time and not only moves (a prompt's countdown, a toast's fade-out, the "Saved" mark) still goes by `Cx::time`.
+A window that is seen is then drawn (`Drawing::Still`) for input, paced as beside a game before, and otherwise only for a
+look every 250 ms (`SELDOM_MS`), as a hidden one is: the next track, an HD build's progress, and the game's end where
+nothing wakes the launcher for it (elsewhere than on Windows) come with the next look, which draws the same picture. In
+front with a gamepad connected it waits only 16 ms instead (`still_wait`, `PAD_READ_MS`), drawing the same picture each
+time: the pads are read only in a frame, and a press of A on "Show the game" would otherwise wait up to a quarter of a
+second, or on Linux, where a pad's state is read rather than its presses, not be seen at all if it was shorter (gilrs, on
+Windows and macOS, keeps the presses). On Windows the game's end wakes it at once (`wake_when_ended`), and it asks for its
+next frame straight away. A frame taken up more than an interval late now begins the pace afresh, the next an interval
+after it (`Pacer::frame`): drawn at once, as it was, the next was only drawn over, and the first frame for input after a
+still window's look, which is late by all the time since that, let the one after it through at once too. Measured as
+above, with a stand-in for the game beside the launcher (`fake-game/` in the test folder: no window and no work; it ends
+with 0 when `run.py` says so), started with `--play`, so that the launcher waits on a child process as it does on the game;
+frames a second, median / p99 / worst interval, and snapshots of the window on the screen four a second (`snaps@4`):
+
+| a game running, the window seen | the lag fix alone | held still |
+|---|---|---|
+| in front, idle | 82.6 a second, 12.05 / 12.59 / 12.6 ms; 11 snapshots, all changed (up to 2,155,348 of 2,304,000 pixels) | 4.1 a second, 250.4 / 250.5 / 250.5 ms; 11 snapshots, none changed |
+| mouse moving (1,000 moves a second) | 82.6 a second, 12.05 / 12.57 / 12.6 ms | 82.6 a second, 12.05 / 12.57 / 12.6 ms; the first two frames for it after a look 12.3 ms apart (0.47 and 0.43 ms before the late frame began the pace afresh) |
+| idle after the mouse | 82.4 a second | 3.8 a second, 250.5 / 250.7 / 250.7 ms |
+| not in front, mouse over it; idle after | 82.4; 82.3 a second | 82.4; 4.9 a second |
+| the game ends | 166.7 a second from then | seen 7.1 ms after the stand-in was told to end (it looks every 5 ms); moving from the next frame, 7.0 ms later (it waits for the pace), then 166.6 a second (6.02 / 6.14 / 6.2 ms, none late), every snapshot changed |
+
+The runs of the lag fix again on this build, without a game (in front idle, mouse, clicks, a drag, the wheel; not in front;
+minimised and brought back): 166.5 to 166.8 frames a second, median 6.01 to 6.04 ms, p99 at most 6.43 ms, none late but one
+28.8 ms gap where `unfocus` minimises the window and shows it again, which the build with the lag fix alone has there too.
+Not measured: a real game beside it (its window, and its use of the card); a window covered and uncovered while the game
+runs (a run with a frame log is drawn as if seen); a track change or an HD build while it is still; the reads of a gamepad
+(none was connected: `still pads` in the frame log marks them).
 
 **While the HD pack is built.** The builder's use of the card is what is left, and it is a matter of how long one
 dispatch of the card is: the compositor itself is hardly touched (`DwmFlush` without a window of ours: no gap over
@@ -5901,11 +6045,19 @@ twoxy's port of Dolphin's `RiivolutionParser.cpp`) and `crates/hw/src/mods.rs` (
 - **The launcher's Mods screen** (`launcher/src/mods_page.rs`, Home's fifth line, `--page
   mods`): the folders in `mods/`, each switched on or off for the game's next start (the one
   turned on first wins), the mods folder opened, and GameBanana's list of the game's mods
-  (`gamebanana.rs`, its public `apiv11`, game 6867). A click downloads the mod's first zip
-  that GameBanana's own scan calls clean, from GameBanana's hosts only, checks its MD5, unpacks
-  it (`mod_install.rs`: no names that leave the folder, no links, at most 4 GiB and 50,000
-  files) and installs each Riivolution root in it as a mod, turned on. Rar and 7z archives are
-  refused with what to do instead.
+  (`gamebanana.rs`, its public `apiv11`, game 6867; `--page gamebanana`, `gamebanana:<id>`).
+  Each row has the mod's picture, who made it, its kind and version, likes, views and when it
+  was updated, and Install; a click on the row opens the mod's page: its pictures (Left and
+  Right choose one), what its page says, its files (each installable by itself, or saying why
+  not), where else it is hosted, and its credits. Install downloads the first file that
+  GameBanana's own scan calls clean (zip, 7z or rar, with an MD5, not a placeholder), from
+  GameBanana's hosts only, checks its MD5, unpacks it (`mod_install.rs`: zip itself; 7z and rar
+  by the system's own tar, which is libarchive's bsdtar on Windows 10 and later and macOS,
+  else 7-Zip, unar or unrar, run with no window, from an empty folder, stopped past 4 GiB,
+  50,000 files or 20 minutes; no names that leave the folder, no links) and installs each
+  Riivolution root in it as a mod, turned on, with a `.gamebanana` note of where it came from.
+  Pictures come on four threads, decoded by `image` (JPEG, PNG, WebP) at no more than 1280
+  across. Rows cut by the panel's edges fade into it.
 - `[mods] N of the disc's files replaced by M mods` is said at start.
 
 ## Cutscene skip: looked for, not built

@@ -22,6 +22,7 @@ pub mod pages;
 mod pads;
 pub mod saves;
 pub mod state;
+pub mod trash;
 pub mod ui;
 pub mod updates;
 pub mod vr;

@@ -17,7 +17,7 @@ pub use aes::Aes128;
 pub use container::{Ciso, DiscImage, Wbfs, open_image};
 pub use wia::Wia;
 pub use extract::{ExtractSummary, extract_image, extract_partition, system_files};
-pub use fst::{BootInfo, Fst, FstFile, with_files_moved};
+pub use fst::{BootInfo, Fst, FstFile, sanitize as safe_name, with_files_added, with_files_moved};
 pub use replaced::{replaced, replaced_in, set_replaced};
 pub use wii::{
     CLUSTER_DATA, CLUSTER_SIZE, DiscHeader, PartitionEntry, PartitionInfo, PartitionKind,

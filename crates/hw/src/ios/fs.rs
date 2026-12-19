@@ -26,8 +26,18 @@ use sb4_runtime::Mem;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+/// Where the title's save folder (`/title/…/data`, in lower case) is kept instead, while a mod
+/// that keeps a save of its own is on (Riivolution's `<savegame>`).
+static SAVE_FOLDER: OnceLock<(String, PathBuf)> = OnceLock::new();
+
+/// Keeps the storage's folder `title_data` (`/title/00010000/xxxxxxxx/data`) in `dir` from now
+/// on; once, before the game starts.
+pub fn keep_save_in(title_data: &str, dir: PathBuf) -> bool {
+    SAVE_FOLDER.set((title_data.trim_end_matches('/').to_lowercase(), dir)).is_ok()
+}
 
 /// What the copy a file is written through is called: the file's own name and this.
 pub const WRITING_SUFFIX: &str = ".writing";
@@ -192,14 +202,25 @@ mod ioctl {
 /// Maps a storage path like `/title/00010000/…/data/save.bin` into the host folder. Returns
 /// `None` for anything that would escape it.
 pub fn host_path(root: &Path, path: &str) -> Option<PathBuf> {
-    let mut out = root.to_path_buf();
-    for part in path.split('/').filter(|p| !p.is_empty()) {
-        let safe = part != "." && part != ".." && !part.contains(['\\', ':']);
-        if !safe {
-            return None;
-        }
-        out.push(part);
+    host_path_in(root, path, SAVE_FOLDER.get())
+}
+
+/// [`host_path`], with the title's save folder kept elsewhere where `save` says.
+fn host_path_in(root: &Path, path: &str, save: Option<&(String, PathBuf)>) -> Option<PathBuf> {
+    let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+    if parts.iter().any(|part| *part == "." || *part == ".." || part.contains(['\\', ':'])) {
+        return None;
     }
+    if let Some((folder, dir)) = save {
+        let folder: Vec<&str> = folder.split('/').filter(|p| !p.is_empty()).collect();
+        if parts.len() >= folder.len() && parts.iter().zip(&folder).all(|(a, b)| a.eq_ignore_ascii_case(b)) {
+            let mut out = dir.clone();
+            out.extend(&parts[folder.len()..]);
+            return Some(out);
+        }
+    }
+    let mut out = root.to_path_buf();
+    out.extend(&parts);
     Some(out)
 }
 
@@ -962,5 +983,18 @@ mod tests {
         assert_eq!(host_path(root, "/title/0001/data"), Some(root.join("title").join("0001").join("data")));
         assert_eq!(host_path(root, "/../secret"), None);
         assert_eq!(host_path(root, "/a/c:evil"), None);
+    }
+
+    #[test]
+    fn a_mods_own_save_folder_is_used_for_the_titles_and_nothing_else() {
+        let root = Path::new("nand");
+        let save = ("/title/00010000/53423445/data".to_string(), PathBuf::from("mod").join("save"));
+        let at = |path: &str| host_path_in(root, path, Some(&save));
+        assert_eq!(at("/title/00010000/53423445/data/GameData.bin"), Some(PathBuf::from("mod").join("save").join("GameData.bin")));
+        assert_eq!(at("/title/00010000/53423445/DATA"), Some(PathBuf::from("mod").join("save")));
+        assert_eq!(at("/title/00010000/53423445/content/title.tmd"), Some(root.join("title").join("00010000").join("53423445").join("content").join("title.tmd")));
+        assert_eq!(at("/title/00010000/53423445/data2"), Some(root.join("title").join("00010000").join("53423445").join("data2")));
+        assert_eq!(at("/shared2/sys/SYSCONF"), Some(root.join("shared2").join("sys").join("SYSCONF")));
+        assert_eq!(at("/title/00010000/53423445/data/../../x"), None);
     }
 }

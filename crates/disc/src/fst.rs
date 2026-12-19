@@ -144,8 +144,179 @@ pub fn with_files_moved(data: &[u8], moved: &std::collections::HashMap<usize, (u
     Ok(out)
 }
 
+/// One entry of an FST as it is laid out anew: its name (a place in the names already there, or
+/// new), and a folder's entries or a file's place.
+enum Node {
+    Dir { name: Name, children: Vec<Node> },
+    File { name: Name, offset: u32, size: u32, number: Option<usize> },
+}
+
+enum Name {
+    /// At this offset in the table's names.
+    Old(u32),
+    New(Vec<u8>),
+}
+
+impl Node {
+    fn name<'a>(&'a self, names: &'a [u8]) -> &'a [u8] {
+        let name = match self {
+            Node::Dir { name, .. } | Node::File { name, .. } => name,
+        };
+        match name {
+            Name::Old(at) => {
+                let rest = names.get(*at as usize..).unwrap_or(&[]);
+                &rest[..rest.iter().position(|&c| c == 0).unwrap_or(rest.len())]
+            }
+            Name::New(bytes) => bytes,
+        }
+    }
+}
+
+/// The FST `data` with some files moved, as [`with_files_moved`], and new files added: `added`
+/// holds each one's path from the files' root (`ObjectData/New.arc`), its offset (a multiple of
+/// 4, below 16 GiB) and its size. A folder the path names is made where there is none; one
+/// there is found in any letter case, as the game finds a file (Nintendo's
+/// `DVDConvertPathToEntrynum` compares names so). A new entry goes after its folder's others,
+/// so every file the disc has keeps its name, place and number. Refused: a path where a file is
+/// in the way of a folder, or a folder of a file, or one the table has already.
+pub fn with_files_added(data: &[u8], moved: &std::collections::HashMap<usize, (u64, u32)>, added: &[(String, u64, u32)]) -> Result<Vec<u8>> {
+    if data.len() < 12 {
+        return Err(Error::Format("FST too small".into()));
+    }
+    let total = be32(data, 8) as usize;
+    let names_at = total.checked_mul(12).filter(|&n| n <= data.len() && total > 0).ok_or_else(|| Error::Format(format!("FST entry count {total} does not fit in {} bytes", data.len())))?;
+    let names = &data[names_at..];
+    // The tree as it is, read the way the game walks it.
+    let mut file_number = 0usize;
+    let mut root = Vec::new();
+    // (folder's entries, the index one past its last)
+    let mut stack: Vec<(Vec<Node>, Name, usize)> = Vec::new();
+    let mut i = 1;
+    while i < total {
+        let e = &data[i * 12..i * 12 + 12];
+        let name = Name::Old(be32(e, 0) & 0x00FF_FFFF);
+        if e[0] != 0 {
+            let end = be32(e, 8) as usize;
+            let limit = stack.last().map_or(total, |(_, _, end)| *end);
+            if end <= i || end > limit {
+                return Err(Error::Format(format!("FST directory entry {i} has bad extent")));
+            }
+            if stack.len() > MOST_PATH {
+                return Err(Error::Format("FST folders are too deep to be a disc's".into()));
+            }
+            stack.push((Vec::new(), name, end));
+        } else {
+            let node = Node::File { name, offset: be32(e, 4), size: be32(e, 8), number: Some(file_number) };
+            file_number += 1;
+            stack.last_mut().map_or(&mut root, |(children, _, _)| children).push(node);
+        }
+        i += 1;
+        // Folders that end here are done.
+        while stack.last().is_some_and(|(_, _, end)| i >= *end) {
+            let (children, name, _) = stack.pop().unwrap();
+            let node = Node::Dir { name, children };
+            stack.last_mut().map_or(&mut root, |(children, _, _)| children).push(node);
+        }
+    }
+    // The new files, each in its folder.
+    let same = |a: &[u8], b: &[u8]| a.eq_ignore_ascii_case(b);
+    for (path, offset, size) in added {
+        if offset % 4 != 0 || offset >> 2 > u64::from(u32::MAX) {
+            return Err(Error::Format(format!("offset {offset:#x} cannot be written in an FST")));
+        }
+        let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+        let Some((last, folders)) = parts.split_last() else {
+            return Err(Error::Format(format!("{path:?} names no file")));
+        };
+        if parts.iter().any(|p| p.contains('\0')) || path.len() > MOST_PATH {
+            return Err(Error::Format(format!("{path:?} cannot be a disc's path")));
+        }
+        let mut here = &mut root;
+        for folder in folders {
+            let at = here.iter().position(|n| same(n.name(names), folder.as_bytes()));
+            let at = match at {
+                Some(at) if matches!(here[at], Node::Dir { .. }) => at,
+                Some(_) => return Err(Error::Format(format!("{path}: a file of the disc is where its folder {folder} would be"))),
+                None => {
+                    here.push(Node::Dir { name: Name::New(folder.as_bytes().to_vec()), children: Vec::new() });
+                    here.len() - 1
+                }
+            };
+            let Node::Dir { children, .. } = &mut here[at] else { unreachable!() };
+            here = children;
+        }
+        if here.iter().any(|n| same(n.name(names), last.as_bytes())) {
+            return Err(Error::Format(format!("{path} is on the disc already")));
+        }
+        here.push(Node::File { name: Name::New(last.as_bytes().to_vec()), offset: (offset >> 2) as u32, size: *size, number: None });
+    }
+    // Written out again: the root, then each folder's entries after it.
+    let mut entries: Vec<[u8; 12]> = vec![[0; 12]];
+    let mut new_names: Vec<u8> = names.to_vec();
+    fn put(word: &mut [u8; 12], at: usize, value: u32) {
+        word[at..at + 4].copy_from_slice(&value.to_be_bytes());
+    }
+    fn name_of(name: &Name, new_names: &mut Vec<u8>) -> Result<u32> {
+        match name {
+            Name::Old(at) => Ok(*at),
+            Name::New(bytes) => {
+                let at = new_names.len();
+                if at > 0x00FF_FFFF {
+                    return Err(Error::Format("the FST's names do not fit in 16 MiB".into()));
+                }
+                new_names.extend_from_slice(bytes);
+                new_names.push(0);
+                Ok(at as u32)
+            }
+        }
+    }
+    fn write(nodes: &[Node], parent: usize, entries: &mut Vec<[u8; 12]>, new_names: &mut Vec<u8>, moved: &std::collections::HashMap<usize, (u64, u32)>) -> Result<()> {
+        for node in nodes {
+            let at = entries.len();
+            entries.push([0; 12]);
+            match node {
+                Node::Dir { name, children } => {
+                    let name = name_of(name, new_names)?;
+                    write(children, at, entries, new_names, moved)?;
+                    let end = entries.len() as u32;
+                    let word = &mut entries[at];
+                    put(word, 0, (1 << 24) | name);
+                    put(word, 4, parent as u32);
+                    put(word, 8, end);
+                }
+                Node::File { name, offset, size, number } => {
+                    let name = name_of(name, new_names)?;
+                    let (offset, size) = match number.and_then(|n| moved.get(&n)) {
+                        Some(&(offset, size)) => {
+                            if offset % 4 != 0 || offset >> 2 > u64::from(u32::MAX) {
+                                return Err(Error::Format(format!("offset {offset:#x} cannot be written in an FST")));
+                            }
+                            ((offset >> 2) as u32, size)
+                        }
+                        None => (*offset, *size),
+                    };
+                    let word = &mut entries[at];
+                    put(word, 0, name);
+                    put(word, 4, offset);
+                    put(word, 8, size);
+                }
+            }
+        }
+        Ok(())
+    }
+    write(&root, 0, &mut entries, &mut new_names, moved)?;
+    let count = entries.len() as u32;
+    let root_word = &mut entries[0];
+    put(root_word, 0, (1 << 24) | (be32(data, 0) & 0x00FF_FFFF));
+    put(root_word, 4, be32(data, 4));
+    put(root_word, 8, count);
+    let mut out: Vec<u8> = entries.concat();
+    out.extend_from_slice(&new_names);
+    Ok(out)
+}
+
 /// Makes one path component safe to create on the host (no separators, no traversal).
-fn sanitize(name: &str) -> String {
+pub fn sanitize(name: &str) -> String {
     let cleaned: String = name
         .chars()
         .map(|c| if c.is_control() || r#"\/:*?"<>|"#.contains(c) { '_' } else { c })
@@ -204,6 +375,45 @@ mod tests {
         let paths: Vec<_> = fst.files.iter().map(|f| (f.path.as_str(), f.offset, f.size)).collect();
         assert_eq!(paths, vec![("a/x", 0x400, 10), ("a/y", 0x1_0000_0000, 99), ("z", 0xC00, 30)]);
         assert!(with_files_moved(&data, &std::collections::HashMap::from([(0, (2, 1))])).is_err());
+    }
+
+    #[test]
+    fn added_files_go_into_their_folders_and_the_disc_keeps_its_own() {
+        // root, dir "a" [2..4), file "a/x", file "a/y", file "z"
+        let strings = b"\0a\0x\0y\0z\0";
+        let mut data = Vec::new();
+        data.extend(entry(true, 0, 0, 5));
+        data.extend(entry(true, 1, 0, 4));
+        data.extend(entry(false, 3, 0x100, 10));
+        data.extend(entry(false, 5, 0x200, 20));
+        data.extend(entry(false, 7, 0x300, 30));
+        data.extend_from_slice(strings);
+        // y moved; a new file in "a" (named in other letters), one at the root, and one in two
+        // new folders.
+        let moved = std::collections::HashMap::from([(1, (0x8000, 21)), (2, (0x10000, 31))]);
+        let added = [("A/new.arc".to_string(), 0x20000, 5), ("top.bin".to_string(), 0x28000, 6), ("/b/c/deep.arc".to_string(), 0x30000, 7)];
+        let out = with_files_added(&data, &moved, &added).unwrap();
+        let fst = Fst::parse(&out).unwrap();
+        assert_eq!(fst.dirs, vec!["a", "b", "b/c"]);
+        let paths: Vec<_> = fst.files.iter().map(|f| (f.path.as_str(), f.offset, f.size)).collect();
+        assert_eq!(paths, vec![("a/x", 0x400, 10), ("a/y", 0x8000, 21), ("a/new.arc", 0x20000, 5), ("z", 0x10000, 31), ("top.bin", 0x28000, 6), ("b/c/deep.arc", 0x30000, 7)]);
+        // Every folder's entries end where it says, and each says its parent.
+        let word = |i: usize, at: usize| be32(&out, i * 12 + at);
+        // root, a, a/x, a/y, a/new.arc, z, top.bin, b, b/c, b/c/deep.arc
+        assert_eq!(word(0, 8), 10, "the root counts every entry");
+        assert_eq!((word(1, 4), word(1, 8)), (0, 5), "a: parent root, ends after a/new.arc");
+        assert_eq!((word(7, 4), word(7, 8)), (0, 10), "b");
+        assert_eq!((word(8, 4), word(8, 8)), (7, 10), "b/c: parent b");
+        // The names the disc had are where they were.
+        assert_eq!(&out[10 * 12..10 * 12 + strings.len()], strings);
+        // Nothing added: the same table as moving alone makes.
+        assert_eq!(with_files_added(&data, &moved, &[]).unwrap(), with_files_moved(&data, &moved).unwrap());
+
+        // A file where a folder is wanted, a folder where a file is, a file there already.
+        assert!(with_files_added(&data, &moved, &[("z/inside.arc".into(), 0x8000, 1)]).is_err());
+        assert!(with_files_added(&data, &moved, &[("A".into(), 0x8000, 1)]).is_err());
+        assert!(with_files_added(&data, &moved, &[("a/X".into(), 0x8000, 1)]).is_err());
+        assert!(with_files_added(&data, &moved, &[("a/odd".into(), 0x8001, 1)]).is_err());
     }
 
     #[test]

@@ -143,17 +143,28 @@ impl NavInput {
                 back: i.key_pressed(Key::Escape) || i.key_pressed(Key::Backspace),
             }
         });
+        nav.add_pad(pad);
+        nav
+    }
+
+    /// The gamepad's moves only: while a box is typed into, the keys are the text's.
+    pub fn from_pad(pad: &[Nav]) -> NavInput {
+        let mut nav = NavInput::default();
+        nav.add_pad(pad);
+        nav
+    }
+
+    fn add_pad(&mut self, pad: &[Nav]) {
         for n in pad {
             match n {
-                Nav::Up => nav.up = true,
-                Nav::Down => nav.down = true,
-                Nav::Left => nav.left = true,
-                Nav::Right => nav.right = true,
-                Nav::Select => nav.select = true,
-                Nav::Back => nav.back = true,
+                Nav::Up => self.up = true,
+                Nav::Down => self.down = true,
+                Nav::Left => self.left = true,
+                Nav::Right => self.right = true,
+                Nav::Select => self.select = true,
+                Nav::Back => self.back = true,
             }
         }
-        nav
     }
 
     pub fn any(&self) -> bool {
@@ -174,7 +185,8 @@ pub struct Cx<'a> {
     pub sounds: &'a dyn Sounds,
     /// Interface scale: 1.0 at a 720-point-tall window.
     pub s: f32,
-    /// Seconds since the launcher started.
+    /// Seconds since the launcher started. What only moves (the sky, the logo's bob, a glow's
+    /// pulse) goes by [`Cx::motion`] instead.
     pub time: f64,
     /// Menu moves this frame.
     pub nav: NavInput,
@@ -226,6 +238,25 @@ fn sfx_allowed(kind: Sfx, now: f64) -> bool {
     })
 }
 
+thread_local! {
+    /// The clock what only moves is drawn by, where it is not the screen's own (see
+    /// [`set_motion_clock`]).
+    static MOTION: Cell<Option<f64>> = const { Cell::new(None) };
+}
+
+/// From now on, on this thread, what only moves (the sky, the logo's bob, a glow's pulse) is
+/// drawn as at `time` (seconds), and not by [`Cx::time`]; with none, by `Cx::time` again. The
+/// launcher sets it every frame: it holds it still while the game runs, so that nothing moves
+/// on its window then. The game's own settings menu does not, and moves by its clock.
+pub fn set_motion_clock(time: Option<f64>) {
+    MOTION.with(|motion| motion.set(time));
+}
+
+/// The time what only moves is drawn at, on a screen drawn at `time`.
+fn motion_at(time: f64) -> f64 {
+    MOTION.with(Cell::get).unwrap_or(time)
+}
+
 /// Plays the interface sound of `kind` at `time` (seconds on the clock the screen is drawn by),
 /// unless the look has none or one like it has only just played. For a sound that goes with
 /// something happening to the screen as a whole, where there is no [`Cx`]: a menu popping up.
@@ -245,6 +276,13 @@ pub fn play_sfx(theme: &Theme, sounds: &dyn Sounds, kind: Sfx, time: f64) {
 }
 
 impl Cx<'_> {
+    /// The time what only moves is drawn at: [`Cx::time`], unless [`set_motion_clock`] says
+    /// otherwise. Not for anything that goes by the time (how long a prompt waits, when a
+    /// screen changed): only for the look of what moves by itself.
+    pub fn motion(&self) -> f64 {
+        motion_at(self.time)
+    }
+
     pub fn sfx(&self, kind: Sfx) {
         play_sfx(self.theme, self.sounds, kind, self.time);
     }
@@ -426,6 +464,16 @@ mod tests {
         assert!(nav.down && nav.select && !nav.up && !nav.back);
         assert!(nav.any());
         assert!(!NavInput::default().any());
+    }
+
+    #[test]
+    fn what_only_moves_goes_by_the_motion_clock_where_one_is_set() {
+        // Each test runs on its own thread, so this starts from nothing: the screen's clock.
+        assert_eq!(motion_at(12.5), 12.5);
+        set_motion_clock(Some(3.0));
+        assert_eq!((motion_at(12.5), motion_at(40.0)), (3.0, 3.0));
+        set_motion_clock(None);
+        assert_eq!(motion_at(12.5), 12.5);
     }
 
     #[test]

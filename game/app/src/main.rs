@@ -1445,6 +1445,41 @@ impl Start {
     }
 }
 
+/// Writes the mods' `<memory>` patches into `mem`, each where it says, or, for a search, at the
+/// first place in the first 24 MiB that holds what it looks for (as Dolphin does). One whose
+/// place does not hold the bytes it says it changes is left out, as Riivolution leaves it. How
+/// many were written.
+fn write_mod_memory(mem: Mem) -> usize {
+    const MEM1: (u32, u32) = (0x8000_0000, 0x0180_0000);
+    let patches = sb4_hw::mods::memory();
+    let mut written = 0;
+    for patch in patches {
+        let len = patch.value.len().max(patch.original.len()) as u32;
+        let at = if patch.search {
+            let look = patch.original.as_slice();
+            let all = mem.bytes(MEM1.0, MEM1.1).unwrap_or_default();
+            let step = patch.align.max(1) as usize;
+            (0..all.len().saturating_sub(look.len().max(patch.value.len()) - 1)).step_by(step).find(|&i| all[i..].starts_with(look)).map(|i| MEM1.0 + i as u32)
+        } else {
+            Some(patch.address)
+        };
+        let Some(at) = at.filter(|&at| Mem::is_ram(at, len)) else {
+            eprintln!("[mods] not applied: {}: a memory patch at {:#010x}, which {}", patch.from, patch.address, if patch.search { "looks for bytes the game's memory does not have" } else { "is not in the game's memory" });
+            continue;
+        };
+        if !patch.search && !patch.original.is_empty() && mem.bytes(at, patch.original.len() as u32) != Some(patch.original.as_slice()) {
+            eprintln!("[mods] not applied: {}: a memory patch at {at:#010x}, where the game's memory is not what the patch changes", patch.from);
+            continue;
+        }
+        mem.write_bytes(at, &patch.value);
+        written += 1;
+    }
+    if !patches.is_empty() {
+        eprintln!("[mods] {written} of the mods' {} memory patches written", patches.len());
+    }
+    written
+}
+
 fn main() -> ExitCode {
     // The system's language, for the settings' Automatic, before the game's is chosen.
     sb4_look::read_system_language();
@@ -1610,8 +1645,24 @@ fn main() -> ExitCode {
     }
     let image = boot::BootImage { boot_bin: &boot_bin, bi2_bin: &bi2_bin, fst_bin: &fst_bin, ios_version: ios.unwrap_or(56) };
     boot::setup(mem, &image);
+    // What the mods write into memory before the game starts, as Riivolution does then.
+    let mod_memory = write_mod_memory(mem);
 
     install_functions(&sb4_code::FUNCTIONS);
+    // Code the mods changed or added runs from memory (only when a mod wrote any: without one,
+    // a call to code that was not recompiled ends the game as it always did).
+    if mod_memory > 0 {
+        let text = dol.sections.iter().filter(|s| s.kind == sb4_dol::SectionKind::Text).map(|s| (s.address, dol.section_bytes(s).to_vec())).collect();
+        let program = sb4_interp::Program { functions: &sb4_code::FUNCTIONS, code: &sb4_code::CODE, noreturn: &sb4_code::NORETURN, idle: &sb4_code::IDLE, text };
+        let changed = sb4_interp::install(mem, program);
+        let list: Vec<String> = changed.iter().take(40).map(|a| format!("{a:#010x}")).collect();
+        eprintln!(
+            "[mods] {} of the game's functions changed by the mods run from memory{}{}",
+            changed.len(),
+            if list.is_empty() { String::new() } else { format!(": {}", list.join(" ")) },
+            if changed.len() > list.len() { " …" } else { "" }
+        );
+    }
     // Where a crash ends the game: on the window's thread, as every other end.
     let _ = sb4_hw::EXIT.set(sb4_render::exit);
     // The save as it was is kept before the game replaces it, in the launcher's folder of

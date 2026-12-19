@@ -50,13 +50,19 @@ Options for timing the launcher's frames (development):
 
 Options for scripted screenshots:
   --screenshot <file.png>        save a picture of the window, then quit
-  --page <name>                  open on a screen: home, files, music, mods, updates, settings, or a
+  --page <name>                  open on a screen: home, files, music, mods, gamebanana (the Mods
+                                 screen's GameBanana list; gamebanana:<id>, a mod's page on it;
+                                 gamebanana:search=<words>, the list searched for them;
+                                 mods:uninstall=<folder>, asking whether to uninstall one),
+                                 updates, settings, or a
                                  settings page: display, graphics, audio, controls, vr; or
                                  playing, the screen shown while the game runs (without
                                  starting it)
   --updates-state <name>         show the Updates screen in a state that is hard to reach:
                                  uptodate, norelease, available, changes, checking, updating,
                                  done, failed, offline, signin, interrupted, notcheckout
+  --mods-state installing:<id>   show the Mods screen with GameBanana's mod <id> being
+                                 installed, 40% in (it never ends)
   --hd-state <name>              show the HD texture pack's rows (on the Graphics page and the
                                  Updates screen) in a state that is hard to reach: none,
                                  installed, older, partial, partial-size, replacing, tool,
@@ -136,6 +142,20 @@ fn run() -> Result<(), String> {
                 let name = value(&mut i, "--page")?;
                 if name.eq_ignore_ascii_case("playing") {
                     options.pretend_running = true;
+                } else if let Some(words) = name.get(..18).filter(|p| p.eq_ignore_ascii_case("gamebanana:search=")).map(|_| &name[18..]) {
+                    // GameBanana's list searched.
+                    options.page = Some((Screen::Mods, None));
+                    options.gamebanana = Some(None);
+                    options.gamebanana_search = Some(words.to_string());
+                } else if let Some(folder) = name.get(..15).filter(|p| p.eq_ignore_ascii_case("mods:uninstall=")).map(|_| &name[15..]) {
+                    // The installed mods, asking whether to uninstall one.
+                    options.page = Some((Screen::Mods, None));
+                    options.mods_uninstall = Some(folder.to_string());
+                } else if let Some(id) = name.to_ascii_lowercase().strip_prefix("gamebanana") {
+                    // GameBanana's list, or (`gamebanana:<id>`) one mod's page on it.
+                    let id = id.strip_prefix(':').map(|id| id.parse::<u64>().map_err(|_| format!("unknown page `{name}`"))).transpose()?;
+                    options.page = Some((Screen::Mods, None));
+                    options.gamebanana = Some(id);
                 } else {
                     options.page = Some(
                         Screen::from_name(&name).ok_or_else(|| format!("unknown page `{name}`"))?,
@@ -144,6 +164,7 @@ fn run() -> Result<(), String> {
             }
             "--updates-state" => options.pretend_update = Some(value(&mut i, "--updates-state")?),
             "--hd-state" => options.pretend_hd = Some(value(&mut i, "--hd-state")?),
+            "--mods-state" => options.pretend_mods = Some(value(&mut i, "--mods-state")?),
             "--version-state" => options.pretend_version = Some(value(&mut i, "--version-state")?),
             flag @ ("--check-updates" | "--install-update") => update_run = Some(flag == "--install-update"),
             "--frame-log" => options.frame_log = Some(PathBuf::from(value(&mut i, "--frame-log")?)),

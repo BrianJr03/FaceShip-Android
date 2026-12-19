@@ -2,7 +2,7 @@
 //! the real drawing code run with a look loaded from a game-shaped folder of test patterns, and
 //! checks what the clicks and keys did to the settings.
 
-use crate::app::{draw_frame, interface_scale};
+use crate::app::{Motion, draw_frame, interface_scale, move_on};
 use crate::assets::{ThemeOverrides, load};
 use crate::audio::Audio;
 use crate::capture::Pads;
@@ -19,6 +19,7 @@ use sb4_settings::{
 use std::cell::Cell;
 use std::path::PathBuf;
 
+mod mods;
 mod versions;
 
 /// Tall enough that every page fits without scrolling, so every control can be clicked.
@@ -34,6 +35,8 @@ struct Harness {
     audio: Audio,
     pads: Pads,
     time: f64,
+    /// The clock what only moves goes by, as the window keeps it.
+    motion: Motion,
     last_hovered: Option<Id>,
     /// The game-shaped folder the look was loaded from; also a valid "extracted game".
     game: PathBuf,
@@ -74,6 +77,7 @@ impl Harness {
             audio: Audio::new("", true),
             pads: Pads::new(),
             time: 1.0,
+            motion: Motion::default(),
             last_hovered: None,
             game,
         };
@@ -91,6 +95,16 @@ impl Harness {
     /// Runs one frame of the interface with the given input events and returns how many shapes
     /// it drew.
     fn frame_at(&mut self, screen: Rect, events: Vec<Event>) -> usize {
+        self.run_at(screen, events).shapes.len()
+    }
+
+    /// Runs one frame with no input and says everything it drew, where and how.
+    fn drawn(&mut self) -> String {
+        format!("{:?}", self.run_at(SCREEN, vec![]).shapes)
+    }
+
+    /// Runs one frame of the interface with the given input events.
+    fn run_at(&mut self, screen: Rect, events: Vec<Event>) -> egui::FullOutput {
         self.time += 1.0 / 60.0;
         let input = egui::RawInput {
             screen_rect: Some(screen),
@@ -102,6 +116,8 @@ impl Harness {
         self.state.update_capture(self.time, &[], &mut self.pads);
         // (As the window does each frame.)
         self.state.tick_hd(self.time);
+        self.state.poll_mods();
+        move_on(&mut self.motion, &mut self.state, self.time, self.theme.world_count(), false);
         let Harness {
             ctx,
             state,
@@ -120,7 +136,7 @@ impl Harness {
                     sounds: audio,
                     s: interface_scale(screen),
                     time: *time,
-                    nav: NavInput::read(ctx, &[]),
+                    nav: if state.typing_search() { NavInput::default() } else { NavInput::read(ctx, &[]) },
                     last_hovered: *last_hovered,
                     hovered: Cell::new(None),
                 },
@@ -132,7 +148,7 @@ impl Harness {
             hovered = cx.hovered.get();
         });
         self.last_hovered = hovered;
-        output.shapes.len()
+        output
     }
 
     fn frame(&mut self, events: Vec<Event>) -> usize {
@@ -207,7 +223,7 @@ impl Harness {
 
     fn open_settings(&mut self, tab: Tab) {
         if self.state.screen != Screen::Settings {
-            self.click(Id::new("home_menu").with(2usize));
+            self.click(Id::new("home_menu").with(3usize));
         }
         let index = crate::state::settings_tabs().iter().position(|t| *t == tab).unwrap();
         self.click(Id::new("settings_menu").with(index));
@@ -230,16 +246,21 @@ fn home_menu_opens_the_right_screens() {
     assert_eq!(h.state.screen, Screen::Files);
     h.click(Id::new("files_menu").with(7usize));
     assert_eq!(h.state.screen, Screen::Home);
+    // Mods is under Game Files.
     h.click(home(2));
+    assert_eq!(h.state.screen, Screen::Mods);
+    h.click(Id::new("mods_menu").with(3usize));
+    assert_eq!(h.state.screen, Screen::Home);
+    h.click(home(3));
     assert_eq!((h.state.screen, h.state.tab), (Screen::Settings, Tab::Display));
     // Back comes after the pages.
     h.click(Id::new("settings_menu").with(crate::state::settings_tabs().len()));
     assert_eq!(h.state.screen, Screen::Home);
-    h.click(home(3));
+    h.click(home(4));
     assert_eq!(h.state.screen, Screen::Music);
     h.click(Id::new("music_menu").with(2usize));
     assert_eq!(h.state.screen, Screen::Home);
-    h.click(home(4));
+    h.click(home(2));
     assert_eq!(h.state.screen, Screen::Mods);
     h.click(Id::new("mods_menu").with(3usize));
     assert_eq!(h.state.screen, Screen::Home);
@@ -256,14 +277,40 @@ fn home_menu_opens_the_right_screens() {
     assert!(h.state.want_quit);
 }
 
+/// While the game runs nothing on the window moves, frame after frame as the window draws them
+/// (`move_on` in app.rs): the sky, the logo, a glow's pulse, and no fade into the running screen.
+/// When it ends, the screen moves again.
+#[test]
+fn nothing_moves_on_the_window_while_the_game_runs() {
+    let mut h = Harness::new("still");
+    // The home screen moves: the sky drifts, the logo bobs, the menu bar's glow pulses.
+    let before = h.drawn();
+    assert_ne!(h.drawn(), before, "the home screen moves");
+    // The game starts, as Play starts it: the running screen comes up, at once.
+    h.state.game_running = true;
+    h.state.screen_changed = h.time;
+    let first = h.drawn();
+    // A second and a half later it is drawn just as it was.
+    for _ in 0..90 {
+        h.frame(vec![]);
+    }
+    assert!(h.drawn() == first, "something moved while the game ran");
+    // The game ends: the screen moves again.
+    h.state.game_running = false;
+    h.frame(vec![]);
+    let after = h.drawn();
+    assert_ne!(h.drawn(), after, "the screen moves again after the game");
+}
+
 #[test]
 fn the_keys_move_through_menus_and_pages() {
     let mut h = Harness::new("keys");
     h.pointer_away();
-    // Home: Down twice is Settings; Enter opens it.
+    // Home: Down three times is Settings (past Game Files and Mods); Enter opens it.
     h.key(Key::ArrowDown);
     h.key(Key::ArrowDown);
-    assert_eq!(h.state.cursors[0], 2);
+    h.key(Key::ArrowDown);
+    assert_eq!(h.state.cursors[0], 3);
     h.key(Key::Enter);
     assert_eq!(h.state.screen, Screen::Settings);
 
@@ -1147,6 +1194,8 @@ fn home_says_when_an_update_is_there() {
 fn the_keys_open_and_pick_from_lists() {
     let mut h = Harness::new("keys-list");
     h.pointer_away();
+    // Settings: past Game Files and Mods.
+    h.key(Key::ArrowDown);
     h.key(Key::ArrowDown);
     h.key(Key::ArrowDown);
     h.key(Key::Enter);
@@ -1376,10 +1425,8 @@ fn path_tracing_is_offered_where_a_card_traces_rays() {
     assert!(h.state.settings.graphics.path_tracing);
     h.click(Id::new("path_tracing_bounces").with(3usize));
     assert_eq!(h.state.settings.graphics.path_tracing_bounces, 4);
-    // (Materials: on unless turned off.)
-    assert!(h.state.settings.graphics.path_tracing_materials);
-    h.click(Id::new("path_tracing_materials").with(0usize));
-    assert!(!h.state.settings.graphics.path_tracing_materials);
+    // (Materials are always on: there is no row for them.)
+    assert!(h.ctx.read_response(Id::new("path_tracing_materials").with(0usize)).is_none(), "no Materials row");
     h.click(Id::new("path_tracing").with(0usize));
     assert!(!h.state.settings.graphics.path_tracing);
     // DLSS Ray Reconstruction denoises it where DLSS is offered (on by default, for DLSS).
@@ -1660,7 +1707,7 @@ fn controls_page_binds_clears_and_resets() {
 #[test]
 fn music_screen_switches_tracks_and_remembers_them() {
     let mut h = Harness::new("music");
-    h.click(Id::new("home_menu").with(3usize));
+    h.click(Id::new("home_menu").with(4usize));
     assert_eq!(h.state.screen, Screen::Music);
 
     h.click(Id::new(("track", 1usize)));
@@ -1798,7 +1845,7 @@ fn bar_on(h: &Harness, menu: &str) -> Option<usize> {
 #[test]
 fn the_pointer_lights_menu_items_without_turning_pages() {
     let mut h = Harness::new("hover");
-    h.click(Id::new("home_menu").with(2usize));
+    h.click(Id::new("home_menu").with(3usize));
     assert_eq!((h.state.screen, h.state.tab), (Screen::Settings, Tab::Display));
     let menu = |i: usize| Id::new("settings_menu").with(i);
 
@@ -1882,7 +1929,7 @@ fn a_menus_bar_stays_where_the_pointer_left_it() {
     h.state.want_quit = false;
 
     // A screen left and opened again has its bar on its cursor, not where the pointer was.
-    h.click(item(3));
+    h.click(item(4));
     assert_eq!(h.state.screen, Screen::Music);
     h.hover(Id::new("music_menu").with(1usize));
     h.pointer_away();
@@ -1982,6 +2029,8 @@ fn the_scroll_bar_handle_follows_the_pointer() {
 fn going_into_a_page_with_the_keys_changes_no_setting() {
     let mut h = Harness::new("enter_page");
     h.pointer_away();
+    // Settings: past Game Files and Mods.
+    h.key(Key::ArrowDown);
     h.key(Key::ArrowDown);
     h.key(Key::ArrowDown);
     h.key(Key::Enter);
@@ -2323,7 +2372,9 @@ fn a_consoles_locked_save_is_opened_once_the_players_key_file_is_chosen() {
 /// measure text in the game's own font: the test folder's block font is much wider than it, so
 /// text can only be measured against its room in the real one.
 fn extracted_game() -> Option<GameDir> {
-    GameDir::locate(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../extracted"))
+    // (`SB4_TEST_GAME`: an extracted game elsewhere than the checkout.)
+    let folder = std::env::var_os("SB4_TEST_GAME").map(PathBuf::from).unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../extracted"));
+    GameDir::locate(&folder)
 }
 
 /// The launcher's window sizes: its smallest, the size it opens at, and screens from 16:9 to
@@ -2447,6 +2498,7 @@ fn sweep_launcher(h: &mut Harness) -> Vec<Short> {
             h.state.screen = screen;
             found.extend(watched(h, size, &format!("{screen:?}")));
         }
+        found.extend(mods::sweep(h, size));
         h.state.game_running = true;
         found.extend(watched(h, size, "Playing now"));
         h.state.game_running = false;
@@ -2950,6 +3002,8 @@ fn every_text_shows_in_full_at_every_window_size() {
         "Build the game for the European version?",
         "Game built for another version: Play changes it",
         "Change Version",
+        "GameBanana Page",
+        "Starlight Remix",
         "Close while the game is built?",
         "This version of the game has one language.",
     ] {

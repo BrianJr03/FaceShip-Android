@@ -8,6 +8,7 @@ sb4-code = { path = "../code/table" }
 sb4-runtime = { path = "../../crates/runtime" }
 sb4-dol = { path = "../../crates/dol" }
 sb4-hw = { path = "../../crates/hw" }
+sb4-interp = { path = "../../crates/interp" }
 sb4-hd = { path = "../../crates/hd" }
 sb4-formats = { path = "../../crates/formats" }
 sb4-render = { path = "../../crates/render" }

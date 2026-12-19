@@ -20,4 +20,4 @@ pub mod table;
 pub use cpu::{Cpu, Registers};
 pub use mem::Mem;
 pub use ps::Ps;
-pub use table::{GuestFn, install_functions, lookup_function};
+pub use table::{GuestFn, Interpreter, MOST_FUNCTIONS, install_functions, install_interpreter, interp_redirect, interpreter, lookup_function, mark_patched, patched};

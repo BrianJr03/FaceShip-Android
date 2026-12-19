@@ -53,6 +53,9 @@ pub struct GenStats {
     pub hooked: usize,
 }
 
+/// The most functions the runtime keeps a bit for (`sb4_runtime::MOST_FUNCTIONS`).
+const MOST_FUNCTIONS: usize = 1 << 16;
+
 macro_rules! w {
     ($out:expr, $($arg:tt)*) => { write!($out, $($arg)*).unwrap() };
 }
@@ -313,7 +316,10 @@ impl FnGen<'_> {
             Eciwx | Ecowx => self.unimplemented(out, ins, "external control"),
 
             // ---- cache --------------------------------------------------------------------
-            Dcbf | Dcbi | Dcbst | Dcbt | Dcbtst | Icbi => {}
+            Dcbf | Dcbi | Dcbst | Dcbt | Dcbtst => {}
+            // Code written over (by a mod that loads code as the game runs) is run from memory
+            // from then on: the runtime is told.
+            Icbi => w!(out, "c.icbi({ea_x});"),
             Dcbz | DcbzL => w!(out, "c.mem.zero_block({ea_x});"),
 
             // ---- integer loads ------------------------------------------------------------
@@ -578,7 +584,8 @@ impl FnGen<'_> {
         code
     }
 
-    fn function(&mut self, f: &Function, out: &mut String) {
+    /// `f`, the `number`th function of the table.
+    fn function(&mut self, f: &Function, number: usize, out: &mut String) {
         self.index = f.blocks.iter().enumerate().map(|(i, b)| (b.start, i)).collect();
         self.uses_blocks = false;
 
@@ -612,6 +619,10 @@ impl FnGen<'_> {
             name = format!("orig_{name}");
         }
         w!(out, "\n#[unsafe(no_mangle)]\npub fn {name}(c: &mut Cpu) {{");
+        if !self.config.hooks.contains_key(&f.entry) {
+            // A function whose code a mod changed runs from memory (a hooked one stays the hook).
+            w!(out, "\n    if sb4_runtime::patched({number}) && sb4_runtime::interp_redirect(c, {:#x}) {{ return; }}", f.entry);
+        }
         if f.blocks.len() == 1 && !self.uses_blocks {
             // Straight-line function: no dispatch loop needed.
             out.push_str(&arms[0].replace("\n            ", "\n    "));
@@ -676,6 +687,11 @@ fn part_name(i: usize) -> String {
 /// Generates the code crates and the function-table crate under `out_dir`.
 pub fn generate(analysis: &Analysis, entry_point: u32, out_dir: &Path, options: &Options) -> io::Result<GenStats> {
     let mut stats = GenStats { functions: analysis.functions.len(), ..GenStats::default() };
+    // (The runtime keeps one bit for each, `sb4_runtime::MOST_FUNCTIONS`.)
+    if analysis.functions.len() > MOST_FUNCTIONS {
+        return Err(io::Error::other(format!("{} functions, more than the runtime's {MOST_FUNCTIONS}", analysis.functions.len())));
+    }
+    let number: HashMap<u32, usize> = analysis.functions.iter().enumerate().map(|(i, f)| (f.entry, i)).collect();
 
     // Split functions (already in address order) into parts of roughly equal instruction count.
     let total: u64 = analysis.functions.iter().map(|f| f.instruction_count() as u64).sum();
@@ -714,7 +730,7 @@ pub fn generate(analysis: &Analysis, entry_point: u32, out_dir: &Path, options: 
                 stats: &mut stats,
                 uses_blocks: false,
             };
-            generator.function(f, &mut body);
+            generator.function(f, number[&f.entry], &mut body);
         }
 
         let mut source = String::with_capacity(body.len() + 4096);
@@ -775,6 +791,43 @@ pub fn generate(analysis: &Analysis, entry_point: u32, out_dir: &Path, options: 
         w!(table, "    ({:#x}, sb4_code_{}::{}),\n", f.entry, part_name(owner[&f.entry]), options.region.function_name(f.entry));
     }
     table.push_str("];\n");
+
+    // For the interpreter, which runs code a mod changed: where each function's code is, and
+    // the branches the recompiled code treats as more than branches.
+    let mut code: Vec<(u32, u32, usize)> = Vec::new();
+    for (i, f) in analysis.functions.iter().enumerate() {
+        // A hooked function is always the hook, however it is reached: never run from memory.
+        if options.config.hooks.contains_key(&f.entry) {
+            continue;
+        }
+        let mut ranges: Vec<(u32, u32)> = Vec::new();
+        for block in &f.blocks {
+            match ranges.last_mut() {
+                Some(last) if last.1 == block.start => last.1 = block.end,
+                _ => ranges.push((block.start, block.end)),
+            }
+        }
+        code.extend(ranges.into_iter().map(|(start, end)| (start, end, i)));
+    }
+    code.sort_unstable();
+    w!(
+        table,
+        "\n/// Where each function's code is: from, up to, and its place in `FUNCTIONS`, by where it starts.\n/// (Code may be more than one function's.)\npub static CODE: [(u32, u32, u32); {}] = [\n",
+        code.len()
+    );
+    for (start, end, i) in &code {
+        w!(table, "    ({start:#x}, {end:#x}, {i}),\n");
+    }
+    table.push_str("];\n");
+    let list = |table: &mut String, doc: &str, name: &str, set: &BTreeSet<u32>| {
+        w!(table, "\n/// {doc}\npub static {name}: [u32; {}] = [", set.len());
+        for addr in set {
+            w!(table, "{addr:#x}, ");
+        }
+        table.push_str("];\n");
+    };
+    list(&mut table, "Calls after which the recompiled code returns: their callee does not come back.", "NORETURN", &options.config.noreturn);
+    list(&mut table, "Branches of loops that only wait for an interrupt.", "IDLE", &options.config.idle);
 
     let mut manifest = format!(
         "[package]\nname = \"sb4-code\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lib]\ndoctest = false\ntest = false\n\n[dependencies]\nsb4-runtime = {{ path = \"{}\" }}\n",

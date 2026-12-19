@@ -3,7 +3,9 @@
 //! then every frame adds a line (seconds since the start, milliseconds since the last frame began,
 //! milliseconds the frame's own work took on the drawing thread, the screen shown, how long a
 //! refresh of the screen was taken to be (milliseconds, 0 for none) and who said so, and which parts
-//! of the work took half a millisecond or more; and the frame's time of day in milliseconds since 1970, to
+//! of the work took half a millisecond or more, with `held=` for how long a frame that was asked
+//! for ahead of its time waited first and `still` for one drawn while the game runs, when nothing
+//! moves (`still pads` where the next waits only as long as a read of the gamepads); and the frame's time of day in milliseconds since 1970, to
 //! lay beside other programs' logs), written in batches so that the writing is not a
 //! cost of its own. `--tour <seconds>` walks the screens
 //! unattended, so that every one can be timed on a window nobody touches.
@@ -50,6 +52,22 @@ impl FrameLog {
     pub fn refresh(&mut self, period: Option<f64>, from: &'static str) {
         self.period_ms = period.map_or(0.0, |p| p * 1000.0);
         self.period_from = from;
+    }
+
+    /// Notes a word about how the frame was drawn among its parts.
+    pub fn mark(&mut self, word: &str) {
+        self.parts.push_str(word);
+        self.parts.push(' ');
+    }
+
+    /// The frame was held back this long before it began, because it was asked for ahead of its
+    /// time: noted among the parts as `held=`, from a tenth of a millisecond.
+    pub fn held(&mut self, hold: Duration) {
+        let ms = hold.as_secs_f64() * 1000.0;
+        if ms >= 0.1 {
+            use std::fmt::Write as _;
+            let _ = write!(self.parts, "held={ms:.1} ");
+        }
     }
 
     /// A part of the frame's work, named, has ended: it began where the last one ended.

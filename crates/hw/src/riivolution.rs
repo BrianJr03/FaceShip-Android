@@ -6,10 +6,11 @@
 //! that file every option takes its first choice: turning a mod on means playing it.
 //!
 //! What is applied: `<file disc= external=>` and `<folder disc= external= recursive=>` that
-//! replace whole files the disc has. Not applied, and said in the log: parts of a file
-//! (`offset`, `fileoffset`, `length`), files the disc does not have (`create`), patches to the
-//! game's memory (`<memory>`: the game is native code here, not the disc's) and saves
-//! (`<savegame>`). Most of the game's mods replace files, which is all they need.
+//! replace whole files the disc has, or add ones it does not have (`create`, for a path from
+//! the disc's root, as Dolphin does); `<memory>` patches, written into the game's memory
+//! before it starts (code they change runs in [`crate::mods`]'s interpreter: see there); and
+//! `<savegame>`, a save of the mod's own in its folder. Not applied, and said in the log: parts
+//! of a file (`offset`, `fileoffset`, `length`), a whole `main.dol`, and Ocarina hooks.
 //!
 //! The reading of the XML follows twoxy's `runtime/include/hle/riivolution_contract.h`
 //! (github.com/adriadam10/twoxy, GPL-3.0, commit ec226e8), itself a port of Dolphin's
@@ -27,11 +28,43 @@ pub struct Replacement {
     pub host: PathBuf,
 }
 
-/// What the mods given replace, the last one first where two replace the same file, and what
-/// of them could not be applied, in words for the log.
+/// A write into the game's memory before it starts (Riivolution's `<memory>`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Memory {
+    /// Where (`offset | 0x80000000`); with `search`, ignored.
+    pub address: u32,
+    pub value: Vec<u8>,
+    /// Written only where memory holds these bytes (none: always). With `search`, what is
+    /// looked for.
+    pub original: Vec<u8>,
+    /// Look for `original` in memory, a step of `align` at a time, and write at the first
+    /// place it is found.
+    pub search: bool,
+    pub align: u32,
+    /// The mod and patch it is of, for the log.
+    pub from: String,
+}
+
+/// A mod's save of its own: the folder the game's save is kept in while the mod is on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SaveFolder {
+    pub dir: PathBuf,
+    /// Copy the player's save there first, when the folder has none yet.
+    pub clone: bool,
+    pub from: String,
+}
+
+/// What the mods given replace (the first winning where two replace the same file), the files
+/// they add, the memory they change and the save they keep, and what of them could not be
+/// applied, in words for the log.
 #[derive(Debug, Default)]
 pub struct Applied {
     pub replacements: Vec<Replacement>,
+    /// Files the disc does not have: `disc` from the files' root, without a leading `/`.
+    pub additions: Vec<Replacement>,
+    /// In the order to write them: where two write the same place, the first mod's last.
+    pub memory: Vec<Memory>,
+    pub save: Option<SaveFolder>,
     pub skipped: Vec<String>,
 }
 
@@ -41,7 +74,26 @@ struct Patch {
     root: String,
     files: Vec<FilePatch>,
     folders: Vec<FolderPatch>,
+    memory: Vec<MemoryPatch>,
+    saves: Vec<SavePatch>,
     others: Vec<String>,
+}
+
+#[derive(Debug, Default, Clone)]
+struct MemoryPatch {
+    offset: u32,
+    value: String,
+    valuefile: String,
+    original: String,
+    ocarina: bool,
+    search: bool,
+    align: u32,
+}
+
+#[derive(Debug, Default, Clone)]
+struct SavePatch {
+    external: String,
+    clone: bool,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -170,6 +222,17 @@ fn parse(xml: &str) -> Option<Disc> {
                             create: flag(item, "create", false),
                             recursive: flag(item, "recursive", true),
                         }),
+                        "memory" => patch.memory.push(MemoryPatch {
+                            offset: item.attribute("offset").and_then(number).unwrap_or(0),
+                            value: text("value"),
+                            valuefile: text("valuefile"),
+                            original: text("original"),
+                            ocarina: flag(item, "ocarina", false),
+                            search: flag(item, "search", false),
+                            align: item.attribute("align").and_then(number).unwrap_or(1),
+                        }),
+                        // (Riivolution's default is to copy the player's save in.)
+                        "savegame" => patch.saves.push(SavePatch { external: text("external"), clone: flag(item, "clone", true) }),
                         other => patch.others.push(other.to_string()),
                     }
                 }
@@ -239,6 +302,13 @@ fn chosen(disc: &Disc, game_id: &str) -> Vec<Patch> {
             for folder in &mut patch.folders {
                 folder.disc = fill(&folder.disc, &values);
                 folder.external = fill(&folder.external, &values);
+            }
+            // (As Dolphin: not in a memory patch's value or original.)
+            for memory in &mut patch.memory {
+                memory.valuefile = fill(&memory.valuefile, &values);
+            }
+            for save in &mut patch.saves {
+                save.external = fill(&save.external, &values);
             }
             out.push(patch);
         }
@@ -323,6 +393,37 @@ fn found_in(dir: &Path, rest: &[std::path::Component]) -> Option<PathBuf> {
     })
 }
 
+/// Bytes as Riivolution writes them in `value` and `original`: hexadecimal, two digits a byte,
+/// `0x` before them or not. `None` for anything else.
+fn hex(text: &str) -> Option<Vec<u8>> {
+    let text = text.trim();
+    let text = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")).unwrap_or(text);
+    if text.len() % 2 != 0 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok()).collect()
+}
+
+/// The largest file a memory patch writes: the code mods load is a few hundred kilobytes.
+const MOST_VALUE: u64 = 16 << 20;
+
+/// The files a mod adds, by their path in lower case: the path as written, and the mod's file.
+type Added = HashMap<String, (String, PathBuf)>;
+
+/// A new file `target` (from the disc's root, a `/` before it) of `host`, for the mod `name`.
+fn add(added: &mut Added, skipped: &mut Vec<String>, name: &str, target: &str, host: PathBuf) {
+    let path: Vec<&str> = target.split('/').filter(|p| !p.is_empty()).collect();
+    // The game is given the path as the disc's table holds it, and the files of the disc are
+    // looked up by their names made safe for the host's folders: a name that would change so
+    // is not added.
+    if path.is_empty() || path.iter().any(|p| sb4_disc::safe_name(p) != *p) {
+        skipped.push(format!("{name}: new file {target}, whose name cannot be a disc's here"));
+        return;
+    }
+    let path = path.join("/");
+    added.insert(path.to_lowercase(), (path, host));
+}
+
 /// The disc's files, found as Riivolution finds the file a patch names.
 struct DiscFiles<'a> {
     /// By the whole path, in lower case.
@@ -370,9 +471,11 @@ pub fn apply(mods: &[PathBuf], game_id: &str, disc_files: &[String]) -> Applied 
     let mut applied = Applied::default();
     let disc_files = DiscFiles::new(disc_files, &mut applied.skipped);
     let mut chosen_by_disc: HashMap<String, PathBuf> = HashMap::new();
+    let mut added: Added = HashMap::new();
     // Later mods first, so that earlier ones overwrite what they replace.
     for sd_root in mods.iter().rev() {
         let name = sd_root.file_name().map_or_else(|| sd_root.display().to_string(), |n| n.to_string_lossy().into_owned());
+        let mut mod_save: Option<SaveFolder> = None;
         let xml_dir = on_disk(&sd_root.join("riivolution"));
         let config = small_text(&on_disk(&xml_dir.join("config").join(format!("{}.xml", game_id.get(..4).unwrap_or(game_id))))).and_then(|text| parse_config(&text));
         let mut xmls: Vec<PathBuf> = std::fs::read_dir(&xml_dir)
@@ -425,6 +528,40 @@ pub fn apply(mods: &[PathBuf], game_id: &str, disc_files: &[String]) -> Applied 
                 for other in &patch.others {
                     applied.skipped.push(format!("{name}: <{other}> in patch {}", patch.id));
                 }
+                for memory in &patch.memory {
+                    let from = format!("{name}: patch {}", patch.id);
+                    if memory.ocarina {
+                        applied.skipped.push(format!("{from}: an Ocarina hook <memory ocarina> at {:#x}", memory.offset));
+                        continue;
+                    }
+                    let value = if memory.valuefile.is_empty() {
+                        hex(&memory.value)
+                    } else {
+                        let file = inside(sd_root, &patch_root, &memory.valuefile).map(|p| on_disk(&p));
+                        file.filter(|f| std::fs::symlink_metadata(f).is_ok_and(|m| m.is_file() && m.len() <= MOST_VALUE)).and_then(|f| std::fs::read(f).ok())
+                    };
+                    let original = if memory.original.is_empty() { Some(Vec::new()) } else { hex(&memory.original) };
+                    match (value, original) {
+                        (Some(value), Some(original)) if !value.is_empty() && (memory.offset != 0 || memory.search) => {
+                            if memory.search && (original.is_empty() || memory.align == 0) {
+                                applied.skipped.push(format!("{from}: a search with nothing to look for"));
+                                continue;
+                            }
+                            applied.memory.push(Memory { address: memory.offset | 0x8000_0000, value, original, search: memory.search, align: memory.align.max(1), from: from.clone() });
+                        }
+                        (None, _) if !memory.valuefile.is_empty() => applied.skipped.push(format!("{from}: <memory> file {} is not in the mod", memory.valuefile)),
+                        _ => applied.skipped.push(format!("{from}: <memory> at {:#x} with no value it can write", memory.offset)),
+                    }
+                }
+                // A mod's first save of its own is the one kept (as Dolphin).
+                if let Some(save) = patch.saves.first() {
+                    match inside(sd_root, &patch_root, &save.external).map(|p| on_disk(&p)) {
+                        Some(dir) if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_symlink()) && dir != *sd_root => {
+                            mod_save.get_or_insert(SaveFolder { dir, clone: save.clone, from: format!("{name}: patch {}", patch.id) });
+                        }
+                        _ => applied.skipped.push(format!("{name}: <savegame> {}, which is not a folder in the mod", save.external)),
+                    }
+                }
                 for file in &patch.files {
                     let Some(host) = inside(sd_root, &patch_root, &file.external).map(|p| on_disk(&p)) else {
                         applied.skipped.push(format!("{name}: {} leaves the mod's folder", file.external));
@@ -435,15 +572,16 @@ pub fn apply(mods: &[PathBuf], game_id: &str, disc_files: &[String]) -> Applied 
                         applied.skipped.push(format!("{name}: part of {target}"));
                     } else if target.eq_ignore_ascii_case("main.dol") {
                         applied.skipped.push(format!("{name}: main.dol (the game is native code here)"));
-                    } else if let Some(disc_name) = disc_files.find(target) {
+                    } else if !std::fs::symlink_metadata(&host).is_ok_and(|meta| meta.is_file()) {
                         // A plain file of the mod's own: not a link to one somewhere else.
-                        if std::fs::symlink_metadata(&host).is_ok_and(|meta| meta.is_file()) {
-                            chosen_by_disc.insert(disc_name.clone(), host);
-                        } else {
-                            applied.skipped.push(format!("{name}: {} for {target} is not in the mod", file.external));
-                        }
-                    } else if file.create {
-                        applied.skipped.push(format!("{name}: new file {target}"));
+                        applied.skipped.push(format!("{name}: {} for {target} is not in the mod", file.external));
+                    } else if let Some(disc_name) = disc_files.find(target) {
+                        chosen_by_disc.insert(disc_name.clone(), host);
+                    } else if let Some(key) = target.strip_prefix('/').map(|t| t.split('/').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("/").to_lowercase()).filter(|k| added.contains_key(k)) {
+                        // A file another mod adds.
+                        added.get_mut(&key).unwrap().1 = host;
+                    } else if file.create && target.starts_with('/') {
+                        add(&mut added, &mut applied.skipped, &name, target, host);
                     } else {
                         applied.skipped.push(format!("{name}: {target} is not on the disc"));
                     }
@@ -479,8 +617,10 @@ pub fn apply(mods: &[PathBuf], game_id: &str, disc_files: &[String]) -> Applied 
                                 }
                             } else if let Some(disc_name) = disc_files.find(&target) {
                                 chosen_by_disc.insert(disc_name.clone(), path);
-                            } else if folder.create {
-                                applied.skipped.push(format!("{name}: new file {target}"));
+                            } else if let Some(key) = target.strip_prefix('/').map(|t| t.split('/').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("/").to_lowercase()).filter(|k| added.contains_key(k)) {
+                                added.get_mut(&key).unwrap().1 = path;
+                            } else if folder.create && target.starts_with('/') {
+                                add(&mut added, &mut applied.skipped, &name, &target, path);
                             } else {
                                 applied.skipped.push(format!("{name}: {target} is not on the disc"));
                             }
@@ -493,10 +633,19 @@ pub fn apply(mods: &[PathBuf], game_id: &str, disc_files: &[String]) -> Applied 
                 }
             }
         }
+        // (The mods are gone through last first: the first one's save is the one kept.)
+        if let Some(save) = mod_save {
+            if let Some(later) = applied.save.replace(save) {
+                applied.skipped.push(format!("{}: <savegame>, as a mod before it keeps the save", later.from));
+            }
+        }
     }
     let mut replacements: Vec<Replacement> = chosen_by_disc.into_iter().map(|(disc, host)| Replacement { disc, host }).collect();
     replacements.sort_by(|a, b| a.disc.cmp(&b.disc));
     applied.replacements = replacements;
+    let mut additions: Vec<Replacement> = added.into_values().map(|(disc, host)| Replacement { disc, host }).collect();
+    additions.sort_by(|a, b| a.disc.cmp(&b.disc));
+    applied.additions = additions;
     applied
 }
 
@@ -535,6 +684,61 @@ mod tests {
 </wiidisc>"#;
 
     #[test]
+    fn memory_patches_and_a_save_of_its_own_are_read_as_riivolution_reads_them() {
+        let dir = std::env::temp_dir().join(format!("sb4-riivolution-memory-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (one, two) = (dir.join("one"), dir.join("two"));
+        let xml = r#"<wiidisc version="1" root="/M">
+  <id game="SB4" />
+  <options><section name="S"><option name="On"><choice name="Yes"><patch id="p" /></choice></option></section></options>
+  <patch id="p">
+    <memory offset="0x80001800" valuefile="code/loader.bin" />
+    <memory offset="0x8028389C" value="0x48000001" original="7C0802A6" />
+    <memory offset="0x0" value="60000000" />
+    <memory offset="0x80002000" value="xyz" />
+    <memory offset="0x80002004" valuefile="code/missing.bin" />
+    <memory value="60000000" original="4E800020" search="true" align="4" />
+    <memory offset="0x80003000" value="60000000" ocarina="true" />
+    <savegame external="/M/Save" />
+    <savegame external="/M/Other" clone="false" />
+  </patch>
+</wiidisc>"#;
+        write(&one.join("riivolution/mod.xml"), xml);
+        std::fs::create_dir_all(one.join("M/code")).unwrap();
+        std::fs::write(one.join("M/code/loader.bin"), [1, 2, 3, 4, 5, 6, 7, 8]).unwrap();
+        write(&two.join("riivolution/mod.xml"), &xml.replace("/M/Save", "/M/TwoSave"));
+        std::fs::create_dir_all(two.join("M/code")).unwrap();
+        std::fs::write(two.join("M/code/loader.bin"), [9; 4]).unwrap();
+
+        let applied = apply(&[one.clone(), two.clone()], "SB4E01", &[]);
+        let memory: Vec<(u32, &[u8], &[u8], bool)> = applied.memory.iter().map(|m| (m.address, m.value.as_slice(), m.original.as_slice(), m.search)).collect();
+        // The second mod's first, then the first's: the first mod's writes are the last made,
+        // and win where the two write the same place.
+        assert_eq!(
+            memory,
+            vec![
+                (0x8000_1800, &[9, 9, 9, 9][..], &[][..], false),
+                (0x8028_389C, &[0x48, 0, 0, 1][..], &[0x7C, 0x08, 0x02, 0xA6][..], false),
+                (0x8000_0000, &[0x60, 0, 0, 0][..], &[0x4E, 0x80, 0x00, 0x20][..], true),
+                (0x8000_1800, &[1, 2, 3, 4, 5, 6, 7, 8][..], &[][..], false),
+                (0x8028_389C, &[0x48, 0, 0, 1][..], &[0x7C, 0x08, 0x02, 0xA6][..], false),
+                (0x8000_0000, &[0x60, 0, 0, 0][..], &[0x4E, 0x80, 0x00, 0x20][..], true),
+            ]
+        );
+        for skipped in ["no value it can write", "code/missing.bin is not in the mod", "Ocarina hook", "a mod before it keeps the save"] {
+            assert!(applied.skipped.iter().any(|s| s.contains(skipped)), "{skipped}: {:?}", applied.skipped);
+        }
+        // The first mod's first save, copied from the player's (Riivolution's default).
+        let save = applied.save.unwrap();
+        assert_eq!((on_disk(&save.dir), save.clone), (on_disk(&one.join("M/Save")), true));
+        assert!(save.from.starts_with("one"));
+        assert_eq!(hex("0x60000000"), Some(vec![0x60, 0, 0, 0]));
+        assert_eq!(hex("6000000"), None);
+        assert_eq!(hex("6g"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_mod_replaces_the_files_its_choices_name() {
         let dir = std::env::temp_dir().join(format!("sb4-riivolution-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -542,6 +746,7 @@ mod tests {
         write(&one.join("riivolution/mod.xml"), XML);
         write(&one.join("Mod/files/StageData/Sky/SkyMap.arc"), "map");
         write(&one.join("Mod/files/ObjectData/notondisc.arc"), "x");
+        write(&one.join("Mod/extra/new.arc"), "new");
         write(&one.join("Mod/Music/a.brstm"), "a");
         write(&one.join("Mod/music/b.brstm"), "b");
         let disc = vec!["StageData/Sky/SkyMap.arc".to_string(), "AudioRes/Stream/Title.brstm".to_string()];
@@ -557,9 +762,14 @@ mod tests {
             "{:?}",
             applied.skipped
         );
-        assert!(applied.skipped.iter().any(|s| s.contains("<memory>")), "{:?}", applied.skipped);
-        assert!(applied.skipped.iter().any(|s| s.contains("new file /StageData/New/New.arc")), "{:?}", applied.skipped);
+        // The file the disc does not have is added, by the path the XML wrote; one in a folder
+        // patch without `create` is not.
+        let added: Vec<(&str, PathBuf)> = applied.additions.iter().map(|r| (r.disc.as_str(), real(&r.host))).collect();
+        assert_eq!(added, vec![("StageData/New/New.arc", real(&one.join("Mod/extra/new.arc")))]);
         assert!(applied.skipped.iter().any(|s| s.contains("/ObjectData/notondisc.arc is not on the disc")), "{:?}", applied.skipped);
+        assert_eq!(applied.memory.len(), 1);
+        assert_eq!((applied.memory[0].address, applied.memory[0].value.as_slice(), applied.memory[0].search), (0x8000_1000, &[0x60, 0, 0, 0][..], false));
+        assert_eq!(applied.skipped.len(), 1, "{:?}", applied.skipped);
 
         // The choices remembered: music B, and the files off.
         write(&one.join("riivolution/config/SB4E.xml"), r#"<riivolution version="2"><option id="on" default="0"/><option id="ModMusic" default="2"/></riivolution>"#);

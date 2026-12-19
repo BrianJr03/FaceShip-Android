@@ -29,6 +29,7 @@ impl State {
             || self.dialog.is_some()
             || self.update_question_up()
             || self.hd_question_up()
+            || self.mods_question_up()
             || self.saves.busy()
         {
             NavInput::default()
@@ -230,9 +231,9 @@ impl State {
         let items = [
             MenuItem::new("Play").silent(),
             MenuItem::new("Game Files"),
+            MenuItem::new("Mods"),
             MenuItem::new("Settings"),
             MenuItem::new("Music"),
-            MenuItem::new("Mods"),
             MenuItem::new("Check for Updates"),
             MenuItem::new("Quit").back(),
         ];
@@ -254,9 +255,9 @@ impl State {
         match picked {
             Some(0) => self.want_play = true,
             Some(1) => self.go(Screen::Files, cx.time),
-            Some(2) => self.go(Screen::Settings, cx.time),
-            Some(3) => self.go(Screen::Music, cx.time),
-            Some(4) => self.go(Screen::Mods, cx.time),
+            Some(2) => self.go(Screen::Mods, cx.time),
+            Some(3) => self.go(Screen::Settings, cx.time),
+            Some(4) => self.go(Screen::Music, cx.time),
             Some(5) => self.go(Screen::Updates, cx.time),
             Some(QUIT) => self.want_quit = true,
             _ => {}
@@ -811,7 +812,7 @@ impl State {
                 // A note beside the track that is playing.
                 if current {
                     if let Some(note) = cx.theme.note {
-                        let bounce = (cx.time as f32 * 4.0).sin().abs() * 3.0 * s;
+                        let bounce = (cx.motion() as f32 * 4.0).sin().abs() * 3.0 * s;
                         cx.theme.text(
                             ui.painter(),
                             Face::Body,

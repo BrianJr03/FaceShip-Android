@@ -336,6 +336,9 @@ pub const LIT: u32 = 8;
 pub const SEEN_THROUGH: u32 = 16;
 /// A glow (see [`GLOWS`]) added by its alpha (else as it is).
 pub const GLOW_BY_ALPHA: u32 = 32;
+/// Of [`REFLECTS_ONLY`]: drawn over the view, not in the world (see `renderer::over_the_view`):
+/// it reflects nothing (pathtrace.wgsl's `VIEW_PLANE`).
+pub const OVER_THE_VIEW: u32 = 64;
 /// A rope or a ribbon the game draws as it goes: it does not shade itself (pathtrace.wgsl's
 /// `not_by`).
 pub const NOT_BY_ITSELF: u32 = 128;
@@ -415,7 +418,11 @@ struct Constants {
     rate: u32,
     phase: u32,
     glows: u32,
+    // (At 112 bytes: a four-float vector's own place, as WGSL lays it.)
+    sun_turn: [f32; 4],
 }
+
+const _: () = assert!(std::mem::offset_of!(Constants, sun_turn) % 16 == 0 && std::mem::size_of::<Constants>() <= 128);
 
 /// What the denoiser's passes are told (denoise.wgsl's `Denoise`).
 #[derive(Clone, Copy, Debug, Default)]
@@ -478,6 +485,9 @@ pub struct Scene {
     /// The record whose lights light the scene's surfaces the game does not light (pathtrace.wgsl's
     /// `scene_light`), or [`NO_RECORD`].
     pub light_record: u32,
+    /// The turn (a quaternion: x, y, z, w) from where the game's main light is now to where the
+    /// shadows are cast from (see `Renderer::steady_sun`): no turn is [0, 0, 0, 1].
+    pub sun_turn: [f32; 4],
     /// The buffers the records name.
     pub consts: vk::Buffer,
     pub geometry: [(vk::Buffer, vk::Buffer); GEOMETRY_BUFFERS],
@@ -1474,9 +1484,11 @@ impl Tracer {
         if let Some(emits) = self.emits.as_ref().filter(|b| Some(b.buffer) != emits_before) {
             unsafe { gpu.device.cmd_fill_buffer(cmd, emits.buffer, 0, vk::WHOLE_SIZE, 0) };
         }
-        // What `cs_material`'s threads add up for each draw (pathtrace.wgsl's `gathered`), emptied
-        // for each picture.
-        self.room(gpu, |t| &mut t.gathered, (scene.records.len() as u64).max(1) * EMITS_SIZE, vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST)?;
+        // What `cs_material`'s threads add up for each draw (pathtrace.wgsl's `gathered`), and
+        // after that the list of those that give light of their own (how many, then a word each),
+        // emptied for each picture.
+        let draws = scene.records.len() as u64;
+        self.room(gpu, |t| &mut t.gathered, draws.max(1) * EMITS_SIZE + (draws + 1) * 4, vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST)?;
         if let Some(gathered) = &self.gathered {
             // (After what the picture before did with it, on the card.)
             let free = vk::MemoryBarrier2::default()
@@ -1813,6 +1825,7 @@ impl Tracer {
             rate: options.rate,
             phase: if options.rate > 1 { PHASES[(self.frame % 4) as usize] } else { 0 },
             glows: scene.parts[GLOWS],
+            sun_turn: scene.sun_turn,
         };
         self.jitter_before = scene.jitter;
         let push = |layout: vk::PipelineLayout, bytes: &[u8]| unsafe { d.cmd_push_constants(cmd, layout, vk::ShaderStageFlags::COMPUTE, 0, bytes) };

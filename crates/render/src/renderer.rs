@@ -27,7 +27,7 @@ use crate::upscale::{self, Camera, MotionTargets, Upscale};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 pub(crate) const FRAMES_IN_FLIGHT: usize = 2;
@@ -637,9 +637,6 @@ pub struct PathTracing {
     /// Denoise with DLSS Ray Reconstruction where it can (an NVIDIA card, its kit there, DLSS the
     /// upscaler); else, or off, with the game's own denoiser.
     pub ray_reconstruction: bool,
-    /// Light the surfaces as what the HD pack says they are made of (see `crate::materials`),
-    /// where it says.
-    pub materials: bool,
 }
 
 impl Default for PathTracing {
@@ -655,7 +652,6 @@ impl PathTracing {
             on: graphics.path_tracing,
             bounces: graphics.path_tracing_bounces,
             ray_reconstruction: graphics.ray_reconstruction,
-            materials: graphics.path_tracing_materials,
         }
     }
 }
@@ -1193,6 +1189,87 @@ fn far_lights(blocks: &Blocks, consts: &[u32], blended: Option<&dyn Blend>) -> u
         }
     }
     key
+}
+
+/// Where the traced shadows of the main light from afar are cast from, in eye space (see
+/// [`Renderer::hold_sun`]).
+#[derive(Clone, Copy, Debug)]
+struct SteadySun {
+    held: [f32; 3],
+    /// Where the game's own was, in the game frame `frame`.
+    game: [f32; 3],
+    frame: u64,
+    /// The game's stays put in the world as the camera turns (else it goes with the camera).
+    in_world: bool,
+}
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+/// `v` made a unit long, where it has a length.
+fn unit(v: [f32; 3]) -> Option<[f32; 3]> {
+    let length = dot(v, v).sqrt();
+    (length.is_finite() && length > 1e-12).then(|| v.map(|x| x / length))
+}
+
+/// The angle between two unit directions, in radians.
+fn angle(a: [f32; 3], b: [f32; 3]) -> f32 {
+    dot(a, b).clamp(-1.0, 1.0).acos()
+}
+
+fn turn_by(m: &[[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|r| dot(m[r], v))
+}
+
+/// How the camera turned between the picture before and this one, as a draw's model (one that
+/// keeps still in the world, as a level does) turned against it: its position matrix now times
+/// that before's inverse (their turning parts). None where the one before is not known or turns
+/// nothing.
+fn camera_turn(blocks: &Blocks, consts: &[u32], blended: Option<&dyn Blend>) -> Option<[[f32; 3]; 3]> {
+    let part = |matrices: u32, xf_regs: u32| -> Option<[[f32; 3]; 3]> {
+        let row = xf_word(&Blocks { matrices, xf_regs, ..*blocks }, consts, blended, 0x18)? & 63;
+        let mut m = [[0.0; 3]; 3];
+        for (r, m_row) in m.iter_mut().enumerate() {
+            for (c, x) in m_row.iter_mut().enumerate() {
+                *x = f32::from_bits(word_at(consts, blended, matrices + (row + r as u32).min(63) * 4 + c as u32)?);
+            }
+        }
+        Some(m)
+    };
+    let now = part(blocks.matrices, blocks.xf_regs)?;
+    let was = part(blocks.prev_matrices, blocks.prev_xf_regs)?;
+    // The inverse of `was`, by its cofactors.
+    let det = dot(was[0], cross(was[1], was[2]));
+    if !(det.abs() > 1e-12) || !det.is_finite() {
+        return None;
+    }
+    let columns = [cross(was[1], was[2]), cross(was[2], was[0]), cross(was[0], was[1])];
+    let inverse: [[f32; 3]; 3] = std::array::from_fn(|r| std::array::from_fn(|c| columns[c][r] / det));
+    let turn: [[f32; 3]; 3] = std::array::from_fn(|r| std::array::from_fn(|c| (0..3).map(|k| now[r][k] * inverse[k][c]).sum()));
+    turn.iter().flatten().all(|x| x.is_finite()).then_some(turn)
+}
+
+/// How far a turn turns, in radians.
+fn turn_angle(m: &[[f32; 3]; 3]) -> f32 {
+    ((m[0][0] + m[1][1] + m[2][2] - 1.0) * 0.5).clamp(-1.0, 1.0).acos()
+}
+
+/// Of the turns of the largest draws, that of the camera: the one the most of the others agree
+/// with (to a fifth of a degree), at least two of them. A draw that moves in the world (a fire
+/// bar going round) turns by its own turn too; the level's, in parts, all by the camera's.
+fn agreed_turn(turns: &[[[f32; 3]; 3]]) -> Option<[[f32; 3]; 3]> {
+    let between = |a: &[[f32; 3]; 3], b: &[[f32; 3]; 3]| {
+        // (a times b's transpose: the one turned back by the other.)
+        let m: [[f32; 3]; 3] = std::array::from_fn(|r| std::array::from_fn(|c| dot(a[r], b[c])));
+        turn_angle(&m)
+    };
+    let agreeing = |a: &[[f32; 3]; 3]| turns.iter().filter(|b| between(a, b) < 0.2f32.to_radians()).count();
+    turns.iter().map(|t| (agreeing(t), t)).filter(|(n, _)| *n >= 2).max_by_key(|(n, _)| *n).map(|(_, t)| *t)
 }
 
 /// The places of the game's lights that go with the camera (see `room::lights_with_camera`),
@@ -1945,6 +2022,9 @@ pub struct Renderer {
     light_before: bool,
     /// Which lights were the traced scene's main ones in the picture before (see [`far_lights`]).
     main_lights: Option<u64>,
+    /// Where the traced shadows of the main light from afar are cast from (see
+    /// [`Renderer::hold_sun`]).
+    steady_sun: Option<SteadySun>,
     /// The traced scene's solid draws the game's lights do not light, by where each comes from
     /// (its place in its display list or, drawn with none, its kept geometry; and which of the
     /// draws from there it is in its picture): how its textures were laid on it when it was last
@@ -2555,6 +2635,33 @@ fn mirrored(blocks: &Blocks, consts: &[u32], blended: Option<&dyn Blend>) -> boo
     };
     let first = xf_word(blocks, consts, blended, 0x18).unwrap_or(0) & 63;
     det(first) < 0.0 && (0..10).all(|k| det(k * 3) < 0.0)
+}
+
+/// Whether a draw is placed over the view, not in the world: the position matrix its vertices take
+/// unless they say (its blocks') turns nothing against the eye, only scales and moves, so what it
+/// draws stays square to the camera however the camera turns (the heat that shimmers over lava in
+/// Shiverburn Galaxy, a sheet that shows a copy of the screen; smoke, a sparkle). A surface in the
+/// world is turned by the camera's own turn: square to the camera's axes only while the camera
+/// is square to the world's, which a level's camera, always turned somewhat, is not for long.
+fn over_the_view(blocks: &Blocks, consts: &[u32], blended: Option<&dyn Blend>) -> bool {
+    let row = xf_word(blocks, consts, blended, 0x18).unwrap_or(0) & 63;
+    let m = |r: u32, c: u32| word_at(consts, blended, blocks.matrices + (row + r).min(63) * 4 + c).map(f32::from_bits).unwrap_or(0.0);
+    let diagonal = (0..3).map(|k| m(k, k).abs()).fold(f32::INFINITY, f32::min);
+    let across = (0..3).flat_map(|r| (0..3).filter(move |&c| c != r).map(move |c| (r, c))).map(|(r, c)| m(r, c).abs()).fold(0.0, f32::max);
+    diagonal.is_finite() && diagonal > 1e-6 && across <= diagonal * 1e-3
+}
+
+/// Whether the position matrix a draw's vertices take unless they say is numbers all through:
+/// one that is not (infinite, or not a number) places nothing (see `cs_scene`).
+fn placed_by_numbers(blocks: &Blocks, consts: &[u32], blended: Option<&dyn Blend>) -> bool {
+    let row = xf_word(blocks, consts, blended, 0x18).unwrap_or(0) & 63;
+    (0..12).all(|k| word_at(consts, blended, blocks.matrices + (row + k / 4).min(63) * 4 + k % 4).is_none_or(|w| f32::from_bits(w).is_finite()))
+}
+
+/// Development aid: whether `SB4_PT_LOG` is set.
+fn log_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("SB4_PT_LOG").is_some())
 }
 
 /// Development aid: a number from the environment variable `name`, or `default`.
@@ -3367,6 +3474,7 @@ impl Renderer {
             upscaled_of: u64::MAX,
             light_before: false,
             main_lights: None,
+            steady_sun: None,
             moving: FastMap::default(),
             scenes: 0,
             traced_for_reconstruction: false,
@@ -5355,7 +5463,7 @@ impl Renderer {
             if !tracing.on {
                 self.trace_cut = true;
             }
-            if !(tracing.on && tracing.materials) && !self.maps.is_empty() {
+            if !tracing.on && !self.maps.is_empty() {
                 self.maps_drop = true;
             }
             self.traced_at = None;
@@ -8026,6 +8134,94 @@ impl Renderer {
         }
     }
 
+    /// The turn from where the game's main light from afar is now to where its traced shadows are
+    /// cast from (see `Trace::sun_turn` in pathtrace.wgsl), `record` being the draw whose lights
+    /// are the scene's main ones.
+    ///
+    /// The game lights each part of a level by a light set of its own, and as the player goes from
+    /// one to another it slides its lights from the one set's places to the other's in a few
+    /// frames: on the console that changes how the surfaces are shaded a little; with its light
+    /// from afar casting every shadow, they all swung round at once (Bowser's Gravity Gauntlet's
+    /// castle, going to and fro by the edge of two parts). The shadows are cast from a light held
+    /// still instead: turned with the camera where the game's light stays put in the world as the
+    /// camera turns, kept where it goes with the camera, and coming round to the game's own a
+    /// little each frame (half of the way in two seconds), and never more than `MOST_APART` from it.
+    fn hold_sun(&mut self, number: u64, record: Option<&trace::Record>, camera: Option<[[f32; 3]; 3]>, cut: bool, consts: &[u32], blended: Option<&dyn Blend>) -> [f32; 4] {
+        const NO_TURN: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+        // (A share of the way a game frame, and the most the shadows' light and the game's are
+        // apart, in radians.)
+        const COMING_ROUND: f32 = 1.0 / 180.0;
+        const MOST_APART: f32 = 0.7;
+        let found = record.and_then(|r| {
+            let key = r.flags >> trace::LIGHTS_SHIFT & 15;
+            let f = |at: u32| word_at(consts, blended, r.blocks.lights + key * 16 + at).map(f32::from_bits);
+            let now = unit([f(10)?, f(11)?, f(12)?])?;
+            (key < 8).then_some(now)
+        });
+        let Some(now) = found else {
+            self.steady_sun = None;
+            return NO_TURN;
+        };
+        let held = match self.steady_sun {
+            // (Again for the same game frame: as it was.)
+            Some(sun) if sun.frame == number => sun.held,
+            Some(sun) if !cut && number > sun.frame && number - sun.frame <= 30 => {
+                let frames = (number - sun.frame) as i32;
+                // Whether the game's light keeps still in the world, or goes with the camera: told
+                // where one of the two is much the nearer to where it is now (as it slides from
+                // one part's place to another's, neither is).
+                let carried = camera.and_then(|t| unit(turn_by(&t, sun.game)));
+                let in_world = match carried {
+                    Some(c) if angle(c, now) * 2.0 < angle(sun.game, now) => true,
+                    Some(c) if angle(sun.game, now) * 2.0 < angle(c, now) => false,
+                    _ => sun.in_world,
+                };
+                let mut held = match (in_world, camera) {
+                    (true, Some(t)) => unit(turn_by(&t, sun.held)).unwrap_or(sun.held),
+                    _ => sun.held,
+                };
+                let share = 1.0 - (1.0 - COMING_ROUND).powi(frames);
+                held = unit(std::array::from_fn(|k| held[k] + (now[k] - held[k]) * share)).unwrap_or(now);
+                // (Not too far from the game's: where it lights a part from another side
+                // altogether, the shadows must not fall where it lights.)
+                // (On the great circle through the two, exactly that far from the game's.)
+                let apart = angle(held, now);
+                if apart > MOST_APART {
+                    let along = dot(held, now);
+                    held = match unit(std::array::from_fn(|k| held[k] - now[k] * along)) {
+                        Some(away) => std::array::from_fn(|k| now[k] * MOST_APART.cos() + away[k] * MOST_APART.sin()),
+                        None => now,
+                    };
+                }
+                // Development aid: where the game's light turns, how far, and the shadows' with it.
+                if log_on() && angle(sun.game, now) > 0.002 {
+                    eprintln!(
+                        "[trace] frame {number}: the game's main light turned {:.2} degrees, the shadows' {:.2} ({} the world), now {:.2} apart",
+                        angle(sun.game, now).to_degrees(),
+                        angle(sun.held, held).to_degrees(),
+                        if in_world { "with" } else { "not with" },
+                        angle(held, now).to_degrees()
+                    );
+                }
+                self.steady_sun = Some(SteadySun { held, game: now, frame: number, in_world });
+                held
+            }
+            // (The first picture of a scene, or after a while: the game's.)
+            _ => {
+                self.steady_sun = Some(SteadySun { held: now, game: now, frame: number, in_world: false });
+                now
+            }
+        };
+        // (The shortest turn from the one to the other.)
+        let c = cross(now, held);
+        let w = 1.0 + dot(now, held);
+        let length = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2] + w * w).sqrt();
+        if !(w > 1e-4 && length > 0.0) {
+            return NO_TURN;
+        }
+        [c[0] / length, c[1] / length, c[2] / length, w / length]
+    }
+
     /// The frame's 3D scene, for [`Renderer::trace_frame`]: its solid surfaces (unblended,
     /// drawn with a perspective and tested and written depth) seen by the main camera (the
     /// projection and viewport with the most of them), and its sky (as solid, but not written
@@ -8067,6 +8263,9 @@ impl Renderer {
         // the eye, between two game frames, and blended words each cost a search.)
         let mut mirrored_blocks: FastMap<(u32, u32), bool> = FastMap::default();
         let mut centred_blocks: FastMap<u32, bool> = FastMap::default();
+        // Development aid (`SB4_PT_LOG`): draws placed by a matrix that is not a number (see
+        // `cs_scene`, which leaves their triangles out).
+        let mut unplaced = 0u32;
         let (shadows, cut) = game_shadows(shading(&frame.commands));
         // (The cut is by a copy of the framebuffer.)
         let shows_copy = |draw: &Draw| draw.textures.iter().any(|t| t.id != 0 && (t.id & COPY_ID != 0 || self.copies.contains(&t.id)));
@@ -8105,6 +8304,9 @@ impl Renderer {
                 left[7] += 1;
                 mirrors.push(i);
                 continue;
+            }
+            if log_on() && !placed_by_numbers(&b, consts, blended) {
+                unplaced += 1;
             }
             // Drawn over what is behind (unblended, or blended by its alpha, as the levels are)
             // and written to depth: a solid surface.
@@ -8203,7 +8405,7 @@ impl Renderer {
         // times, each with its own matrices.)
         let mut from_there: FastMap<(u64, u32), u32> = FastMap::default();
         // What the pack says each texture's surface is made of, where the surfaces are lit by it.
-        let materials = self.settings.materials.as_ref().filter(|_| self.settings.path_tracing.materials && self.map_loader.is_some()).map(|(_, list)| list.clone());
+        let materials = self.settings.materials.as_ref().filter(|_| self.map_loader.is_some()).map(|(_, list)| list.clone());
         // The slots of a set of textures' views and samplers (the same wherever it comes again).
         let mut slots_of: FastMap<([TextureBinding; 8], u8), [u32; 8]> = FastMap::default();
         for &(i, part, _, lit, tested) in found.iter().filter(|x| x.2 == main) {
@@ -8367,6 +8569,9 @@ impl Renderer {
             let reflects = reflect_only.binary_search(&i).is_ok();
             if reflects {
                 flags |= trace::REFLECTS_ONLY;
+                if over_the_view(&b, consts, blended) {
+                    flags |= trace::OVER_THE_VIEW;
+                }
             }
             if part == trace::GLOWS && draw.state.blend >> 8 & 7 == 4 {
                 flags |= trace::GLOW_BY_ALPHA;
@@ -8451,8 +8656,32 @@ impl Renderer {
         let most = lights.iter().max_by_key(|l| l.1).copied();
         let same = lights.iter().find(|l| Some(l.0) == self.main_lights && most.is_some_and(|m| l.1 * 4 >= m.1)).copied();
         let main_light = same.or(most);
+        // Development aid: where the main lights change, and to what share of the lit corners.
+        if log_on() && self.main_lights != main_light.map(|l| l.0) {
+            let all: u64 = lights.iter().map(|l| l.1).sum();
+            let shares: Vec<String> = lights.iter().map(|l| format!("{:x}: {:.0}%", l.0, 100.0 * l.1 as f64 / all.max(1) as f64)).collect();
+            eprintln!("[trace] frame {}: main lights {:x?} -> {:x?} (of [{}])", frame.number, self.main_lights, main_light.map(|l| l.0), shares.join(", "));
+            if let Some(r) = main_light.and_then(|l| records.get(l.2 as usize)) {
+                let b = &r.blocks;
+                let f = |at: u32| word_at(consts, blended, b.lights + at).map_or(f32::NAN, f32::from_bits);
+                let at: Vec<String> = (0..8).map(|i| format!("{i}: {:.0},{:.0},{:.0}", f(i * 16 + 10), f(i * 16 + 11), f(i * 16 + 12))).collect();
+                eprintln!("[trace]   record {} ({} corners), lights at [{}]", main_light.map_or(0, |l| l.2), r.corners, at.join("; "));
+            }
+        }
         self.main_lights = main_light.map(|l| l.0);
         let light_record = main_light.map_or(trace::NO_RECORD, |l| l.2);
+        // (The camera's turn since the picture before, from the largest solid draws that keep still
+        // in the world: see `camera_turn`.)
+        let camera = {
+            let mut largest: Vec<&trace::Record> = records.iter().filter(|r| r.flags & trace::SOLID != 0 && r.flags & trace::KNOWN_BEFORE != 0).collect();
+            largest.sort_unstable_by_key(|r| std::cmp::Reverse(r.corners));
+            let turns: Vec<[[f32; 3]; 3]> = largest.iter().take(8).filter_map(|r| camera_turn(&r.blocks, consts, blended)).collect();
+            agreed_turn(&turns)
+        };
+        // (Where the picture before is not this scene's, as the motion has it, the shadows are
+        // the game's at once: a death, a warp, another galaxy.)
+        let cut = before.is_none() || self.trace_cut;
+        let sun_turn = self.hold_sun(frame.number, records.get(light_record as usize), camera, cut, consts, blended);
         // With no lights to relight them by, the surfaces the game does not light are drawn as
         // they are (they still cast shadows and pass light on).
         if light_record == trace::NO_RECORD {
@@ -8484,6 +8713,13 @@ impl Renderer {
                     .collect();
                 eprintln!("[trace] frame {}: {} shadow draws hidden; volumes drawn: {others:?}; alpha used by [{}]", frame.number, shadows.len(), users.join(", "));
             }
+        }
+        // Development aid: where the draws taken for stand-in reflections (hidden), or placed by a
+        // matrix that is not a number, change.
+        static ODD: AtomicU64 = AtomicU64::new(0);
+        let odd = u64::from(left[7]) << 32 | u64::from(unplaced);
+        if log_on() && ODD.swap(odd, Ordering::Relaxed) != odd {
+            eprintln!("[trace] frame {}: {} draws hidden as the game's stand-in reflections, {unplaced} placed by a matrix that is not a number", frame.number, left[7]);
         }
         // Development aid: what was found, now and then.
         static FOUND: AtomicU32 = AtomicU32::new(0);
@@ -8599,6 +8835,7 @@ impl Renderer {
             jitter,
             continued: before.is_some() && !self.trace_cut,
             light_record,
+            sun_turn,
             consts: self.frames[f].consts.buffer,
             geometry: std::array::from_fn(|k| {
                 (self.heap.vertex.get(k).map_or(vk::Buffer::null(), |a| a.buffer), self.heap.index.get(k).map_or(vk::Buffer::null(), |a| a.buffer))

@@ -44,6 +44,12 @@ pub struct Options {
     pub screenshot: Option<PathBuf>,
     /// Open on this screen (and settings page) instead of Home.
     pub page: Option<(Screen, Option<Tab>)>,
+    /// Open the Mods screen on GameBanana's list (`Some(None)`), or on a mod's page there.
+    pub gamebanana: Option<Option<u64>>,
+    /// What to search GameBanana's list for, with `gamebanana`.
+    pub gamebanana_search: Option<String>,
+    /// Open the Mods screen asking whether to uninstall the mod in this folder.
+    pub mods_uninstall: Option<String>,
     /// Press Play once the window is up (for checking the missing-game message).
     pub press_play: bool,
     /// Show the screen the game's run has, with no game started (for screenshots).
@@ -54,6 +60,8 @@ pub struct Options {
     /// Show the HD texture pack's rows as they are in this state (see `hdpack::pretend`; for
     /// screenshots).
     pub pretend_hd: Option<String>,
+    /// Show the Mods screen in a state that is hard to reach (for screenshots).
+    pub pretend_mods: Option<String>,
     /// Show the game's program as built for another version than the files are, and a question
     /// about it or a change under way or failed (see `updates::change::pretend`; for screenshots).
     pub pretend_version: Option<String>,
@@ -454,8 +462,18 @@ pub struct LauncherApp {
     seed: u64,
     /// The window, for asking Windows whether any of it can be seen.
     window: Option<isize>,
-    /// Waits for the desktop's refreshes between frames.
+    /// Gives the frames their times, from the desktop's refreshes.
     pacer: Pacer,
+    /// How long the frame being drawn was held back, and how long after it the next one is due
+    /// (see [`LauncherApp::pace`]).
+    held: std::time::Duration,
+    next_frame: std::time::Duration,
+    /// How the frame being drawn is drawn (see [`drawing`]), and whether, held still, it waits
+    /// only as long as a read of the gamepads (see [`still_wait`]).
+    drawing: Drawing,
+    reading_pads: bool,
+    /// The clock the sky and everything else that only moves go by: held still while the game runs.
+    motion: Motion,
     /// How long the screen's refresh is.
     refresh: Refresh,
     /// To wake the window when the game ends, however seldom it is looking.
@@ -553,6 +571,11 @@ impl LauncherApp {
         {
             eprintln!("unknown --hd-state `{name}`");
         }
+        if let Some(name) = &options.pretend_mods
+            && !state.pretend_mods(name)
+        {
+            eprintln!("unknown --mods-state `{name}`");
+        }
         if let Some(name) = &options.pretend_version
             && !crate::updates::change::pretend(&mut state, name)
         {
@@ -569,6 +592,16 @@ impl LauncherApp {
                 state.tab = tab;
                 state.cursors[2] = crate::state::settings_tabs().iter().position(|t| *t == tab).unwrap_or(0);
             }
+        }
+        if let Some(open) = options.gamebanana {
+            state.show_gamebanana(open);
+        }
+        if let Some(words) = &options.gamebanana_search {
+            state.search_gamebanana(words);
+        }
+        if let Some(name) = &options.mods_uninstall {
+            state.refresh_mods();
+            state.ask_uninstall(name);
         }
         state.want_reload_look = false;
         // The sound devices are listed beside the start (it takes a third of a second or more),
@@ -617,6 +650,11 @@ impl LauncherApp {
             seed,
             window: window_of(cc),
             pacer: Pacer::default(),
+            held: std::time::Duration::ZERO,
+            next_frame: std::time::Duration::ZERO,
+            drawing: Drawing::Smoothly,
+            reading_pads: false,
+            motion: Motion::default(),
             refresh: Refresh::default(),
             ctx: cc.egui_ctx.clone(),
             seen: Seen { in_view: true, looked_at: f64::NEG_INFINITY },
@@ -792,6 +830,8 @@ impl LauncherApp {
             if !matches!(ended, Ok(None)) || leaving {
                 self.child = None;
                 self.state.game_running = false;
+                // The window moves again from the next frame, which is not left to the next look.
+                ctx.request_repaint();
                 // Restart Game, chosen in the game's settings menu: started again from here,
                 // the launcher staying behind it as it was.
                 let restart = leaving || matches!(&ended, Ok(Some(status)) if status.code() == Some(sb4_settings::RESTART_EXIT_CODE));
@@ -984,6 +1024,72 @@ impl LauncherApp {
         }
     }
 
+    /// Gives the frame that is about to be drawn its time, and says when the next is to come.
+    ///
+    /// The sky and the prompts animate, so the launcher draws continuously, as long as anyone can
+    /// see them and no game runs. Minimised, or under the game's window, nothing shows, and the
+    /// game wants the graphics card: then it only looks now and then (the game's end, the next
+    /// track, the window coming back). Beside the game, on another monitor or in the part of the
+    /// screen it leaves, nothing moves either (see [`Drawing::Still`]): a frame is drawn for
+    /// input, at the pace the screen's rate or an even share of it of 60 a second or more gives,
+    /// and otherwise only for the same looks, or, in front with a gamepad connected, for a read
+    /// of the gamepads (see [`still_wait`]).
+    ///
+    /// Where the screen's refresh is known, a frame that was asked for ahead of its time (see
+    /// [`Pacer`]) waits here until then; it is drawn for the time it is then, and shows the
+    /// pointer where it is then. Where no refresh is known (elsewhere than on Windows, and on
+    /// Windows where neither the compositor nor the display mode says), such a frame is drawn as
+    /// it comes, the presenting waiting for the screen as it did there.
+    fn pace(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        let (minimised, focused) = (raw_input.viewport().minimized == Some(true), raw_input.focused);
+        let at = raw_input.time.unwrap_or(0.0);
+        if let Some(window) = self.window
+            && !minimised
+            && !focused
+            && self.options.screenshot.is_none()
+            && at - self.seen.looked_at >= SELDOM_MS as f64 / 1000.0
+        {
+            self.seen = Seen { in_view: window_in_view(window), looked_at: at };
+        }
+        self.held = std::time::Duration::ZERO;
+        self.reading_pads = false;
+        // (A run that times the frames is looked at in a window that may well be covered, and is
+        // drawn as if it were seen.)
+        self.drawing = drawing(minimised, focused, self.seen.in_view || self.window.is_none() || self.frame_log.is_some(), holds_still(&self.state, self.options.screenshot.is_some()));
+        if self.drawing == Drawing::Seldom {
+            self.pacer = Pacer::default();
+            self.next_frame = std::time::Duration::from_millis(SELDOM_MS);
+            return;
+        }
+        let (period, from) = self.refresh.period(self.window);
+        if let Some(log) = &mut self.frame_log {
+            log.refresh(period, from.name());
+        }
+        let interval = frame_interval(period, self.state.game_running);
+        let began = std::time::Instant::now();
+        let paced = self.pacer.frame(began, interval, period.is_some());
+        // Held still, the next frame is the next look (or read of the gamepads), unless input
+        // comes first.
+        let look = (self.drawing == Drawing::Still).then(|| {
+            let pad = self.pads.name().is_some();
+            self.reading_pads = focused && pad;
+            still_wait(focused, pad)
+        });
+        self.next_frame = look.unwrap_or(paced.next);
+        if paced.hold.is_zero() {
+            return;
+        }
+        std::thread::sleep(paced.hold);
+        self.held = began.elapsed();
+        // (What the wait overran is not passed on to the next frame.)
+        self.next_frame = look.unwrap_or(paced.next.saturating_sub(self.held.saturating_sub(paced.hold)));
+        raw_input.time = raw_input.time.map(|time| time + self.held.as_secs_f64());
+        if let Some((x, y)) = self.window.and_then(pointer_in_window) {
+            let points = ctx.pixels_per_point();
+            show_pointer_where_it_is(&mut raw_input.events, pos2(x / points, y / points));
+        }
+    }
+
     /// Notes in the frame log that a part of the frame's work ended (see `framelog`).
     fn part(&mut self, name: &str) {
         if let Some(log) = &mut self.frame_log {
@@ -1008,7 +1114,9 @@ impl LauncherApp {
         let Some(path) = self.options.screenshot.clone() else {
             return;
         };
-        if !self.screenshot_requested && self.frame >= SCREENSHOT_AFTER_FRAMES {
+        // GameBanana's list and its pictures come over the network: waited for, for so long.
+        let waiting = self.state.mods.loading() && self.frame < SCREENSHOT_AFTER_FRAMES + 60 * 30;
+        if !self.screenshot_requested && self.frame >= SCREENSHOT_AFTER_FRAMES && !waiting {
             self.screenshot_requested = true;
             ctx.send_viewport_cmd(ViewportCommand::Screenshot);
         }
@@ -1060,10 +1168,10 @@ pub fn draw_frame(ctx: &egui::Context, state: &mut State, cx: &Cx) {
             cx.theme.paint_sky(
                 ui.painter(),
                 screen,
-                cx.time,
+                cx.motion(),
                 sky.from,
                 sky.to,
-                sky.blend(cx.time),
+                sky.blend(cx.motion()),
             );
             shade(ui, cx, screen);
             // A dark fade behind the menu column, so its white lettering reads over any sky.
@@ -1076,9 +1184,10 @@ pub fn draw_frame(ctx: &egui::Context, state: &mut State, cx: &Cx) {
             });
             title_strip(ui, cx, state, strip);
 
-            // A quick fade whenever the screen changes.
+            // A quick fade whenever the screen changes; none into the game's running screen,
+            // where nothing moves.
             let since = (cx.time - state.screen_changed) as f32;
-            if since < 0.25 && state.screen_changed > 0.0 {
+            if since < 0.25 && state.screen_changed > 0.0 && !state.game_running {
                 let alpha = (1.0 - since / 0.25) * 0.5;
                 cx.theme.fill(ui.painter(), area, fade(color::NIGHT_BOTTOM, alpha));
             }
@@ -1552,20 +1661,90 @@ const BESIDE_GAME_FPS: f64 = 60.0;
 /// game runs, each frame takes several refreshes (see [`refreshes_per_frame`]), as each frame the
 /// launcher draws takes a share of the graphics card the game would have: about 1.3 per cent of it
 /// for every 60 a second.
+///
+/// Not every frame comes when it was asked to: the window library draws one at once for every
+/// move of the mouse, key and click, and egui asks for one at once while something of its own
+/// moves. Such a frame is ahead of its time, and is held until then (see [`Paced::hold`]), so that
+/// the frames are an interval apart whoever asked for them.
 #[derive(Default)]
 struct Pacer {
-    /// When the frame being drawn was due: the next is due one interval after.
+    /// When the next frame is due.
     due: Option<std::time::Instant>,
 }
 
+/// What the [`Pacer`] says of a frame that is about to be drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Paced {
+    /// How long the frame is held back first: it was asked for ahead of its time.
+    hold: std::time::Duration,
+    /// How long after it begins (once held) the next one is due.
+    next: std::time::Duration,
+}
+
 impl Pacer {
-    /// How long until the next frame is due, the one being drawn having begun at `now`; at most
-    /// the `interval` between frames, and none where it is late (it is not made up for).
-    fn next(&mut self, now: std::time::Instant, interval: std::time::Duration) -> std::time::Duration {
-        let next = (self.due.unwrap_or(now) + interval).max(now);
+    /// A frame is about to be drawn at `now`, the frames being `interval` apart. One that comes
+    /// ahead of its time is held until then where `hold_early` says so, and is otherwise drawn
+    /// at once, the next being due an interval after it. Either way no frame that was not waited
+    /// for moves the ones after it further off: counting each as an interval of its own, as this
+    /// did, left the launcher without a frame for about six seconds after every thousand drawn
+    /// for the mouse on a screen of 165 refreshes a second. The next is due an interval after
+    /// this one was due, not after it was taken up (the lateness of the wake-ups does not add
+    /// up); one taken up more than an interval late is not made up for, and begins the beat
+    /// afresh: the next is an interval after it. (Drawn at once, as it was, the next was only
+    /// drawn over; and the first frame for input after a still window's look, which is late by
+    /// all the time since it, let the one after it through at once as well.)
+    fn frame(&mut self, now: std::time::Instant, interval: std::time::Duration, hold_early: bool) -> Paced {
+        // When this frame is due: no further off than an interval (it may have become shorter
+        // since the last frame), and now where it is not to wait.
+        let due = self.due.map_or(now, |due| due.min(now + if hold_early { interval } else { std::time::Duration::ZERO }));
+        let begins = due.max(now);
+        let next = if due + interval < begins { begins + interval } else { due + interval };
         self.due = Some(next);
-        next - now
+        Paced { hold: begins - now, next: next - begins }
     }
+}
+
+/// Asks for the next frame in `wait`. egui takes the length of the frame it expects off what it
+/// is asked for (a sixtieth of a second, however the frames really come) so as not to come late,
+/// and draws a frame asked for in less than that at once: that much is added first, so that the
+/// window library is told the wait itself.
+fn ask_for_frame_in(ctx: &egui::Context, wait: std::time::Duration) {
+    let taken_off = std::time::Duration::try_from_secs_f32(ctx.input(|i| i.predicted_dt)).unwrap_or_default();
+    ctx.request_repaint_after(wait + taken_off);
+}
+
+/// A frame that was held back shows the pointer where it is by now: the last place the mouse
+/// was moved to among the frame's `events` becomes `pointer` (in points), unless a click or
+/// the pointer's leaving came after it, which stand as they were.
+fn show_pointer_where_it_is(events: &mut [egui::Event], pointer: egui::Pos2) {
+    let last = events
+        .iter_mut()
+        .rev()
+        .find(|event| matches!(event, egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. } | egui::Event::PointerGone));
+    if let Some(egui::Event::PointerMoved(pos)) = last {
+        *pos = pointer;
+    }
+}
+
+/// Where the mouse pointer is over the window's inside, in pixels from its top left corner; none
+/// while it is elsewhere.
+#[cfg(windows)]
+fn pointer_in_window(window: isize) -> Option<(f32, f32)> {
+    use windows_sys::Win32::Foundation::{POINT, RECT};
+    use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, GetCursorPos};
+    let hwnd = window as windows_sys::Win32::Foundation::HWND;
+    let mut at = POINT { x: 0, y: 0 };
+    let mut inside = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    // SAFETY: each call only fills in what it is given.
+    let known = unsafe { GetCursorPos(&mut at) != 0 && ScreenToClient(hwnd, &mut at) != 0 && GetClientRect(hwnd, &mut inside) != 0 };
+    (known && at.x >= 0 && at.y >= 0 && at.x < inside.right && at.y < inside.bottom).then_some((at.x as f32, at.y as f32))
+}
+
+/// Elsewhere the frames are not held back (see [`LauncherApp::pace`]), and this is not asked.
+#[cfg(not(windows))]
+fn pointer_in_window(_window: isize) -> Option<(f32, f32)> {
+    None
 }
 
 /// How much shorter than a refresh the launcher's frames are apart where it alone draws. The
@@ -1602,6 +1781,10 @@ enum Drawing {
     /// Every frame, as the screen shows them: the screen is seen, and the sky and the prompts
     /// move on it.
     Smoothly,
+    /// Seen while the game runs, and still: nothing on it moves (the [`Motion`] clock stops), a
+    /// frame is drawn for input (paced as [`Drawing::Smoothly`]'s are), and otherwise only for
+    /// the looks of [`Drawing::Seldom`], which draw the same picture.
+    Still,
     /// A look every so often (the game's end, the next track, a window brought back): nobody
     /// sees it, and a game that runs beside it keeps the graphics card.
     Seldom,
@@ -1610,13 +1793,70 @@ enum Drawing {
 /// How long the launcher waits between looks while nobody sees it, in milliseconds.
 const SELDOM_MS: u64 = 250;
 
+/// How long a still window in front waits between reads of the gamepads, in milliseconds: often
+/// enough that a press of A on "Show the game" is not missed (on Linux a pad's state is read, and
+/// a press shorter than the wait would not be seen) nor answered late.
+const PAD_READ_MS: u64 = 16;
+
+/// How long a still window waits for its next frame when no input asks for one: until the next
+/// look, or, in front with a gamepad connected, until the gamepads are read again, as they are
+/// only read in a frame. Such frames draw the same picture.
+fn still_wait(focused: bool, pad: bool) -> std::time::Duration {
+    std::time::Duration::from_millis(if focused && pad { PAD_READ_MS } else { SELDOM_MS })
+}
+
+/// Whether nothing on the window is to move: a game runs (one this launcher started, or one the
+/// screen pretends runs). A scripted screenshot draws as it always did.
+fn holds_still(state: &State, screenshot: bool) -> bool {
+    state.game_running && !screenshot
+}
+
+/// Moves what only moves on to the frame drawn at `now` (seconds on the launcher's clock): the
+/// clock it goes by (see [`Motion`]), held while the game runs (see [`holds_still`]), is handed to
+/// the look, and the sky changes worlds by it, of `worlds`. Returns the time on it.
+pub(crate) fn move_on(motion: &mut Motion, state: &mut State, now: f64, worlds: usize, screenshot: bool) -> f64 {
+    let at = motion.at(now, holds_still(state, screenshot));
+    sb4_look::ui::set_motion_clock(Some(at));
+    state.sky.advance(at, worlds);
+    at
+}
+
 /// How the launcher draws now. A window that is in front, or that shows some of itself beside the
-/// game's, is drawn at the screen's rate, whether or not a game runs; one nobody can see, or that
-/// is minimised, hardly at all.
-fn drawing(minimised: bool, focused: bool, in_view: bool) -> Drawing {
+/// game's, is drawn at the screen's rate, and is held still while a game runs; one nobody can
+/// see, or that is minimised, hardly at all.
+fn drawing(minimised: bool, focused: bool, in_view: bool, game_runs: bool) -> Drawing {
     match (minimised, focused || in_view) {
+        (false, true) if game_runs => Drawing::Still,
         (false, true) => Drawing::Smoothly,
         _ => Drawing::Seldom,
+    }
+}
+
+/// The clock the sky and everything else that only moves on the window go by (handed to the
+/// look by [`sb4_look::ui::set_motion_clock`]): the launcher's own, less the time it was held
+/// still. It stops while the game runs, and goes on from there when the game ends, so that
+/// nothing jumps.
+#[derive(Default)]
+pub(crate) struct Motion {
+    /// Where it stopped, while it is held.
+    stopped: Option<f64>,
+    /// How far behind the launcher's clock it is.
+    behind: f64,
+}
+
+impl Motion {
+    /// The time on it at `now` (seconds on the launcher's clock), held still or not.
+    fn at(&mut self, now: f64, still: bool) -> f64 {
+        match (still, self.stopped) {
+            (true, Some(stopped)) => stopped,
+            (true, None) => *self.stopped.insert(now - self.behind),
+            (false, Some(stopped)) => {
+                self.stopped = None;
+                self.behind = now - stopped;
+                stopped
+            }
+            (false, None) => now - self.behind,
+        }
     }
 }
 
@@ -1880,6 +2120,7 @@ fn draw_overlays(state: &mut State, ctx: &egui::Context, cx: &Cx) {
     draw_popup(state, ctx, cx);
     state.draw_update_overlays(ctx, cx);
     state.draw_hd_overlays(ctx, cx);
+    state.draw_mods_overlays(ctx, cx);
 
     // "Press a key or button" prompt.
     sb4_look::settings::draw_capture(&mut state.capture, ctx, cx, below_title(ctx, cx));
@@ -1920,7 +2161,9 @@ impl eframe::App for LauncherApp {
 
     /// A scripted screenshot shows the page untouched, wherever the real mouse is: its moves,
     /// clicks and wheel are left out, and it counts as off the window.
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        // (Before anything of the frame is drawn, and before egui is told the time.)
+        self.pace(ctx, raw_input);
         if self.options.screenshot.is_some() {
             raw_input.events.retain(|event| {
                 !matches!(
@@ -1945,38 +2188,17 @@ impl eframe::App for LauncherApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if let Some(log) = &mut self.frame_log {
             log.begin();
-        }
-        // The sky and the prompts animate, so draw continuously, as long as anyone can see them.
-        // Minimised, or under the game's window, nothing shows, and the game wants the graphics
-        // card: then only look now and then (the game's end, the next track, the window coming
-        // back). Beside the game, on another monitor or in the part of the screen it leaves, the
-        // screen is seen and moves at the screen's rate, or an even share of it of 60 a second or
-        // more, so that the game keeps what its frames need of the graphics card.
-        let (minimised, focused) = ctx.input(|i| (i.viewport().minimized == Some(true), i.focused));
-        let at = ctx.input(|i| i.time);
-        if let Some(window) = self.window
-            && !minimised
-            && !focused
-            && self.options.screenshot.is_none()
-            && at - self.seen.looked_at >= SELDOM_MS as f64 / 1000.0
-        {
-            self.seen = Seen { in_view: window_in_view(window), looked_at: at };
-        }
-        // (A run that times the frames is looked at in a window that may well be covered, and is
-        // drawn as if it were seen.)
-        if drawing(minimised, focused, self.seen.in_view || self.window.is_none() || self.frame_log.is_some()) == Drawing::Seldom {
-            ctx.request_repaint_after(std::time::Duration::from_millis(SELDOM_MS));
-        } else {
-            let (period, from) = self.refresh.period(self.window);
-            if let Some(log) = &mut self.frame_log {
-                log.refresh(period, from.name());
+            log.held(self.held);
+            if self.drawing == Drawing::Still {
+                log.mark(if self.reading_pads { "still pads" } else { "still" });
             }
-            let interval = frame_interval(period, self.child.is_some());
-            ctx.request_repaint_after(self.pacer.next(std::time::Instant::now(), interval));
         }
+        // (When this frame came and when the next is to: see `pace`, which ran just before.)
+        ask_for_frame_in(ctx, self.next_frame);
         self.frame += 1;
         crate::ui::theme::show_hd(self.state.settings.graphics.hd_textures);
         let now = ctx.input(|i| i.time);
+        move_on(&mut self.motion, &mut self.state, now, self.theme.world_count(), self.options.screenshot.is_some());
 
         self.poll_jobs(ctx, now);
         self.pads.poll(now);
@@ -1999,6 +2221,9 @@ impl eframe::App for LauncherApp {
         // While a binding prompt is open, presses belong to it.
         let nav = if binding || self.state.capture.is_some() || !focused {
             NavInput::default()
+        } else if self.state.typing_search() {
+            // The keys type into the search box: only the gamepad still moves (and so leaves it).
+            NavInput::from_pad(&pad_nav)
         } else {
             NavInput::read(ctx, &pad_nav)
         };
@@ -2012,7 +2237,6 @@ impl eframe::App for LauncherApp {
             if quiet { 0.0 } else { audio.music_gain() },
             audio.effects_gain(),
         );
-        self.state.sky.advance(now, self.theme.world_count());
 
         self.part("audio");
         self.run_script(ctx);
@@ -2182,14 +2406,53 @@ mod tests {
 
     #[test]
     fn the_window_is_drawn_smoothly_wherever_it_is_seen() {
-        // In front, or beside the game's window: the screen's rate.
-        assert_eq!(drawing(false, true, true), Drawing::Smoothly);
-        assert_eq!(drawing(false, true, false), Drawing::Smoothly);
-        assert_eq!(drawing(false, false, true), Drawing::Smoothly);
+        // In front, or beside another window: the screen's rate.
+        assert_eq!(drawing(false, true, true, false), Drawing::Smoothly);
+        assert_eq!(drawing(false, true, false, false), Drawing::Smoothly);
+        assert_eq!(drawing(false, false, true, false), Drawing::Smoothly);
+        // Under another, or minimised: hardly at all.
+        assert_eq!(drawing(false, false, false, false), Drawing::Seldom);
+        assert_eq!(drawing(true, false, false, false), Drawing::Seldom);
+        assert_eq!(drawing(true, true, true, false), Drawing::Seldom);
+    }
+
+    #[test]
+    fn while_the_game_runs_a_window_that_is_seen_is_held_still() {
+        // In front, or beside the game's window: still, drawn for input and the looks.
+        assert_eq!(drawing(false, true, true, true), Drawing::Still);
+        assert_eq!(drawing(false, true, false, true), Drawing::Still);
+        assert_eq!(drawing(false, false, true, true), Drawing::Still);
         // Under it, or minimised: hardly at all, so that the game has the graphics card.
-        assert_eq!(drawing(false, false, false), Drawing::Seldom);
-        assert_eq!(drawing(true, false, false), Drawing::Seldom);
-        assert_eq!(drawing(true, true, true), Drawing::Seldom);
+        assert_eq!(drawing(false, false, false, true), Drawing::Seldom);
+        assert_eq!(drawing(true, true, true, true), Drawing::Seldom);
+    }
+
+    #[test]
+    fn a_still_window_in_front_reads_the_gamepads_often_enough_for_a_press() {
+        // In front with a gamepad: a read every 16 ms, shorter than any press of a button.
+        assert_eq!(still_wait(true, true), std::time::Duration::from_millis(16));
+        // Without one, or not in front, where the pads do not move its menus: the looks.
+        assert_eq!(still_wait(true, false), std::time::Duration::from_millis(SELDOM_MS));
+        assert_eq!(still_wait(false, true), std::time::Duration::from_millis(SELDOM_MS));
+    }
+
+    #[test]
+    fn what_only_moves_stops_while_the_game_runs_and_goes_on_from_there_after() {
+        let mut motion = Motion::default();
+        assert_eq!(motion.at(10.0, false), 10.0);
+        assert_eq!(motion.at(12.5, false), 12.5);
+        // The game starts at 12.5 s and runs for 100 s: it stands at 12.5 all the while.
+        for now in [12.5, 13.0, 60.0, 112.5] {
+            assert_eq!(motion.at(now, true), 12.5, "at {now} s");
+        }
+        // It ends: the clock goes on from where it stopped, not from where the launcher's is.
+        assert_eq!(motion.at(112.5, false), 12.5);
+        assert_eq!(motion.at(113.0, false), 13.0);
+        // A second game holds it again where it is then.
+        assert_eq!(motion.at(200.0, true), 100.0);
+        assert_eq!(motion.at(250.0, true), 100.0);
+        assert_eq!(motion.at(251.0, false), 100.0);
+        assert_eq!(motion.at(252.0, false), 101.0);
     }
 
     #[cfg(windows)]
@@ -2218,14 +2481,140 @@ mod tests {
         let ms = Duration::from_millis;
         let start = Instant::now();
         let mut pacer = Pacer::default();
+        let on_time = |next| Paced { hold: ms(0), next: ms(next) };
         // Each an interval after the one before, not after the time it was taken up (a frame
         // takes 3 ms to draw).
-        assert_eq!(pacer.next(start, ms(10)), ms(10));
-        assert_eq!(pacer.next(start + ms(10), ms(10)), ms(10));
-        assert_eq!(pacer.next(start + ms(21), ms(10)), ms(9));
-        // A frame taken up 25 ms late: the next at once, and the ones after in step with it.
-        assert_eq!(pacer.next(start + ms(55), ms(10)), ms(0));
-        assert_eq!(pacer.next(start + ms(55), ms(10)), ms(10));
+        assert_eq!(pacer.frame(start, ms(10), true), on_time(10));
+        assert_eq!(pacer.frame(start + ms(10), ms(10), true), on_time(10));
+        assert_eq!(pacer.frame(start + ms(21), ms(10), true), on_time(9));
+        // A frame taken up 25 ms late: the next an interval after it, not at once (it would only
+        // be drawn over), and the ones after in step with it.
+        assert_eq!(pacer.frame(start + ms(55), ms(10), true), on_time(10));
+        assert_eq!(pacer.frame(start + ms(65), ms(10), true), on_time(10));
+        // A frame drawn for input ahead of that is held until then.
+        assert_eq!(pacer.frame(start + ms(66), ms(10), true), Paced { hold: ms(9), next: ms(10) });
+    }
+
+    #[test]
+    fn input_after_a_long_wait_begins_the_beat_afresh() {
+        use std::time::{Duration, Instant};
+        let ms = Duration::from_millis;
+        let start = Instant::now();
+        let mut pacer = Pacer::default();
+        // A still window's look, then nothing for a quarter of a second.
+        assert_eq!(pacer.frame(start, ms(12), true), Paced { hold: ms(0), next: ms(12) });
+        // The mouse moves: its first frame is drawn at once; the second, a millisecond later,
+        // waits for the interval (it begins at 262 ms), and the one after that is due at 274.
+        assert_eq!(pacer.frame(start + ms(250), ms(12), true), Paced { hold: ms(0), next: ms(12) });
+        assert_eq!(pacer.frame(start + ms(251), ms(12), true), Paced { hold: ms(11), next: ms(12) });
+        assert_eq!(pacer.frame(start + ms(274), ms(12), true), Paced { hold: ms(0), next: ms(12) });
+    }
+
+    #[test]
+    fn a_frame_asked_for_ahead_of_its_time_is_held_until_then() {
+        use std::time::{Duration, Instant};
+        let ms = Duration::from_millis;
+        let start = Instant::now();
+        let mut pacer = Pacer::default();
+        assert_eq!(pacer.frame(start, ms(10), true), Paced { hold: ms(0), next: ms(10) });
+        // The mouse moved 2 ms after that frame: its frame waits for the 8 that are left, and the
+        // one after it is an interval on.
+        assert_eq!(pacer.frame(start + ms(2), ms(10), true), Paced { hold: ms(8), next: ms(10) });
+        // The frames were made half as far apart meanwhile (the game beside it ended): one waits
+        // no longer than the new interval.
+        assert_eq!(pacer.frame(start + ms(11), ms(5), true), Paced { hold: ms(5), next: ms(5) });
+        // Where frames are not held (no refresh to go by), it is drawn at once and the next is
+        // an interval after it.
+        assert_eq!(pacer.frame(start + ms(17), ms(5), false), Paced { hold: ms(0), next: ms(5) });
+    }
+
+    /// The launcher's frames on a made-up clock (milliseconds): for `moving` milliseconds the
+    /// mouse moves, each move asking for a frame at once as the window library does, `every`
+    /// milliseconds; then nothing asks, and the frames come when the pacer says. A frame takes
+    /// 0.3 ms to draw and nothing else holds it back (the presenting does not wait for the
+    /// screen). Gives when each frame began, the held ones after their wait.
+    fn frames_while_and_after_the_mouse_moves(interval: f64, hold_early: bool, every: f64, moving: f64, seconds: f64) -> Vec<f64> {
+        use std::time::{Duration, Instant};
+        let base = Instant::now();
+        let at = |t: f64| base + Duration::from_secs_f64(t / 1000.0);
+        let mut pacer = Pacer::default();
+        let (mut began, mut t) = (Vec::new(), 0.0f64);
+        while t < seconds * 1000.0 {
+            let paced = pacer.frame(at(t), Duration::from_secs_f64(interval / 1000.0), hold_early);
+            let begins = t + paced.hold.as_secs_f64() * 1000.0;
+            began.push(begins);
+            let drawn = begins + 0.3;
+            // The next frame: when it was asked to come, or at the first move of the mouse after
+            // this one was drawn, whichever is first.
+            let asked = begins + paced.next.as_secs_f64() * 1000.0;
+            let moved = (drawn / every).ceil() * every;
+            t = if moved < moving { asked.min(moved) } else { asked }.max(drawn);
+        }
+        began
+    }
+
+    #[test]
+    fn frames_drawn_for_the_mouse_are_an_interval_apart_and_none_is_missing_after_them() {
+        let interval = 1000.0 / 165.0 * AHEAD_OF_REFRESH;
+        // A mouse that reports a thousand times a second, moved for three seconds.
+        let began = frames_while_and_after_the_mouse_moves(interval, true, 1.0, 3000.0, 8.0);
+        let gaps: Vec<f64> = began.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        let (shortest, longest) = gaps.iter().fold((f64::MAX, 0.0f64), |(low, high), gap| (low.min(*gap), high.max(*gap)));
+        // No more frames than the screen shows, whoever asked, and no pause once the mouse is
+        // still (it drew a thousand a second here, and then none for fifteen seconds).
+        assert!(shortest > interval - 0.01, "the shortest gap: {shortest} ms");
+        assert!(longest < interval + 0.5, "the longest gap: {longest} ms");
+        assert!((began.len() as f64 - 8000.0 / interval).abs() < 3.0, "{} frames in 8 s", began.len());
+    }
+
+    #[test]
+    fn where_frames_are_not_held_the_ones_after_the_mouse_still_come_on_time() {
+        // No refresh to go by: a sixtieth of a second, and the mouse's frames are drawn as they
+        // come (the presenting holds them to the screen's rate there, 144 a second in this one).
+        let interval = 1000.0 / 60.0 * AHEAD_OF_REFRESH;
+        let began = frames_while_and_after_the_mouse_moves(interval, false, 1000.0 / 144.0, 3000.0, 8.0);
+        let after: Vec<f64> = began.windows(2).filter(|pair| pair[0] > 3000.0).map(|pair| pair[1] - pair[0]).collect();
+        let first = began.iter().find(|begin| **begin > 3000.0).unwrap() - began.iter().rev().find(|begin| **begin <= 3000.0).unwrap();
+        // (They were 4.1 s apart: each frame for the mouse had put the next timed one off by the
+        // 9.6 ms it came early.)
+        assert!(first <= interval + 0.01, "the first frame after the mouse stopped came {first} ms after the last one for it");
+        assert!(after.iter().all(|gap| (gap - interval).abs() < 0.01), "{after:?}");
+    }
+
+    #[test]
+    fn the_window_library_is_told_the_wait_that_was_asked_for() {
+        use std::time::Duration;
+        let ctx = egui::Context::default();
+        let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let into = told.clone();
+        ctx.set_request_repaint_callback(move |info| into.lock().unwrap().push(info.delay));
+        // (egui alone turns anything under a sixtieth of a second into "at once".)
+        for wait in [Duration::ZERO, Duration::from_micros(5714), Duration::from_millis(12), Duration::from_millis(250)] {
+            told.lock().unwrap().clear();
+            let _ = ctx.run(egui::RawInput::default(), |ctx| ask_for_frame_in(ctx, wait));
+            assert_eq!(*told.lock().unwrap(), [wait]);
+        }
+    }
+
+    #[test]
+    fn a_held_frame_shows_the_pointer_where_it_is_by_then() {
+        use egui::Event;
+        let button = |pos| Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Default::default() };
+        let (old, new) = (pos2(10.0, 10.0), pos2(40.0, 25.0));
+        // The last move is brought up to date, not the ones before it.
+        let mut events = vec![Event::PointerMoved(pos2(1.0, 1.0)), Event::PointerMoved(old)];
+        show_pointer_where_it_is(&mut events, new);
+        assert_eq!(events, [Event::PointerMoved(pos2(1.0, 1.0)), Event::PointerMoved(new)]);
+        // A click, or the pointer leaving, after the last move stands where it was.
+        for after in [button(old), Event::PointerGone] {
+            let mut events = vec![Event::PointerMoved(old), after.clone()];
+            show_pointer_where_it_is(&mut events, new);
+            assert_eq!(events, [Event::PointerMoved(old), after]);
+        }
+        // A frame in which the mouse did not move gets no move.
+        let mut events = vec![Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: vec2(0.0, 1.0), modifiers: Default::default() }];
+        show_pointer_where_it_is(&mut events, new);
+        assert_eq!(events.len(), 1);
     }
 
     /// The pacer against a screen that shows one queued frame at each refresh (Fifo presenting,
@@ -2251,7 +2640,7 @@ mod tests {
             }
         };
         while t < seconds * 1000.0 {
-            let wait = pacer.next(at(t), Duration::from_secs_f64(interval / 1000.0)).as_secs_f64() * 1000.0;
+            let wait = pacer.frame(at(t), Duration::from_secs_f64(interval / 1000.0), true).next.as_secs_f64() * 1000.0;
             let mut done = t + 0.5;
             until_refresh(done, &mut queued, &mut next_refresh, &mut missed);
             if queued >= 2 {

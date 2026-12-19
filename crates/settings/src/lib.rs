@@ -1342,9 +1342,9 @@ pub struct GraphicsSettings {
     pub path_tracing: bool,
     pub path_tracing_bounces: u8,
     pub ray_reconstruction: bool,
-    /// Light the surfaces as what they are made of, where the HD texture pack says (its material
-    /// maps: relief, roughness, metal, light of their own; see PLAN.md, "Materials").
-    pub path_tracing_materials: bool,
+    // The surfaces are always lit as what they are made of, where the HD texture pack says (see
+    // PLAN.md, "Materials"): settings files from when that was a switch still say
+    // `path_tracing_materials = ...`; the key is ignored when read.
     // There is no graphics API choice: the PC build renders with Vulkan only. Settings files
     // written before that still say `api = ...`; the key is ignored when read.
 }
@@ -1376,7 +1376,6 @@ impl Default for GraphicsSettings {
             path_tracing: false,
             path_tracing_bounces: 2,
             ray_reconstruction: true,
-            path_tracing_materials: true,
         }
     }
 }
@@ -2816,6 +2815,8 @@ mod tests {
             msaa = 2
             # Written before the PC build went Vulkan-only: ignored.
             api = "dx12"
+            # Written when the materials were a switch: ignored (they are always on).
+            path_tracing_materials = false
 
             [input.keyboard]
             a = "Space"
@@ -2833,6 +2834,7 @@ mod tests {
         assert_eq!(s.display.aspect_ratio, AspectRatio::SuperUltrawide32x9);
         assert_eq!(s.display.width, DisplaySettings::default().width);
         assert_eq!(s.graphics.msaa, 2);
+        assert!(!s.to_toml().unwrap().contains("path_tracing_materials"));
         assert!(s.graphics.frame_interpolation);
         assert_eq!(
             s.launcher.music_track,
