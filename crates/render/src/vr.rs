@@ -204,6 +204,18 @@ impl Vr {
         }
     }
 
+    /// Full dive: hands the game where the hands are from the head (between the eyes), for
+    /// Mario's gloves.
+    pub fn see_hands(&self, views: Option<&[sb4_xr::View; 2]>, hands: [Option<([f32; 3], [f32; 4])>; 2]) {
+        let Some(views) = views.filter(|_| self.dive) else {
+            sb4_input::set_vr_hands([None, None]);
+            return;
+        };
+        let [a, b] = views.map(|v| v.pose.position);
+        let head = [(a.x + b.x) / 2.0, (a.y + b.y) / 2.0, (a.z + b.z) / 2.0];
+        sb4_input::set_vr_hands(hands.map(|hand| hand.map(|(at, turn)| ([at[0] - head[0], at[1] - head[1], at[2] - head[2]], turn))));
+    }
+
     /// Full dive: turns the player by the right stick across (`turn`, -1 left to 1 right),
     /// smoothly or in steps as the settings say.
     pub fn turn(&mut self, turn: f32) {

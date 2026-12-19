@@ -1370,6 +1370,23 @@ pub fn vr_head() -> Option<([f32; 4], f32)> {
     *VR_HEAD.lock().unwrap()
 }
 
+/// One hand held in VR: where it is from the head, in metres, and its turn as a quaternion (x, y,
+/// z, w), both in the seat's space (see [`set_vr_head`]).
+pub type VrHand = ([f32; 3], [f32; 4]);
+
+static VR_HANDS: std::sync::Mutex<[Option<VrHand>; 2]> = std::sync::Mutex::new([None, None]);
+
+/// VR: the left and right hands now (each `None` while it is not seen). Full dive puts Mario's
+/// gloves on them.
+pub fn set_vr_hands(hands: [Option<VrHand>; 2]) {
+    *VR_HANDS.lock().unwrap() = hands;
+}
+
+/// VR: the left and right hands now (see [`set_vr_hands`]).
+pub fn vr_hands() -> [Option<VrHand>; 2] {
+    *VR_HANDS.lock().unwrap()
+}
+
 static VR_HUD_PULL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static VR_HUD_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3F80_0000);
 

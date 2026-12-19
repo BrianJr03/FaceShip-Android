@@ -1792,6 +1792,7 @@ impl App {
                 sb4_input::vr(None);
                 sb4_input::set_vr_view(sb4_input::VR_THEATER);
                 sb4_input::vr_turn(0.0);
+                sb4_input::set_vr_hands([None, None]);
                 self.menu.vr_fast_forward = false;
                 return Ok(VrStep::Exit);
             }
@@ -1829,6 +1830,7 @@ impl App {
         let pointed = if menu_open { vr.pointer_screen(false) } else { panel };
         vr.session.set_pointer_turn(head.filter(|_| !menu_open));
         let reading = vr.session.controls(&frame, &pointed, sb4_input::rumbling());
+        vr.see_hands(views.as_ref(), reading.hands);
         // Full dive: the right stick turns; the comfort vignette follows turning and moving.
         vr.turn(reading.turn);
         let stick = reading.remote.as_ref().map_or([0.0; 2], |r| r.stick);
