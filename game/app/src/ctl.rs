@@ -10,6 +10,12 @@
 //! - `press FRAMES BUTTONS [HELD]`: FRAMES frames from now, BUTTONS (`A`, `A+B`, names as
 //!   `--press` takes them, `SPIN` only pressed once) pressed once, or held for HELD frames; a
 //!   hold ends without letting go of what a `--hold` still holds.
+//! - `stick X Y`: the Nunchuk stick at X, Y (each from -1 to 1, y up) from the next frame on,
+//!   as `--stick` puts it; `stick 0 0` lets it go.
+//! - `point X Y`: the remote points at X, Y (each from -1 to 1, x right, y down), as `--point`.
+//! - `place X Y Z`: Mario is put there at the next frame, as `--place` puts him.
+//! - `stage NAME [SCENARIO]`: the game goes to that galaxy, as `--stage` takes it (from the
+//!   ship; with `SB4_WARP_ANYWHERE`, from any level).
 //! - `exit`: the game ends, as closing its window ends it.
 //!
 //! The idea comes from mkw-recomp's `runtime/core/base/ctl.c` (MIT).
@@ -27,10 +33,14 @@ enum Command {
     Frame,
     Shot(PathBuf),
     Press { after: u64, bits: u32, held: Option<u64> },
+    Stick([f32; 2]),
+    Point([f32; 2]),
+    Place([f32; 3]),
+    Stage(String, u32),
     Exit,
 }
 
-const USAGE: &str = "frame | shot PATH | press FRAMES BUTTONS [HELD] | exit";
+const USAGE: &str = "frame | shot PATH | press FRAMES BUTTONS [HELD] | stick X Y | point X Y | place X Y Z | stage NAME [SCENARIO] | exit";
 
 fn number(text: &str) -> Option<u64> {
     match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
@@ -57,6 +67,23 @@ fn parse(line: &str) -> Result<Command, String> {
                 _ => return Err(bad()),
             };
             Command::Press { after, bits, held }
+        }
+        ("stick" | "point", [x, y]) => {
+            let unit = |v: &str| v.parse::<f32>().ok().filter(|v| (-1.0..=1.0).contains(v)).ok_or_else(bad);
+            let at = [unit(x)?, unit(y)?];
+            if word == "stick" { Command::Stick(at) } else { Command::Point(at) }
+        }
+        ("place", [x, y, z]) => {
+            let real = |v: &str| v.parse::<f32>().ok().filter(|v| v.is_finite()).ok_or_else(bad);
+            Command::Place([real(x)?, real(y)?, real(z)?])
+        }
+        ("stage", [name, scenario @ ..]) if scenario.len() <= 1 => {
+            let scenario = match scenario {
+                [] => 1,
+                [n] => number(n).and_then(|n| u32::try_from(n).ok()).filter(|&n| n > 0).ok_or_else(bad)?,
+                _ => return Err(bad()),
+            };
+            Command::Stage(name.to_string(), scenario)
         }
         ("exit", []) => Command::Exit,
         _ => return Err(bad()),
@@ -101,6 +128,22 @@ fn run(line: &str, shown: &Arc<AtomicU64>) {
                     }
                 }
             });
+        }
+        Ok(Command::Stick(at)) => {
+            sb4_input::stick(at);
+            eprintln!("ctl: stick at {},{} from frame {now}", at[0], at[1]);
+        }
+        Ok(Command::Point(at)) => {
+            sb4_input::point(Some(at));
+            eprintln!("ctl: pointing at {},{} from frame {now}", at[0], at[1]);
+        }
+        Ok(Command::Place(at)) => {
+            crate::warp::place(now + 1, at);
+            eprintln!("ctl: Mario to be put at {},{},{} at frame {}", at[0], at[1], at[2], now + 1);
+        }
+        Ok(Command::Stage(name, scenario)) => {
+            crate::warp::request(&name, scenario, 0);
+            eprintln!("ctl: {name} scenario {scenario} asked for at frame {now}");
         }
         Ok(Command::Exit) => {
             eprintln!("ctl: exit at frame {now}");
@@ -204,6 +247,12 @@ mod tests {
             parse("press 0 a+b 30"),
             Ok(Command::Press { after: 0, bits: sb4_input::button::A | sb4_input::button::B, held: Some(30) })
         );
+        assert_eq!(parse("stick 0 1"), Ok(Command::Stick([0.0, 1.0])));
+        assert_eq!(parse("point -0.5 0.25"), Ok(Command::Point([-0.5, 0.25])));
+        assert_eq!(parse("place 1 -2.5 3"), Ok(Command::Place([1.0, -2.5, 3.0])));
+        assert!(parse("stick 2 0").is_err());
+        assert_eq!(parse("stage YosshiHomeGalaxy 2"), Ok(Command::Stage("YosshiHomeGalaxy".into(), 2)));
+        assert_eq!(parse("stage IslandFleetGalaxy"), Ok(Command::Stage("IslandFleetGalaxy".into(), 1)));
         assert_eq!(parse("exit"), Ok(Command::Exit));
     }
 
