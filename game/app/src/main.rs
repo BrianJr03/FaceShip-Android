@@ -10,6 +10,7 @@ mod messages;
 mod remote;
 mod removed;
 mod text;
+mod vr_pointer;
 mod warp;
 mod widescreen;
 

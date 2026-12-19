@@ -152,6 +152,7 @@ pub(crate) fn call(c: &mut Cpu, f: fn(&mut Cpu), r3: u32, r4: u32) -> u32 {
 pub fn hle_frame_loop(c: &mut Cpu) {
     orig_fn_804b6a70(c);
     crate::full_dive::see_world_map(c);
+    crate::vr_pointer::see_mode(c);
     if !ACTIVE.load(Ordering::Relaxed) {
         return;
     }

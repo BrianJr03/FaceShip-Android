@@ -735,8 +735,11 @@ fn clip_position(at: vec3<f32>) -> vec4<f32> {
     let perspective = (sp_xmisc() & 2u) == 0u;
     // VR's immersive view (see `Blocks::eye`): the world seen from the eye, through its own lens
     // (the game's depth range kept); the game's interface on a panel in front of the player.
-    let e = pc.eye & 0x7FFFFFFFu;
+    let e = pc.eye & 0x1FFFFFFFu;
     let panel = pc.eye != 0u && (pc.eye >> 31u) != 0u;
+    // (The first player's cursor while it aims at the world: on a panel as wide as the game's own
+    // view, so that it is seen where the world it points at is.)
+    let panel_words = select(16u, 20u, (pc.eye >> 30u & 1u) != 0u);
     // (Only the world as the picture shows it, over the whole framebuffer: a model drawn into a
     // corner of it to be copied (the file select's planets, Mario's shadow) is drawn as the game
     // draws it, the viewport's half width and height being 0x1A and 0x1B.)
@@ -772,8 +775,13 @@ fn clip_position(at: vec3<f32>) -> vec4<f32> {
         // Where it falls on the game's picture (-1 to 1 across and up), at that place on the
         // panel, which stands straight ahead of where the view was put straight.
         let w = select(clip.w, 1e-6, abs(clip.w) < 1e-6);
-        let on = clip.xy / w;
-        let seen = eye_turned(e, vec3<f32>(on.x * float(e + 16u), on.y * float(e + 17u), -float(e + 18u)));
+        var on = clip.xy / w;
+        // (The first player's cursor aiming at the world: drawn smaller about where it points.)
+        if ((pc.eye >> 29u & 1u) != 0u) {
+            let aim = vec2<f32>(float(e + 23u), float(e + 24u));
+            on = aim + (on - aim) * float(e + 25u);
+        }
+        let seen = eye_turned(e, vec3<f32>(on.x * float(e + panel_words), on.y * float(e + panel_words + 1u), -float(e + panel_words + 2u)));
         let lens = vec4<f32>(float(e + 12u), float(e + 13u), float(e + 14u), float(e + 15u));
         let out = vec4<f32>(lens.x * seen.x + lens.y * seen.z, lens.z * seen.y + lens.w * seen.z, 0.0, -seen.z);
         return vec4<f32>(out.x, -out.y, depth / w * out.w, out.w);

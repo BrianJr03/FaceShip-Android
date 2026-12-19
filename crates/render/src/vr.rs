@@ -62,8 +62,6 @@ pub(crate) struct Vr {
     recenter: Recenter,
     /// Full dive's snap turn: the right stick is still pushed from the last one.
     snapped: bool,
-    /// How wide the headset sees across from straight ahead (see [`head_of`]).
-    across: f32,
     /// Full dive's comfort vignette: how much of it is on now (0 to 1), when that was worked
     /// out, and until when the last snap turn keeps it on.
     vignette: (f32, Instant, Option<Instant>),
@@ -155,8 +153,6 @@ impl Vr {
         // (All round, the screen's picture shows the settings menu on the panel while it is open.)
         renderer.set_vr_screen(true);
         sb4_input::set_vr_view(view_code(settings.view));
-        sb4_input::set_vr_hud_pull(settings.hud_pull);
-        sb4_input::set_vr_hud_scale(settings.hud_scale);
         let room = Room::new(game_files, settings.theme, hd_keys, renderer.texture_pack());
         let recenter = Recenter::new();
         let modified = settings_file.as_ref().and_then(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok());
@@ -182,23 +178,53 @@ impl Vr {
             checked: Instant::now(),
             recenter,
             snapped: false,
-            across: 1.0,
             vignette: (0.0, Instant::now(), None),
             world_map: false,
         })
     }
 
     /// The screen the controller's ray points at: the theater's, or all round the panel the
-    /// game's interface is on (where the settings menu is shown too). While the game's camera is
-    /// turned by the head (`head_turns`, full dive), the panel spans as much of the view as the
-    /// game's picture does, so the pointer meets the world where it points.
-    pub fn pointer_screen(&self, head_turns: bool) -> Screen {
+    /// game's interface is on (where the settings menu is shown too). While the game's pointer
+    /// aims at the world, it points through the game's camera instead (see [`Vr::world_pointer`]).
+    pub fn pointer_screen(&self) -> Screen {
         if !self.immersive {
             return self.screen;
         }
-        let distance = self.settings.panel_distance;
-        let width = if head_turns { 2.0 * distance * self.across } else { self.settings.panel_width };
+        let (width, distance) = (self.settings.panel_width, self.settings.panel_distance);
         Screen { width, height: width * 9.0 / 16.0, distance, radius: None, lift: 0.0 }
+    }
+
+    /// The right hand's `aim` (where it is and which way it points, in the seat's space) in the
+    /// game's camera's space, as the eyes see it (see [`Vr::world_pointer`]): where, in the game's
+    /// units, and which way.
+    pub fn aim_in_camera(&self, aim: ([f32; 3], [f32; 3]), middle: [f32; 3], head: Option<[f32; 4]>) -> ([f32; 3], [f32; 3]) {
+        let (mut at, mut along) = aim;
+        if self.dive {
+            at = [at[0] - middle[0], at[1] - middle[1], at[2] - middle[2]];
+        }
+        if let Some(h) = head {
+            let back = [-h[0], -h[1], -h[2], h[3]];
+            (at, along) = (quat_turn(back, at), quat_turn(back, along));
+        }
+        (at.map(|v| v * IMMERSIVE_UNITS_PER_METRE), along)
+    }
+
+    /// All round, while the game's pointer aims at the world: where the right hand's `aim` (where
+    /// it is and which way it points, in the seat's space) points in the game's picture (as a
+    /// pointer has it, -1 to 1 across and down), through the game's camera as the eyes see it
+    /// (`middle` between the eyes, the game's camera turned by `head` in full dive, its `lens`).
+    /// Aimed `reach` metres out from the hand. `None` where that is off the picture; with it, how
+    /// far ahead of the game's camera that is (metres), for the cursor to be seen there.
+    pub fn world_pointer(&self, aim: ([f32; 3], [f32; 3]), middle: [f32; 3], head: Option<[f32; 4]>, lens: [f32; 4], reach: f32) -> Option<([f32; 2], f32)> {
+        let (at, along) = aim;
+        let mut p = [0, 1, 2].map(|k| at[k] + along[k] * reach);
+        if self.dive {
+            p = [p[0] - middle[0], p[1] - middle[1], p[2] - middle[2]];
+        }
+        if let Some(h) = head {
+            p = quat_turn([-h[0], -h[1], -h[2], h[3]], p);
+        }
+        picture_place(p, lens).map(|place| (place, -p[2]))
     }
 
     /// Full dive: hands the game the head's turn and how wide the headset sees, for its camera.
@@ -206,7 +232,6 @@ impl Vr {
         match views.filter(|_| self.dive) {
             Some(views) => {
                 let (head, across) = head_of(views);
-                self.across = across;
                 sb4_input::set_vr_head(Some((head, across)));
             }
             None => sb4_input::set_vr_head(None),
@@ -333,8 +358,6 @@ impl Vr {
         self.session.set_turning(self.dive);
         sb4_input::vr_turn(0.0);
         sb4_input::set_vr_view(if self.immersive { view_code(new.view) } else { sb4_input::VR_THEATER });
-        sb4_input::set_vr_hud_pull(new.hud_pull);
-        sb4_input::set_vr_hud_scale(new.hud_scale);
         if eyes != self.eye_size {
             let made = if self.immersive { renderer.set_game_eyes(Some(eyes)) } else { renderer.set_eyes(Some(eyes)) };
             match made {
@@ -358,7 +381,7 @@ impl Vr {
 /// and the head only turns them, so leaning never takes them out of his head. With `head` (full
 /// dive, the game's camera turned by the head: its turn for this frame), only the head's turn
 /// since is left to the eye.
-pub(crate) fn immersive_eye(view: &sb4_xr::View, dive: bool, middle: [f32; 3], panel: &Screen, head: Option<[f32; 4]>) -> [f32; EYE_WORDS] {
+pub(crate) fn immersive_eye(view: &sb4_xr::View, dive: bool, middle: [f32; 3], panel: &Screen, head: Option<[f32; 4]>, game_lens: Option<[f32; 4]>, cursor_at: Option<f32>, pointer: Option<[f32; 2]>) -> [f32; EYE_WORDS] {
     let (o, p) = (view.pose.orientation, view.pose.position);
     let (mut q, mut p) = ([o.x, o.y, o.z, o.w], [p.x, p.y, p.z]);
     if dive {
@@ -383,6 +406,20 @@ pub(crate) fn immersive_eye(view: &sb4_xr::View, dive: bool, middle: [f32; 3], p
     words[17] = panel.height / 2.0 * k;
     words[18] = panel.distance * k;
     words[19] = if dive { NEAR * k } else { 0.0 };
+    // The panel the game's whole view spans, as far off as the cursor's aim (or the interface's
+    // panel): what is drawn on it is seen where the game's camera sees that place on its picture,
+    // at that depth.
+    let distance = cursor_at.filter(|d| *d > NEAR).unwrap_or(panel.distance);
+    let (across, up) = game_lens.filter(|l| l[0] > 0.0 && l[2] > 0.0).map_or((panel.width / 2.0, panel.height / 2.0), |l| (distance / l[0], distance / l[2]));
+    words[20] = across * k;
+    words[21] = up * k;
+    words[22] = distance * k;
+    // Where the first player's cursor points on the game's picture (across and up), to be drawn
+    // smaller about.
+    let [across, down] = pointer.unwrap_or([0.0; 2]);
+    words[23] = across;
+    words[24] = -down;
+    words[25] = CURSOR_SIZE;
     words
 }
 
@@ -438,6 +475,25 @@ fn view_code(view: VrView) -> u8 {
     }
 }
 
+/// Where a point in the game camera's space (x right, y up, looking down -z) falls on its
+/// picture through `lens` (the projection's first four words), as a pointer has it: -1 to 1
+/// across and down. `None` behind the camera or off the picture.
+pub(crate) fn picture_place(p: [f32; 3], lens: [f32; 4]) -> Option<[f32; 2]> {
+    if p[2] > -1e-4 {
+        return None;
+    }
+    let w = -p[2];
+    let place = [(lens[0] * p[0] + lens[1] * p[2]) / w, -(lens[2] * p[1] + lens[3] * p[2]) / w];
+    place.iter().all(|v| (-1.0..=1.0).contains(v)).then_some(place)
+}
+
+/// Aiming at the world: the first player's cursor is drawn this size of the game's own.
+const CURSOR_SIZE: f32 = 0.5;
+
+/// Aiming at the world: the right hand's ray is taken to meet it this far out where the game
+/// finds nothing on it (the sky), in metres.
+pub(crate) const AIM_REACH: f32 = 30.0;
+
 /// The screen the settings describe.
 fn screen(settings: &VrSettings) -> Screen {
     Screen {
@@ -485,7 +541,7 @@ mod tests {
     }
 
     fn immersive_eye_test(v: &sb4_xr::View) -> [f32; EYE_WORDS] {
-        immersive_eye(v, false, [0.0; 3], &PANEL, None)
+        immersive_eye(v, false, [0.0; 3], &PANEL, None, None, None, None)
     }
 
     fn through(words: &[f32; EYE_WORDS], p: [f32; 3]) -> [f32; 3] {
@@ -494,16 +550,36 @@ mod tests {
     }
 
     #[test]
+    fn a_point_falls_on_the_picture_where_the_games_camera_sees_it() {
+        // Ninety degrees across and up: a point as far right as ahead is at the right edge.
+        let lens = [1.0, 0.0, 1.0, 0.0];
+        assert_eq!(picture_place([0.0, 0.0, -5.0], lens), Some([0.0, 0.0]));
+        let right_up = picture_place([2.5, 2.5, -5.0], lens).unwrap();
+        assert!((right_up[0] - 0.5).abs() < 1e-5 && (right_up[1] + 0.5).abs() < 1e-5, "up is negative: {right_up:?}");
+        assert_eq!(picture_place([0.0, 0.0, 5.0], lens), None, "behind");
+        assert_eq!(picture_place([6.0, 0.0, -5.0], lens), None, "off the side");
+    }
+
+    #[test]
+    fn the_cursors_panel_spans_the_games_view_at_the_panels_distance() {
+        let lens = [1.5, 0.0, 2.0, 0.0];
+        let words = immersive_eye(&view(0.0, [0.0; 3]), true, [0.0; 3], &PANEL, None, Some(lens), None, None);
+        let k = IMMERSIVE_UNITS_PER_METRE;
+        assert!((words[20] - PANEL.distance / 1.5 * k).abs() < 1e-3 && (words[21] - PANEL.distance / 2.0 * k).abs() < 1e-3);
+        assert!((words[22] - PANEL.distance * k).abs() < 1e-3);
+    }
+
+    #[test]
     fn in_full_dive_the_head_turns_the_eyes_but_does_not_move_them() {
         // The head leant 30 cm to the right, the eyes 6.4 cm apart: the left eye stays 3.2 cm left
         // of Mario's eyes, wherever the head is.
         let (left, right) = (view(0.0, [0.268, 0.1, 0.0]), view(0.0, [0.332, 0.1, 0.0]));
         let middle = between_eyes(&[left, right]);
-        let words = immersive_eye(&left, true, middle, &PANEL, None);
+        let words = immersive_eye(&left, true, middle, &PANEL, None, None, None, None);
         let seen = through(&words, [0.0, 0.0, -300.0]);
         assert!((seen[0] - 3.2).abs() < 1e-3 && seen[1].abs() < 1e-3, "{seen:?}");
         // Its near plane is close in full dive, and the game's own in immersive.
-        assert!(words[19] > 0.0 && immersive_eye(&left, false, middle, &PANEL, None)[19] == 0.0);
+        assert!(words[19] > 0.0 && immersive_eye(&left, false, middle, &PANEL, None, None, None, None)[19] == 0.0);
     }
 
     #[test]
@@ -514,12 +590,12 @@ mod tests {
         let views = [turned, turned];
         let (head, across) = head_of(&views);
         assert!((across - 0.9f32.tan()).abs() < 1e-4, "{across}");
-        let words = immersive_eye(&turned, true, between_eyes(&views), &PANEL, Some(head));
+        let words = immersive_eye(&turned, true, between_eyes(&views), &PANEL, Some(head), None, None, None);
         let seen = through(&words, [0.0, 0.0, -300.0]);
         assert!((seen[2] + 300.0).abs() < 1e-2 && seen[0].abs() < 1e-2, "{seen:?}");
         // Turned a further 10° left since: what is ahead in its view is 10° to the right.
         let further = view(std::f32::consts::FRAC_PI_2 + 10f32.to_radians(), [0.0; 3]);
-        let words = immersive_eye(&further, true, between_eyes(&views), &PANEL, Some(head));
+        let words = immersive_eye(&further, true, between_eyes(&views), &PANEL, Some(head), None, None, None);
         let seen = through(&words, [0.0, 0.0, -300.0]);
         assert!((seen[0].atan2(-seen[2]).to_degrees() - 10.0).abs() < 1e-2, "{seen:?}");
     }

@@ -36,10 +36,26 @@ pub const EFB_HEIGHT: u32 = 528;
 /// The framebuffer lines the picture shows.
 const PICTURE_LINES: u32 = 456;
 /// VR's immersive view: the words of an eye (see `sb4_gx::frame::Blocks::eye`): its matrix, its
-/// lens, the interface's panel and its near plane.
-pub const EYE_WORDS: usize = 20;
-/// `Blocks::eye`'s bit for a draw of the game's interface, put on the panel.
+/// lens, the interface's panel, its near plane, and the panel the game's whole view spans (for
+/// the cursor aiming at the world).
+pub const EYE_WORDS: usize = 26;
+/// `Blocks::eye`'s bit for a draw of the game's interface, put on the panel; and with it, the
+/// bit for one put on the panel the game's whole view spans instead.
 const EYE_PANEL: u32 = 1 << 31;
+const EYE_VIEW: u32 = 1 << 30;
+/// With [`EYE_VIEW`]: the first player's cursor, drawn smaller about where it points (the eye's
+/// words 23 to 25: that place on the game's picture, -1 to 1 across and up, and how much smaller).
+const EYE_CURSOR: u32 = 1 << 29;
+/// The BP register the game marks draws by while VR runs all round (see the game's
+/// `vr_pointer`): in its low two bits the first player's cursor ([`MARKED_CURSOR`]), or what else
+/// is drawn where the world is in the eyes (Yoshi's lock-on marks, [`MARKED_IN_WORLD`]); above
+/// them how far ahead of the game's camera it is to be seen, in its units (0: not said).
+const CURSOR_MARK: u32 = 0x6F;
+const MARKED_CURSOR: u32 = 1;
+const MARKED_IN_WORLD: u32 = 2;
+/// VR's immersive view: at most this many marked draws are each seen at a depth of their own
+/// (see [`Renderer::render_immersive_eye`]).
+const MAX_MARKED: usize = 16;
 /// Limits on the internal resolution, as a multiple of the picture's size on screen.
 const MIN_SCALE: f32 = 0.25;
 const MAX_SCALE: f32 = 8.0;
@@ -189,6 +205,25 @@ fn pane_share(frame: &Frame, draw: &Draw) -> f32 {
     // (The viewport is 2 by 2. What is not a number covers nothing.)
     (area.sum::<f32>() / 4.0).max(0.0)
 }
+
+/// The game's camera's lens in `frame`: the first four projection words (across: scale and
+/// offset; up: scale and offset) of its first perspective draw over the whole picture, as VR's
+/// immersive view takes the world to be.
+pub fn world_lens(frame: &Frame) -> Option<[f32; 4]> {
+    frame.commands.iter().find_map(|command| {
+        let Command::Draw(draw) = command else { return None };
+        let xf = draw.blocks.xf_regs as usize;
+        let word = |at: usize| frame.consts.get(xf + at).copied();
+        let float = |at: usize| word(at).map(f32::from_bits);
+        let whole = float(0x1A)?.abs() * 2.0 >= WHOLE_VIEWPORT[0] && float(0x1B)?.abs() * 2.0 >= WHOLE_VIEWPORT[1];
+        (word(0x26)? == 0 && whole).then_some(())?;
+        Some([float(0x20)?, float(0x21)?, float(0x22)?, float(0x23)?])
+    })
+}
+
+/// A viewport this large or larger (framebuffer pixels across and down) shows the world (the
+/// shader's `WHOLE_VIEWPORT`).
+const WHOLE_VIEWPORT: [f32; 2] = [600.0, 400.0];
 
 /// VR's immersive view: whether an interface draw of a kind of [`Renderer::interface_kinds`]'s is a
 /// fade: a pane ([`is_pane`]) of a colour alone, blended over the picture.
@@ -1885,6 +1920,20 @@ pub struct Renderer {
     /// the eye's picture (see [`Self::render_immersive_eye`]).
     eye_vignette: Option<(f32, [f32; 2])>,
     panel_now: bool,
+    /// The draw recorded now is the first player's cursor (see [`CURSOR_MARK`]); and while VR's
+    /// pointer aims at the world, it is drawn where it points there in the eyes, and not at all
+    /// in the window.
+    cursor_now: bool,
+    pub cursor_in_world: bool,
+    /// How far ahead of the game's camera the marked draw recorded now is to be seen, in its
+    /// units (0: as far as the cursor's aim; see [`CURSOR_MARK`]).
+    depth_now: u32,
+    /// The marked draw recorded now is the first player's cursor itself ([`MARKED_CURSOR`]).
+    pointer_now: bool,
+    /// VR's immersive view: the depths marked draws are seen at this frame, in the game's units,
+    /// each with words of the eye's own (see [`Renderer::render_immersive_eye`]).
+    immersive_marked: Vec<u32>,
+
     /// Each eye's own copies of the picture (and their spares), put in place of the window's
     /// while that eye's frame is drawn: a picture the game copies and shows again later (a
     /// frozen frame as a menu fades in) is then that eye's own, not the eye's drawn last.
@@ -2961,6 +3010,12 @@ impl Renderer {
             immersive_hud: Vec::new(),
             eye_vignette: None,
             panel_now: false,
+            cursor_now: false,
+            cursor_in_world: false,
+            depth_now: 0,
+            pointer_now: false,
+            immersive_marked: Vec::new(),
+
             eye_copies: Default::default(),
             vr_screen: false,
             screen: None,
@@ -3307,10 +3362,21 @@ impl Renderer {
                 continue;
             }
             let draw_blocks = blocks.and_then(|b| b.get(i)).copied().unwrap_or(draw.blocks);
+            // (The first player's cursor, while VR points at the world: not in the window.)
+            let mark = frame.consts.get((draw_blocks.bp + CURSOR_MARK) as usize).copied();
+            let depth_marked = mark.map_or(0, |m| m >> 2);
+            let mark = mark.map(|m| m & 3);
+            if self.cursor_in_world && self.immersive_eye.is_none() && mark == Some(MARKED_CURSOR) {
+                continue;
+            }
             let was = self.motion_on.then(|| before.and_then(|b| b.get(i)).copied().unwrap_or(draw_blocks));
             self.hud_now = hud.get(i).copied().unwrap_or(0);
+            self.panel_now = self.immersive_hud.get(i).is_some_and(|&kind| kind != 0);
+            self.cursor_now = matches!(mark, Some(MARKED_CURSOR | MARKED_IN_WORLD));
+            self.depth_now = depth_marked;
+            self.pointer_now = mark == Some(MARKED_CURSOR);
             let drawn = self.draw(cmd, f, draw, draw_blocks, was, (&frame.consts, blended), &mut bound, traced.get(i).copied().unwrap_or(Traced::No));
-            self.hud_now = 0;
+            (self.hud_now, self.cursor_now) = (0, false);
             drawn?;
         }
         Ok(())
@@ -4895,7 +4961,7 @@ impl Renderer {
         let extra_words = blended.map_or(0, |b| b.words());
         {
             let pf = &mut self.frames[f];
-            let consts_size = (const_bytes.len() + 4 * (extra_words + JITTER_WORDS + EYE_WORDS)) as u64;
+            let consts_size = (const_bytes.len() + 4 * (extra_words + JITTER_WORDS + EYE_WORDS * (1 + MAX_MARKED))) as u64;
             let replaced = [
                 self.gpu.ensure_host_buffer(&mut pf.vertices, frame.vertices.len() as u64, GEOMETRY_USE | vk::BufferUsageFlags::VERTEX_BUFFER)?,
                 self.gpu.ensure_host_buffer(&mut pf.indices, index_bytes.len() as u64, GEOMETRY_USE | vk::BufferUsageFlags::INDEX_BUFFER)?,
@@ -4927,6 +4993,16 @@ impl Renderer {
                 Some(eye) => {
                     let at = const_bytes.len() + 4 * (extra_words + JITTER_WORDS);
                     pf.consts.words_mut(at, EYE_WORDS).copy_from_slice(&eye.map(f32::to_bits));
+                    // Then a copy for each marked draw seen at its own depth: the panel the game's
+                    // whole view spans, that far off.
+                    for (slot, &depth) in self.immersive_marked.iter().take(MAX_MARKED).enumerate() {
+                        let mut words = eye;
+                        let scale = depth as f32 / words[22].max(1e-3);
+                        for w in &mut words[20..23] {
+                            *w *= scale;
+                        }
+                        pf.consts.words_mut(at + 4 * EYE_WORDS * (1 + slot), EYE_WORDS).copy_from_slice(&words.map(f32::to_bits));
+                    }
                     (frame.consts.len() + extra_words + JITTER_WORDS) as u32
                 }
                 None => 0,
@@ -5247,6 +5323,16 @@ impl Renderer {
                     let before = self.motion_on.then(|| motion_before.as_ref().and_then(|b| b.get(i)).copied().unwrap_or(draw_blocks));
                     self.hud_now = hud.get(i).copied().unwrap_or(0);
                     self.panel_now = self.immersive_hud.get(i).is_some_and(|&kind| kind != 0);
+                    let mark = frame.consts.get((draw_blocks.bp + CURSOR_MARK) as usize).copied();
+                    let depth_marked = mark.map_or(0, |m| m >> 2);
+                    let mark = mark.map(|m| m & 3);
+                    self.cursor_now = matches!(mark, Some(MARKED_CURSOR | MARKED_IN_WORLD));
+                    self.depth_now = depth_marked;
+            self.pointer_now = mark == Some(MARKED_CURSOR);
+                    self.pointer_now = mark == Some(MARKED_CURSOR);
+                    if mark == Some(MARKED_CURSOR) && self.cursor_in_world && self.immersive_eye.is_none() {
+                        continue;
+                    }
                     // The scene's depth, for the upscaler, before the game writes over it (see
                     // `Renderer::scene_depth`).
                     if self.motion_on && world_drawn && fills_depth(&draw.state) {
@@ -5850,12 +5936,33 @@ impl Renderer {
     /// With `vignette`, the comfort vignette's strength and middle (across and down, 0 to 1) are
     /// laid over the eye's picture.
     #[allow(clippy::too_many_arguments)]
+    /// The eye's words the draw recorded now reads: the eye's own, or for a marked draw seen at
+    /// a depth of its own, its copy (see [`Self::render_immersive_eye`]).
+    fn eye_words_now(&self) -> u32 {
+        if self.eye_at == 0 || !(self.cursor_now && self.cursor_in_world) {
+            return self.eye_at;
+        }
+        match self.immersive_marked.iter().take(MAX_MARKED).position(|&depth| depth == self.depth_now && depth != 0) {
+            Some(slot) => self.eye_at + (EYE_WORDS * (1 + slot)) as u32,
+            None => self.eye_at,
+        }
+    }
+
     pub fn render_immersive_eye(&mut self, frame: &Frame, eye: usize, out: vk::Image, words: [f32; EYE_WORDS], screen: Option<vk::Image>, vignette: Option<(f32, [f32; 2])>) -> Result<()> {
         let Some(mut target) = self.eyes.get_mut(eye).and_then(Option::take) else {
             return Err(format!("no render target for eye {eye}"));
         };
         self.swap_target(&mut target);
         self.immersive_eye = Some(words);
+        // The depths the frame's marked draws ask for, each with its own words.
+        self.immersive_marked.clear();
+        for command in &frame.commands {
+            let Command::Draw(draw) = command else { continue };
+            let depth = frame.consts.get((draw.blocks.bp + CURSOR_MARK) as usize).map_or(0, |m| m >> 2);
+            if depth != 0 && !self.immersive_marked.contains(&depth) && self.immersive_marked.len() < MAX_MARKED {
+                self.immersive_marked.push(depth);
+            }
+        }
         // (The game's interface goes on the panel: which draws it is, as the window's HDR finds it.
         // A fade is drawn over all the eye sees instead, as the game draws it over all its picture.)
         self.immersive_hud = self.interface_kinds(frame, None, None);
@@ -5873,7 +5980,7 @@ impl Renderer {
         self.swap_copies(eye);
         self.immersive_eye = None;
         self.immersive_hud.clear();
-        (self.eye_at, self.panel_now) = (0, false);
+        (self.eye_at, self.panel_now, self.cursor_now) = (0, false, false);
         self.swap_target(&mut target);
         self.eyes[eye] = Some(target);
         result
@@ -7975,7 +8082,10 @@ impl Renderer {
             jitter: motion.jitter,
             view_x: motion.view_x,
             view_y: motion.view_y,
-            eye: self.eye_at | if self.eye_at != 0 && self.panel_now { EYE_PANEL } else { 0 },
+            eye: self.eye_words_now()
+                | if self.eye_at != 0 && self.panel_now { EYE_PANEL } else { 0 }
+                | if self.eye_at != 0 && self.cursor_now && self.cursor_in_world { EYE_PANEL | EYE_VIEW } else { 0 }
+                | if self.eye_at != 0 && self.cursor_now && self.cursor_in_world && self.pointer_now { EYE_CURSOR } else { 0 },
             ..blocks
         };
         let d = &self.gpu.device;

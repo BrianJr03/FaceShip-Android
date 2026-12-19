@@ -19,7 +19,7 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use sb4_runtime::{Cpu, ps::Ps};
+use sb4_runtime::Cpu;
 
 use crate::warp::{call, mario_is_there};
 
@@ -33,8 +33,8 @@ unsafe extern "Rust" {
     safe fn fn_8004f0f0(c: &mut Cpu);
     /// `MR::getPlayerUpVec(out)`: his up, against his gravity.
     safe fn fn_8004f3d0(c: &mut Cpu);
-    /// `MR::setFovy(f1)`: the camera's field of view, up and down, in degrees.
-    safe fn fn_8001cf00(c: &mut Cpu);
+    /// `CameraContext::updateProjectionMtx(this)`: the camera's projection, from its field of view.
+    safe fn orig_fn_801118a0(c: &mut Cpu);
     /// `MR::isEventCameraActive()` and `MR::isDemoActive()`.
     safe fn fn_8001d390(c: &mut Cpu);
     safe fn fn_80020b80(c: &mut Cpu);
@@ -119,9 +119,9 @@ static HIDDEN_SHAPES: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 /// Mario's actor, his eyes and the way his body faces (forward, up) this frame, while the
 /// player's hands hold his gloves.
 static GLOVE_BODY: Mutex<Option<(u32, Vec3, Vec3, Vec3)>> = Mutex::new(None);
-/// The game's own field of view, kept while full dive widens it to the headset's (`None`: not
-/// widened).
-static GAME_FOVY: Mutex<Option<f32>> = Mutex::new(None);
+/// The field of view full dive gives the camera's projection, as wide as the headset sees
+/// (`None`: the game's own).
+static DIVE_FOVY: Mutex<Option<f32>> = Mutex::new(None);
 
 type Vec3 = [f32; 3];
 
@@ -175,20 +175,6 @@ fn fovy_for(across: f32) -> f32 {
     2.0 * (across * 9.0 / 16.0).atan().to_degrees()
 }
 
-/// Puts the camera's field of view at `fovy` degrees, keeping the game's own the first time.
-fn widen(c: &mut Cpu, context: u32, fovy: f32) {
-    let now = c.mem.rf32(context + CONTEXT_FOVY);
-    let mut kept = GAME_FOVY.lock().unwrap();
-    if (now - fovy).abs() < 1e-3 {
-        return;
-    }
-    // (The game's own, or one it set since.)
-    *kept = Some(now);
-    drop(kept);
-    c.f[1] = Ps::s(f64::from(fovy));
-    fn_8001cf00(c);
-}
-
 /// Whether the game's camera is turned by the head now (see [`head_used`]).
 static HEAD_TURNS: AtomicBool = AtomicBool::new(false);
 
@@ -205,11 +191,21 @@ pub fn head_turns_camera() -> bool {
     HEAD_TURNS.load(Ordering::Relaxed)
 }
 
-/// Gives the camera back the game's own field of view, if full dive widened it.
-fn narrow(c: &mut Cpu) {
-    if let Some(fovy) = GAME_FOVY.lock().unwrap().take() {
-        c.f[1] = Ps::s(f64::from(fovy));
-        fn_8001cf00(c);
+/// `CameraContext::updateProjectionMtx`: in full dive, the projection made with the field of view
+/// as wide as the headset sees (the game's own is put back after: its camera sets one each
+/// frame, after full dive's view, so asking it for a wider one did not last).
+#[unsafe(no_mangle)]
+pub fn hle_projection(c: &mut Cpu) {
+    let context = c.r[3];
+    let wide = *DIVE_FOVY.lock().unwrap();
+    match wide.filter(|_| sb4_runtime::Mem::is_ram(context, CONTEXT_FOVY + 4)) {
+        Some(fovy) => {
+            let own = c.mem.rf32(context + CONTEXT_FOVY);
+            c.mem.wf32(context + CONTEXT_FOVY, fovy);
+            orig_fn_801118a0(c);
+            c.mem.wf32(context + CONTEXT_FOVY, own);
+        }
+        None => orig_fn_801118a0(c),
     }
 }
 
@@ -375,7 +371,7 @@ pub(crate) fn see_world_map(c: &Cpu) {
 pub fn hle_camera_view(c: &mut Cpu) {
     orig_fn_8001ce60(c);
     let on = sb4_input::vr_view() == sb4_input::VR_FULL_DIVE;
-    if !on && !BODY_HIDDEN.load(Ordering::Relaxed) && GAME_FOVY.lock().unwrap().is_none() {
+    if !on && !BODY_HIDDEN.load(Ordering::Relaxed) && DIVE_FOVY.lock().unwrap().is_none() {
         *FACING.lock().unwrap() = None;
         head_used(None);
         return;
@@ -390,7 +386,7 @@ pub fn hle_camera_view(c: &mut Cpu) {
     } else {
         // Left for another view: the game's camera as it was, and his body shown again.
         head_used(None);
-        narrow(c);
+        *DIVE_FOVY.lock().unwrap() = None;
         *FACING.lock().unwrap() = None;
         *GLOVE_BODY.lock().unwrap() = None;
         if mario_is_there(c) {
@@ -404,7 +400,7 @@ fn dive(c: &mut Cpu, slot: u32, name_at: u32) {
     let filmed = !mario_is_there(c) || call(c, fn_8001d390, 0, 0) & 0xFF != 0 || call(c, fn_80020b80, 0, 0) & 0xFF != 0;
     if filmed {
         head_used(None);
-        narrow(c);
+        *DIVE_FOVY.lock().unwrap() = None;
         *GLOVE_BODY.lock().unwrap() = None;
         if mario_is_there(c) {
             body_shown(c, true);
@@ -439,11 +435,11 @@ fn dive(c: &mut Cpu, slot: u32, name_at: u32) {
     let (view, inverse_view) = view_at(eye, forward, up, head.map(|(q, _)| q));
     match head {
         Some((q, across)) => {
-            widen(c, context, fovy_for(across));
+            *DIVE_FOVY.lock().unwrap() = Some(fovy_for(across));
             head_used(Some(q));
         }
         None => {
-            narrow(c);
+            *DIVE_FOVY.lock().unwrap() = None;
             head_used(None);
         }
     }
