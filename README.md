@@ -548,7 +548,10 @@ Only what was checked is written here; [PLAN.md](PLAN.md), "Is it safe? The audi
   1.98.1 and 1.99.1 are point releases that fixed bugs in the compiler (code it compiled wrongly),
   and the newer the stable release, the fewer such bugs are left in it. Setup, `sb4 build` and
   `sh sb4.sh` update an older Rust that came with rustup (`rustup update stable`) and say what to
-  do for any other. The newest stable one is fine, and is what rustup gives.
+  do for any other. The newest stable one is fine, and is what rustup gives. On Windows it is the
+  one for Microsoft's tools (`x86_64-pc-windows-msvc`, rustup's default there): where the default
+  Rust is for the GNU tools (`x86_64-pc-windows-gnu`), setup and `sb4 build` add rustup's stable
+  Rust for Microsoft's tools beside it, and builds use that one.
 - **What "unsafe" means.** Rust checks memory use for you, except in blocks marked `unsafe`, where
   the programmer promises it by hand. It is not a label for dangerous software, and not another
   version of Rust: it is part of the stable language, and every program that talks to a graphics

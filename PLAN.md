@@ -4577,6 +4577,23 @@ runs `sb4 build`, so it goes through the same check; its own message for a missi
 unchanged. Not done: pinning one exact Rust in a `rust-toolchain.toml`, which would make every
 player download it and which the owner has not asked for.
 
+**A Rust for the GNU tools on Windows (18 Dec, issue 1).** A player's setup said "Rust: found." and
+then built nothing: their default Rust was `x86_64-pc-windows-gnu`, whose `rustc` makes the import
+libraries of `raw-dylib` crates (`windows-sys`, `windows-link`, `getrandom`) with the `dlltool` on
+the PATH, and theirs was an old 32-bit MinGW's in `C:\MinGW\bin` ("Invalid bfd target"). The
+Microsoft C++ tools setup found went unused. The version was checked, never the host. Now, on
+Windows, a Rust whose `rustc -vV` host is `*-pc-windows-gnu` (or `-gnullvm`) is not built with:
+cargo gets `RUSTUP_TOOLCHAIN=stable-<processor>-pc-windows-msvc` (`GnuRust` in
+`tools/sb4/src/build.rs`, `msvc_toolchain` in the launcher's `updates/update.rs`), and the
+player's default stays as it is. Setup lists adding it ("Rust for Microsoft's C++ tools", about
+1 GB, `rustup toolchain install … --profile minimal`) with its other installs; `sb4 build` adds it
+itself, as it updates an old Rust; a GNU Rust without rustup gets rustup's installer (setup) or a
+message saying to install it (`sb4 build`). The build tool sets the variable only once rustup has
+the toolchain; the launcher sets it wherever cargo is rustup's and the host is GNU. Left alone:
+a toolchain chosen already, by `RUSTUP_TOOLCHAIN` or a `rust-toolchain` file in the checkout or
+above (as a build without Visual Studio, with the GNU tools, would write). Tested by unit tests of the
+parsing; not on a PC whose default Rust is the GNU one.
+
 **The crates.** Names and versions only, to OSV (`api.osv.dev/v1/querybatch`, crates.io), for the
 three lock files (499, 370 and 712 packages; 476, 255 and 706 of them from crates.io). Hits, and
 whether the project's use is touched (`cargo tree --target all -e all` on each workspace):

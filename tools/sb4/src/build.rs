@@ -78,8 +78,9 @@ pub fn run_step(what: &str, dir: &Path, program: &str, args: &[&OsStr]) -> AnyRe
 }
 
 /// What a build's programs are started with beyond what they inherit: the short build folder
-/// for a checkout in a deep folder, and cargo's own folder on the path where cargo is not
-/// found on it.
+/// for a checkout in a deep folder, cargo's own folder on the path where cargo is not found on
+/// it, and on Windows rustup's toolchain for Microsoft's tools where the Rust found builds for
+/// the GNU one (see [`GnuRust`]).
 fn child_env(dir: &Path, program: &str) -> Vec<(OsString, OsString)> {
     let mut env = Vec::new();
     if program == "cargo" {
@@ -93,8 +94,155 @@ fn child_env(dir: &Path, program: &str) -> Vec<(OsString, OsString)> {
         if let Some(path) = path_with_cargo() {
             env.push(("PATH".into(), path));
         }
+        if let Some(toolchain) = msvc_instead(dir) {
+            env.push(("RUSTUP_TOOLCHAIN".into(), toolchain.into()));
+        }
     }
     env
+}
+
+/// The path builds start Rust's programs with: cargo's own folder in front where it is needed
+/// (see [`path_with_cargo`]).
+fn rust_path() -> Option<OsString> {
+    path_with_cargo().or_else(|| std::env::var_os("PATH"))
+}
+
+/// A Rust on Windows that builds for Windows' GNU tools (`x86_64-pc-windows-gnu`: rustup's
+/// default set so, or a Rust from Chocolatey or MSYS2). FaceShip builds with Microsoft's tools,
+/// which setup installs; a GNU Rust uses MinGW's instead, whichever is on the path. (A player's
+/// was an old 32-bit MinGW, whose `dlltool` could not make the 64-bit import libraries of
+/// `windows-sys` and `getrandom`, "Invalid bfd target", and nothing built: issue 1.) Builds then
+/// use rustup's stable Rust for Microsoft's tools, its twin, which rustup keeps beside the other;
+/// the player's default stays as it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct GnuRust {
+    /// What it builds for, as `rustc -vV` says: `x86_64-pc-windows-gnu`.
+    pub host: String,
+    /// The rustup it came with, if it did.
+    pub rustup: Option<PathBuf>,
+    /// The toolchain builds use instead: `stable-x86_64-pc-windows-msvc`.
+    pub twin: String,
+    /// Whether rustup has the twin (never, without rustup).
+    pub installed: bool,
+}
+
+/// For a Rust that builds for Windows' GNU tools, from its host (`x86_64-pc-windows-gnu`, or
+/// `-gnullvm`), the toolchain FaceShip builds with instead: rustup's stable one for Microsoft's
+/// tools, for the same processor. `None` for any other host.
+pub(crate) fn msvc_twin(host: &str) -> Option<String> {
+    let arch = ["-pc-windows-gnullvm", "-pc-windows-gnu"].iter().find_map(|gnu| host.strip_suffix(gnu))?;
+    Some(format!("stable-{arch}-pc-windows-msvc"))
+}
+
+/// What a Rust builds for, from what `rustc -vV` prints (its `host:` line).
+pub(crate) fn host_of(verbose: &str) -> Option<&str> {
+    verbose.lines().find_map(|line| line.strip_prefix("host:")).map(str::trim).filter(|host| !host.is_empty())
+}
+
+/// Whether what `rustup toolchain list` prints lists `toolchain` (each line starts with a
+/// toolchain's name: `stable-x86_64-pc-windows-gnu (active, default)`).
+pub(crate) fn lists_toolchain(list: &str, toolchain: &str) -> bool {
+    list.lines().filter_map(|line| line.split_whitespace().next()).any(|name| name == toolchain)
+}
+
+/// Whether a `rust-toolchain` file in `dir` or a folder above it names the toolchain. It is left
+/// to: rustup installs by itself whatever such a file names.
+pub(crate) fn toolchain_file_above(dir: &Path) -> bool {
+    std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf()).ancestors().any(|d| d.join("rust-toolchain.toml").is_file() || d.join("rust-toolchain").is_file())
+}
+
+/// Whether the toolchain for builds from `dir` is chosen already: by `RUSTUP_TOOLCHAIN`, or by a
+/// `rust-toolchain` file (see [`toolchain_file_above`]).
+fn toolchain_chosen(dir: &Path) -> bool {
+    std::env::var_os("RUSTUP_TOOLCHAIN").is_some() || toolchain_file_above(dir)
+}
+
+/// The Rust found from `dir` (this program's own folder for `None`), where it builds for Windows'
+/// GNU tools (see [`GnuRust`]). `None` for any other, where the toolchain is chosen already (see
+/// [`toolchain_chosen`]), and on other systems.
+pub(crate) fn gnu_rust(dir: Option<&Path>) -> Option<GnuRust> {
+    if !cfg!(windows) || toolchain_chosen(dir.unwrap_or(Path::new("."))) {
+        return None;
+    }
+    let path = rust_path();
+    let run = |program: &Path, args: &[&str]| {
+        let mut command = command(program);
+        command.args(args);
+        if let Some(path) = &path {
+            command.env("PATH", path);
+        }
+        if let Some(dir) = dir {
+            command.current_dir(dir);
+        }
+        command.output().ok().filter(|out| out.status.success()).map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let verbose = run(&find_on_path("rustc", path.as_deref())?, &["-vV"])?;
+    let host = host_of(&verbose)?.to_string();
+    let twin = msvc_twin(&host)?;
+    let rustup = find_on_path("rustup", path.as_deref());
+    let installed = rustup.as_deref().and_then(|rustup| run(rustup, &["toolchain", "list"])).is_some_and(|list| lists_toolchain(&list, &twin));
+    Some(GnuRust { host, rustup, twin, installed })
+}
+
+/// Set once this program has installed the twin (see [`install_msvc_rust`]).
+static TWIN_INSTALLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The Rust found from `dir`, as [`gnu_rust`] says: looked for once (the toolchain's being chosen
+/// already, on every call).
+fn found_gnu_rust(dir: &Path) -> Option<&'static GnuRust> {
+    static FOUND: std::sync::OnceLock<Option<GnuRust>> = std::sync::OnceLock::new();
+    if !cfg!(windows) || toolchain_chosen(dir) {
+        return None;
+    }
+    FOUND.get_or_init(|| gnu_rust(Some(dir))).as_ref()
+}
+
+/// The toolchain builds from `dir` use where the Rust found builds for Windows' GNU tools (see
+/// [`GnuRust`]): its twin, once rustup has it.
+fn msvc_instead(dir: &Path) -> Option<&'static str> {
+    let gnu = found_gnu_rust(dir)?;
+    let installed = gnu.installed || TWIN_INSTALLED.load(std::sync::atomic::Ordering::Relaxed);
+    (gnu.rustup.is_some() && installed).then_some(gnu.twin.as_str())
+}
+
+/// Whether a toolchain's name is a twin for Microsoft's tools, as [`msvc_twin`] makes them: the
+/// launcher's updates name it already where the default is for the GNU tools.
+pub(crate) fn is_msvc_twin(name: &str) -> bool {
+    name.strip_prefix("stable-").and_then(|rest| rest.strip_suffix("-pc-windows-msvc")).is_some_and(|arch| !arch.is_empty() && !arch.contains('-'))
+}
+
+/// Installs the twin through rustup (`rustup toolchain install`, with its minimal profile): for
+/// setup, and for `sb4 build`.
+pub(crate) fn install_msvc_rust(rustup: &Path, twin: &str) -> AnyResult<()> {
+    let mut install = command(rustup);
+    install.args(["toolchain", "install", twin, "--profile", "minimal"]);
+    if let Some(path) = rust_path() {
+        install.env("PATH", path);
+    }
+    if !install.status().is_ok_and(|status| status.success()) {
+        return Err(format!("`rustup toolchain install {twin} --profile minimal` did not succeed: run it in a terminal, then try again").into());
+    }
+    TWIN_INSTALLED.store(true, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
+
+/// Windows: where the Rust found builds for Windows' GNU tools (see [`GnuRust`]), rustup's twin
+/// for Microsoft's tools is installed if it is not there, as a Rust too old is updated; a Rust
+/// without rustup is reported with what to do.
+fn ensure_msvc_rust(root: &Path) -> AnyResult<()> {
+    let Some(gnu) = found_gnu_rust(root) else { return Ok(()) };
+    let Some(rustup) = &gnu.rustup else {
+        return Err(format!(
+            "this Rust builds for Windows' GNU tools ({}), and FaceShip builds with Microsoft's. Install Rust from https://rustup.rs (its default choices are right, and it goes beside this one), then run `sb4 build` again",
+            gnu.host
+        )
+        .into());
+    };
+    if !gnu.installed && !TWIN_INSTALLED.load(std::sync::atomic::Ordering::Relaxed) {
+        println!("This Rust builds for Windows' GNU tools ({}), and FaceShip builds with Microsoft's: adding rustup's {} beside it (about 1 GB).", gnu.host, gnu.twin);
+        install_msvc_rust(rustup, &gnu.twin)?;
+    }
+    Ok(())
 }
 
 /// The path with cargo's own folder (`~/.cargo/bin`) in front, when cargo is not found on the path
@@ -162,6 +310,7 @@ pub(crate) fn rust_version(text: &str) -> Option<RustVersion> {
 /// updated to the newest stable one (the only channel used, never nightly); any other is
 /// reported with what to do. A cargo that does not run is reported by the caller.
 fn ensure_rust(root: &Path) -> AnyResult<()> {
+    ensure_msvc_rust(root)?;
     let version = |root: &Path| {
         let out = command("cargo").arg("--version").envs(child_env(root, "cargo")).output().ok()?;
         rust_version(&String::from_utf8_lossy(&out.stdout))
@@ -177,12 +326,16 @@ fn ensure_rust(root: &Path) -> AnyResult<()> {
     let Some(rustup) = rustup else {
         return Err(format!("Rust {} is here, and FaceShip needs {oldest} or newer (older ones have compiler bugs that were fixed since). This Rust did not come with rustup: install Rust from https://rustup.rs, then run `sb4 build` again", rust_version_text(found)).into());
     };
-    println!("Rust {} is here, and FaceShip needs {oldest} or newer: updating it (rustup update stable).", rust_version_text(found));
-    let updated = command(rustup).args(["update", "stable"]).status().is_ok_and(|status| status.success());
+    // (The toolchain builds use: the twin for Microsoft's tools where the default is for GNU's,
+    // found here or named already by the launcher's update.)
+    let named = std::env::var("RUSTUP_TOOLCHAIN").ok().filter(|name| is_msvc_twin(name));
+    let channel = msvc_instead(root).map(str::to_string).or(named).unwrap_or_else(|| "stable".to_string());
+    println!("Rust {} is here, and FaceShip needs {oldest} or newer: updating it (rustup update {channel}).", rust_version_text(found));
+    let updated = command(rustup).args(["update", &channel]).status().is_ok_and(|status| status.success());
     match version(root) {
         Some(now) if now >= OLDEST_RUST => Ok(()),
         _ if updated => Err(format!("Rust is still older than {oldest} after the update: its default is probably not the stable one. Run `rustup default stable`, then run `sb4 build` again").into()),
-        _ => Err(format!("`rustup update stable` did not succeed: run it in a terminal (FaceShip needs Rust {oldest} or newer), then run `sb4 build` again").into()),
+        _ => Err(format!("`rustup update {channel}` did not succeed: run it in a terminal (FaceShip needs Rust {oldest} or newer), then run `sb4 build` again").into()),
     }
 }
 
@@ -1535,6 +1688,53 @@ mod tests {
         assert!((1, 95, 0, true) < OLDEST_RUST && (1, 99, 0, true) < OLDEST_RUST && (1, 99, 1, false) < OLDEST_RUST);
         assert!((1, 99, 1, true) >= OLDEST_RUST && (1, 100, 0, true) >= OLDEST_RUST && (1, 101, 0, false) >= OLDEST_RUST && (2, 0, 0, true) >= OLDEST_RUST);
         assert_eq!(oldest_rust_text(), "1.99.1");
+    }
+
+    #[test]
+    fn a_rust_for_the_gnu_tools_is_told_from_its_host() {
+        // What `rustc -vV` prints for rustup's GNU Rust (issue 1's), and for the Rust FaceShip uses.
+        let gnu = "rustc 1.100.1 (3acc79c0c 2026-11-27)\nbinary: rustc\ncommit-hash: 3acc79c0c\nhost: x86_64-pc-windows-gnu\nrelease: 1.100.1\nLLVM version: 21.1.2\n";
+        let msvc = gnu.replace("windows-gnu", "windows-msvc");
+        assert_eq!(host_of(gnu), Some("x86_64-pc-windows-gnu"));
+        assert_eq!(host_of(&msvc), Some("x86_64-pc-windows-msvc"));
+        assert_eq!(host_of("host:  \nrelease: 1.100.1"), None, "an empty host is none");
+        assert_eq!(host_of(""), None);
+        // A GNU host has a twin for Microsoft's tools, always the stable one, for the same processor.
+        assert_eq!(msvc_twin("x86_64-pc-windows-gnu").as_deref(), Some("stable-x86_64-pc-windows-msvc"));
+        assert_eq!(msvc_twin("x86_64-pc-windows-gnullvm").as_deref(), Some("stable-x86_64-pc-windows-msvc"));
+        assert_eq!(msvc_twin("aarch64-pc-windows-gnullvm").as_deref(), Some("stable-aarch64-pc-windows-msvc"));
+        assert_eq!(msvc_twin("i686-pc-windows-gnu").as_deref(), Some("stable-i686-pc-windows-msvc"));
+        for other in ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu", "aarch64-apple-darwin", ""] {
+            assert_eq!(msvc_twin(other), None, "{other}");
+        }
+        // The twin, as the launcher's update names it, is told from other toolchains.
+        assert!(is_msvc_twin("stable-x86_64-pc-windows-msvc") && is_msvc_twin("stable-aarch64-pc-windows-msvc"));
+        for other in ["stable-x86_64-pc-windows-gnu", "1.100.1-x86_64-pc-windows-msvc", "nightly-x86_64-pc-windows-msvc", "stable", "stable--pc-windows-msvc", "stable-x86_64-pc-windows-msvc-old"] {
+            assert!(!is_msvc_twin(other), "{other}");
+        }
+        // Whether rustup has it, from `rustup toolchain list`: names only, whole.
+        let list = "stable-x86_64-pc-windows-gnu (active, default)\nstable-x86_64-pc-windows-msvc\n";
+        assert!(lists_toolchain(list, "stable-x86_64-pc-windows-msvc"));
+        assert!(lists_toolchain(list, "stable-x86_64-pc-windows-gnu"));
+        assert!(!lists_toolchain("stable-x86_64-pc-windows-gnu (active, default)\n", "stable-x86_64-pc-windows-msvc"));
+        assert!(!lists_toolchain("stable-x86_64-pc-windows-msvc-old\n", "stable-x86_64-pc-windows-msvc"));
+        assert!(!lists_toolchain("no installed toolchains\n", "stable-x86_64-pc-windows-msvc"));
+    }
+
+    #[test]
+    fn a_toolchain_file_leaves_the_toolchain_to_it() {
+        let top = dir("toolchain-file");
+        let deep = top.join("a").join("b");
+        std::fs::create_dir_all(&deep).unwrap();
+        assert!(!toolchain_file_above(&deep));
+        std::fs::write(top.join("rust-toolchain.toml"), "[toolchain]\nchannel = \"1.100.1-x86_64-pc-windows-gnu\"\n").unwrap();
+        assert!(toolchain_file_above(&deep), "from a folder above");
+        assert!(toolchain_file_above(&top), "in the folder itself");
+        std::fs::remove_file(top.join("rust-toolchain.toml")).unwrap();
+        std::fs::write(deep.join("rust-toolchain"), "stable\n").unwrap();
+        assert!(toolchain_file_above(&deep), "the older name");
+        assert!(!toolchain_file_above(&top), "not from below");
+        let _ = std::fs::remove_dir_all(&top);
     }
 
     #[test]

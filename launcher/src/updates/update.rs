@@ -332,7 +332,8 @@ fn long_checkout(dir: &Path) -> bool {
 /// What a program that builds with `cargo` (found as [`git::find_cargo`] says) is started with:
 /// no colours or progress bars in what it prints, its folder first on the `PATH` (the project's
 /// own build command starts Cargo by its name, and it may have been found off the `PATH`), and
-/// a short folder for Cargo's files where the checkout's own is deep.
+/// a short folder for Cargo's files where the checkout's own is deep, and on Windows the Rust
+/// for Microsoft's tools where the default builds for the GNU ones (see [`msvc_toolchain`]).
 pub fn cargo_env(cargo: &Path, checkout: &Path) -> Vec<(String, String)> {
     let mut env = vec![("CARGO_TERM_COLOR".to_string(), "never".to_string()), ("CARGO_TERM_PROGRESS_WHEN".to_string(), "never".to_string())];
     if let Some(dir) = cargo.parent() {
@@ -344,7 +345,53 @@ pub fn cargo_env(cargo: &Path, checkout: &Path) -> Vec<(String, String)> {
     if long_checkout(checkout) && std::env::var_os("CARGO_BUILD_BUILD_DIR").is_none() {
         env.push(("CARGO_BUILD_BUILD_DIR".into(), "{cargo-cache-home}/build/{workspace-path-hash}".into()));
     }
+    if let Some(toolchain) = msvc_toolchain(cargo, checkout) {
+        env.push(("RUSTUP_TOOLCHAIN".into(), toolchain));
+    }
     env
+}
+
+/// Windows: the toolchain builds use where `cargo` is rustup's and its default Rust builds for
+/// Windows' GNU tools, which FaceShip does not build with (they find whatever MinGW is on the
+/// path: issue 1). It is rustup's stable Rust for Microsoft's tools, which setup and `sb4 build`
+/// install beside the default (the build tool's `GnuRust` says more), so rustup has it. Where it
+/// does not (taken away since), rustup installs it by itself if its auto-install is on (`rustup
+/// set auto-install`), and the build stops with rustup's own message if not: either is plainer
+/// than the GNU tools' errors. `None` where the toolchain is chosen otherwise: by
+/// `RUSTUP_TOOLCHAIN`, or a `rust-toolchain` file in the checkout or above.
+fn msvc_toolchain(cargo: &Path, checkout: &Path) -> Option<String> {
+    let checkout = std::path::absolute(checkout).unwrap_or_else(|_| checkout.to_path_buf());
+    if !cfg!(windows) || std::env::var_os("RUSTUP_TOOLCHAIN").is_some() || checkout.ancestors().any(|d| d.join("rust-toolchain.toml").is_file() || d.join("rust-toolchain").is_file()) {
+        return None;
+    }
+    rustups_twin(cargo, &checkout)
+}
+
+/// [`msvc_toolchain`], with nothing chosen already: what rustup's `rustc` beside `cargo` says of
+/// its host. `None` where `cargo` has no rustup beside it.
+fn rustups_twin(cargo: &Path, checkout: &Path) -> Option<String> {
+    let bin = cargo.parent()?;
+    let exe = std::env::consts::EXE_SUFFIX;
+    if !bin.join(format!("rustup{exe}")).is_file() {
+        return None;
+    }
+    let mut rustc = std::process::Command::new(bin.join(format!("rustc{exe}")));
+    rustc.arg("-vV");
+    if checkout.is_dir() {
+        rustc.current_dir(checkout);
+    }
+    git::hide_window(&mut rustc);
+    let out = rustc.output().ok().filter(|out| out.status.success())?;
+    msvc_twin_of(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// From what `rustc -vV` prints, where its host builds for Windows' GNU tools
+/// (`x86_64-pc-windows-gnu`, or `-gnullvm`), rustup's stable toolchain for Microsoft's tools on
+/// the same processor: `stable-x86_64-pc-windows-msvc`.
+fn msvc_twin_of(verbose: &str) -> Option<String> {
+    let host = verbose.lines().find_map(|line| line.strip_prefix("host:"))?.trim();
+    let arch = ["-pc-windows-gnullvm", "-pc-windows-gnu"].iter().find_map(|gnu| host.strip_suffix(gnu))?;
+    Some(format!("stable-{arch}-pc-windows-msvc"))
 }
 
 /// Everything an update needs to know.
@@ -1217,5 +1264,25 @@ mod tests {
         assert_eq!(std::env::split_paths(path).next().as_deref(), with_hd.commands[0].program.parent());
         assert_eq!(short_line("error: could not compile `sb4-look` (lib) due to 1 previous error"), "could not compile `sb4-look` (lib) due to 1 previous error");
         assert!(short_line(&"x".repeat(400)).chars().count() <= 150);
+    }
+
+    #[test]
+    fn a_rust_for_the_gnu_tools_builds_with_its_twin_for_microsofts() {
+        let gnu = "rustc 1.100.1 (3acc79c0c 2026-11-27)\nbinary: rustc\nhost: x86_64-pc-windows-gnu\nrelease: 1.100.1\n";
+        assert_eq!(msvc_twin_of(gnu).as_deref(), Some("stable-x86_64-pc-windows-msvc"));
+        assert_eq!(msvc_twin_of(&gnu.replace("x86_64-pc-windows-gnu", "aarch64-pc-windows-gnullvm")).as_deref(), Some("stable-aarch64-pc-windows-msvc"));
+        for host in ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu", "aarch64-apple-darwin"] {
+            assert_eq!(msvc_twin_of(&gnu.replace("x86_64-pc-windows-gnu", host)), None, "{host}");
+        }
+        assert_eq!(msvc_twin_of(""), None);
+        // A cargo that is not rustup's (none beside it) is left as it is: nothing is run. (Asked
+        // past the check of `RUSTUP_TOOLCHAIN`, which rustup sets for the tests it runs.)
+        let lone = std::env::temp_dir().join(format!("sb4-lone-cargo-{}", std::process::id()));
+        std::fs::create_dir_all(&lone).unwrap();
+        std::fs::write(lone.join(format!("rustc{}", std::env::consts::EXE_SUFFIX)), b"not run").unwrap();
+        assert_eq!(rustups_twin(&lone.join("cargo"), &lone), None);
+        assert_eq!(msvc_toolchain(&lone.join("cargo"), &lone), None);
+        assert!(cargo_env(&lone.join("cargo"), &lone).iter().all(|(name, _)| name != "RUSTUP_TOOLCHAIN"));
+        let _ = std::fs::remove_dir_all(&lone);
     }
 }

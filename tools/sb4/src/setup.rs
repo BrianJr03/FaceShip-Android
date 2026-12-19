@@ -164,8 +164,12 @@ pub(crate) enum Install {
     MacLibs { moltenvk: bool, sdl: bool },
     /// Rust, through rustup's installer.
     Rust,
-    /// A newer Rust, through the rustup already there.
-    RustUpdate { rustup: PathBuf },
+    /// A newer Rust, through the rustup already there: `channel` is what it updates, `stable` or
+    /// the toolchain builds use instead of the default (see `build::GnuRust`).
+    RustUpdate { rustup: PathBuf, channel: String },
+    /// rustup's Rust for Microsoft's tools, beside a default Rust that builds for Windows' GNU
+    /// tools (see `build::GnuRust`), through the rustup already there.
+    RustMsvc { rustup: PathBuf, toolchain: String },
 }
 
 /// Everything, as the module says. `alone` is a start with no arguments (a double-click).
@@ -1179,6 +1183,7 @@ impl Install {
             }
             Install::Rust => "Rust (about 1 GB)".into(),
             Install::RustUpdate { .. } => "a newer Rust".into(),
+            Install::RustMsvc { .. } => "Rust for Microsoft's C++ tools, beside your Rust for the GNU ones (about 1 GB)".into(),
         }
     }
 
@@ -1186,7 +1191,7 @@ impl Install {
     /// tools go on the system's drive, which may be another: see `build_tools_gb`.
     pub(crate) fn gb(&self) -> f64 {
         match self {
-            Install::Rust => RUST_GB,
+            Install::Rust | Install::RustMsvc { .. } => RUST_GB,
             #[cfg(target_os = "linux")]
             Install::Toolchain => crate::toolchain::DISK_GB + 0.1,
             #[cfg(target_os = "macos")]
@@ -1338,11 +1343,15 @@ impl Install {
                 }
             }
             Install::Rust => install_rust()?,
-            Install::RustUpdate { rustup } => {
-                let ok = command(rustup).args(["update", "stable"]).status().is_ok_and(|s| s.success());
+            Install::RustUpdate { rustup, channel } => {
+                let ok = command(rustup).args(["update", channel]).status().is_ok_and(|s| s.success());
                 if !ok {
-                    return Err("`rustup update stable` did not succeed: run it in a terminal, then run setup again".into());
+                    return Err(format!("`rustup update {channel}` did not succeed: run it in a terminal, then run setup again").into());
                 }
+            }
+            Install::RustMsvc { rustup, toolchain } => {
+                build::install_msvc_rust(rustup, toolchain)?;
+                println!("Rust for Microsoft's tools: installed.");
             }
         }
         Ok(())
@@ -1375,16 +1384,46 @@ fn rust_program(name: &str) -> Option<PathBuf> {
     build::find_on_path(name, Some(home.join("bin").as_os_str())).or_else(|| build::find_on_path(name, std::env::var_os("PATH").as_deref()))
 }
 
-fn installed_rust() -> Option<RustVersion> {
-    let out = command(rust_program("rustc")?).arg("--version").output().ok()?;
+/// The version of the Rust builds use: of `toolchain` where one is given (see `build::GnuRust`),
+/// else the default.
+fn installed_rust(toolchain: Option<&str>) -> Option<RustVersion> {
+    let mut rustc = command(rust_program("rustc")?);
+    rustc.arg("--version");
+    if let Some(toolchain) = toolchain {
+        rustc.env("RUSTUP_TOOLCHAIN", toolchain);
+    }
+    let out = rustc.output().ok()?;
     build::rust_version(&String::from_utf8_lossy(&out.stdout))
 }
 
 fn plan_rust(ask: &Ask) -> AnyResult<Option<Install>> {
     let oldest = oldest_rust_text();
     if build::cargo_found() {
-        let Some(version) = installed_rust().filter(|version| *version < OLDEST_RUST) else {
-            println!("Rust: found.");
+        // Windows: a Rust that builds for the GNU tools builds nothing of FaceShip's (see
+        // `build::GnuRust`). rustup's for Microsoft's goes beside it, and builds use that one.
+        let gnu = build::gnu_rust(None);
+        if let Some(gnu) = gnu.as_ref().filter(|gnu| !gnu.installed) {
+            println!("Rust: found, but it builds for Windows' GNU tools ({}), and FaceShip builds with Microsoft's.", gnu.host);
+            let Some(rustup) = &gnu.rustup else {
+                say("This Rust did not come with rustup, and FaceShip does not touch it. rustup's own Rust is installed next to it, in your home folder (about 1 GB), and builds use that one.");
+                if !ask.install("Install Rust through rustup now?") {
+                    return Err("Rust for Microsoft's tools is needed: install it from https://rustup.rs, then run setup again".into());
+                }
+                rustup_target().ok_or("rustup has no installer for this system: install Rust from https://rustup.rs and run setup again")?;
+                return Ok(Some(Install::Rust));
+            };
+            say(&format!("rustup adds its stable Rust for Microsoft's tools ({}) next to it (about 1 GB), and builds use that one. Your default Rust stays as it is.", gnu.twin));
+            if !ask.install(&format!("Install it now (rustup toolchain install {})?", gnu.twin)) {
+                return Err(format!("Rust for Microsoft's tools is needed: run `rustup toolchain install {}`, then run setup again", gnu.twin).into());
+            }
+            return Ok(Some(Install::RustMsvc { rustup: rustup.clone(), toolchain: gnu.twin.clone() }));
+        }
+        let toolchain = gnu.as_ref().map(|gnu| gnu.twin.as_str());
+        let Some(version) = installed_rust(toolchain).filter(|version| *version < OLDEST_RUST) else {
+            match toolchain {
+                Some(toolchain) => println!("Rust: found (builds use {toolchain}, as the default builds for Windows' GNU tools)."),
+                None => println!("Rust: found."),
+            }
             return Ok(None);
         };
         println!("Rust {} is here, and FaceShip needs {oldest} or newer.", build::rust_version_text(version));
@@ -1398,10 +1437,11 @@ fn plan_rust(ask: &Ask) -> AnyResult<Option<Install>> {
             rustup_target().ok_or("rustup has no installer for this system: install Rust from https://rustup.rs and run setup again")?;
             return Ok(Some(Install::Rust));
         };
-        if !ask.install("Update Rust now (rustup update stable)?") {
-            return Err(format!("Rust {oldest} or newer is needed: run `rustup update stable`, then run setup again").into());
+        let channel = toolchain.unwrap_or("stable");
+        if !ask.install(&format!("Update Rust now (rustup update {channel})?")) {
+            return Err(format!("Rust {oldest} or newer is needed: run `rustup update {channel}`, then run setup again").into());
         }
-        return Ok(Some(Install::RustUpdate { rustup }));
+        return Ok(Some(Install::RustUpdate { rustup, channel: channel.to_string() }));
     }
     say(
         "Rust, the language FaceShip is written in, is needed to build it. Its installer, rustup, comes from rust-lang.org: \
@@ -1463,15 +1503,26 @@ fn install_rust() -> AnyResult<()> {
     Ok(())
 }
 
-/// After the installs: cargo, and a new enough Rust, are there.
+/// After the installs: cargo, a Rust for Microsoft's tools on Windows, and a new enough Rust,
+/// are there.
 fn check_rust() -> AnyResult<()> {
     if !build::cargo_found() {
         return Err("Rust's cargo was not found: install Rust from https://rustup.rs (or open a new window), then run setup again".into());
     }
-    if let Some(version) = installed_rust()
+    let gnu = build::gnu_rust(None);
+    if let Some(gnu) = gnu.as_ref().filter(|gnu| !gnu.installed) {
+        return Err(match gnu.rustup {
+            Some(_) => format!("this Rust builds for Windows' GNU tools ({}), and FaceShip builds with Microsoft's: run `rustup toolchain install {}`, then run setup again", gnu.host, gnu.twin),
+            None => format!("this Rust builds for Windows' GNU tools ({}), and FaceShip builds with Microsoft's: install Rust from https://rustup.rs, then run setup again", gnu.host),
+        }
+        .into());
+    }
+    let toolchain = gnu.as_ref().map(|gnu| gnu.twin.as_str());
+    if let Some(version) = installed_rust(toolchain)
         && version < OLDEST_RUST
     {
-        return Err(format!("Rust {} is here, and FaceShip needs {} or newer: run `rustup update stable`, then run setup again", build::rust_version_text(version), oldest_rust_text()).into());
+        let channel = toolchain.unwrap_or("stable");
+        return Err(format!("Rust {} is here, and FaceShip needs {} or newer: run `rustup update {channel}`, then run setup again", build::rust_version_text(version), oldest_rust_text()).into());
     }
     Ok(())
 }
