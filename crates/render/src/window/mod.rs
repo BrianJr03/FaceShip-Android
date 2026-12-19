@@ -1276,14 +1276,11 @@ fn shutdown(code: i32) -> ! {
     }
     sb4_perf::closing("the save is whole on disk");
     let code = host.filter(|_| restart).map_or(code, |host| host.restart());
-    // Everything is on disk, so on Windows and macOS the libraries are not told that the program
-    // ends (the graphics driver's took a tenth of a second): the process is over at once.
-    #[cfg(any(windows, target_os = "macos"))]
+    // Everything is on disk, so the libraries are not told that the program ends (the graphics
+    // driver's took a tenth of a second): the process is over at once.
     if fast {
         platform::end_now(code);
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    let _ = fast;
     std::process::exit(code);
 }
 
@@ -2306,6 +2303,7 @@ fn finish_create(
     let fetched = |u| upscalers.contains(&u);
     menu.menu.set_kits(sb4_look::settings::Kits {
         reflex: renderer.has_reflex(),
+        own_low_latency: renderer.has_own_low_latency(),
         fsr: fetched(sb4_settings::Upscaler::Fsr),
         xess: fetched(sb4_settings::Upscaler::Xess),
         dlss: fetched(sb4_settings::Upscaler::Dlss) && renderer.gpu_names().iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),

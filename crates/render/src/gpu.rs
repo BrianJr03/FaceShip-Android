@@ -36,7 +36,16 @@ pub struct Allocation {
     size: u64,
 }
 
+impl Allocation {
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+}
+
 const BLOCK_SIZE: u64 = 64 << 20;
+/// What is larger gets memory of its own, where no block has room: the pictures of a 1920x1080
+/// render target (16 MB and up) left a fifth of each block they were put in unused.
+const OWN_MEMORY: u64 = 8 << 20;
 
 /// [`HostBuffer::write_many`]: a thread for each this many bytes, up to this many threads.
 const PER_THREAD: usize = 8 << 20;
@@ -101,7 +110,7 @@ impl Allocator {
         }
         // Large images (render targets at high resolutions) get a block of their own size, given
         // back when they go: in shared blocks they would leave holes too small for the next.
-        let size = if req.size > BLOCK_SIZE / 2 { req.size } else { BLOCK_SIZE };
+        let size = if req.size > OWN_MEMORY { req.size } else { BLOCK_SIZE };
         let info = vk::MemoryAllocateInfo::default().allocation_size(size).memory_type_index(type_index);
         let memory = unsafe { gpu.device.allocate_memory(&info, None) }.map_err(vk_err("allocate image memory"))?;
         let mut free = Vec::new();
@@ -513,7 +522,7 @@ pub fn pick_format(offered: &[vk::SurfaceFormatKHR], wanted: Wanted, scrgb_first
 
 /// How many images a swapchain asks for, from the least and most the surface allows (`max` 0:
 /// no most). One more than the least, so that the game need not wait for the screen to let an
-/// image go; with `fewest` (the Mac's low latency), two where the surface allows, so that no
+/// image go; with `fewest` (the game's own low latency), two where the surface allows, so that no
 /// frame waits in a queue behind the one on screen.
 pub(crate) fn swapchain_image_count(min: u32, max: u32, fewest: bool) -> u32 {
     let count = if fewest { min.max(2) } else { min + 1 };
@@ -538,7 +547,7 @@ pub struct Swapchain {
     pub presented: u64,
     /// Made with Reflex Low Latency on.
     pub low_latency: bool,
-    /// Made for the Mac's low latency: the fewest images the surface allows, and each frame
+    /// Made for the game's own low latency (see [`Gpu::paces_just_in_time`]): the fewest images the surface allows, and each frame
     /// started once the one before is on screen (see `present_to_wait_for` in the renderer).
     pub just_in_time: bool,
     /// FSR frame generation's swapchain, if it is that: `handle` is then its stand-in, used only
@@ -1024,6 +1033,21 @@ pub struct Gpu {
     pub cache_id: [u8; 24],
     /// Hardware ray tracing (ray queries in compute shaders), for path tracing, if the GPU has it.
     pub ray_tracing: Option<RayTracing>,
+    /// The GPU is on the processor's chip, and shares its memory.
+    pub integrated: bool,
+    /// The blend state of the game's draws is set as they are drawn, not made into their
+    /// pipelines (`VK_EXT_extended_dynamic_state3`, with `VK_EXT_extended_dynamic_state2` for the
+    /// logic operation), where the GPU has it: one pipeline serves every blend mode, so none is
+    /// made while the game runs for a blend mode not seen before. `SB4_DYNAMIC_BLEND=off` leaves
+    /// it out.
+    pub dynamic_blend: Option<DynamicBlend>,
+}
+
+/// The functions that set blend state while drawing (see [`Gpu::dynamic_blend`]).
+pub struct DynamicBlend {
+    pub eds3: ash::ext::extended_dynamic_state3::Device,
+    /// The logic operation itself, where the GPU has logic operations.
+    pub eds2: Option<ash::ext::extended_dynamic_state2::Device>,
 }
 
 /// What path tracing takes of the device: acceleration structures, built on the GPU, and ray
@@ -1535,6 +1559,32 @@ impl Gpu {
         // The card and its driver, at every start: a crash report has the log's last lines, and
         // a crash in a driver (as RADV's of Mesa 26.3.0 and 26.3.1) is known by this one.
         eprintln!("{}", driver_line(&device_name, &driver.0, &driver.1));
+        // Blend state set while drawing (see `Gpu::dynamic_blend`): blending, its equation and the
+        // colours written, and with logic operations, whether one is on and which.
+        let mut eds2 = vk::PhysicalDeviceExtendedDynamicState2FeaturesEXT::default();
+        let mut eds3 = vk::PhysicalDeviceExtendedDynamicState3FeaturesEXT::default();
+        let dynamic_wanted = !std::env::var("SB4_DYNAMIC_BLEND").is_ok_and(|v| v.eq_ignore_ascii_case("off"));
+        if dynamic_wanted && has(ash::ext::extended_dynamic_state3::NAME) && (!logic_op || has(ash::ext::extended_dynamic_state2::NAME)) {
+            let mut query = vk::PhysicalDeviceFeatures2::default().push_next(&mut eds3);
+            if logic_op {
+                query = query.push_next(&mut eds2);
+            }
+            unsafe { instance.get_physical_device_features2(physical, &mut query) };
+        }
+        let dynamic_blend = eds3.extended_dynamic_state3_color_blend_enable == vk::TRUE
+            && eds3.extended_dynamic_state3_color_blend_equation == vk::TRUE
+            && eds3.extended_dynamic_state3_color_write_mask == vk::TRUE
+            && (!logic_op || (eds3.extended_dynamic_state3_logic_op_enable == vk::TRUE && eds2.extended_dynamic_state2_logic_op == vk::TRUE));
+        let eds3_features = |f: vk::PhysicalDeviceExtendedDynamicState3FeaturesEXT<'static>| {
+            f.extended_dynamic_state3_color_blend_enable(true)
+                .extended_dynamic_state3_color_blend_equation(true)
+                .extended_dynamic_state3_color_write_mask(true)
+                .extended_dynamic_state3_logic_op_enable(logic_op)
+        };
+        let mut eds3_on = eds3_features(vk::PhysicalDeviceExtendedDynamicState3FeaturesEXT::default());
+        let mut eds2_on = vk::PhysicalDeviceExtendedDynamicState2FeaturesEXT::default().extended_dynamic_state2_logic_op(true);
+        let mut kit_eds3 = eds3_features(vk::PhysicalDeviceExtendedDynamicState3FeaturesEXT::default());
+        let mut kit_eds2 = vk::PhysicalDeviceExtendedDynamicState2FeaturesEXT::default().extended_dynamic_state2_logic_op(true);
         let features = vk::PhysicalDeviceFeatures::default()
             .texture_compression_bc(bc7)
             .independent_blend(independent_blend)
@@ -1613,6 +1663,14 @@ impl Gpu {
         }
         let mut accel_on = vk::PhysicalDeviceAccelerationStructureFeaturesKHR::default().acceleration_structure(true);
         let mut query_on = vk::PhysicalDeviceRayQueryFeaturesKHR::default().ray_query(true);
+        if dynamic_blend {
+            device_exts.push(ash::ext::extended_dynamic_state3::NAME.as_ptr());
+            info = info.push_next(&mut eds3_on);
+            if logic_op {
+                device_exts.push(ash::ext::extended_dynamic_state2::NAME.as_ptr());
+                info = info.push_next(&mut eds2_on);
+            }
+        }
         if ray_tracing {
             device_exts.extend(rt_extensions.map(CStr::as_ptr));
             info = info.push_next(&mut accel_on).push_next(&mut query_on);
@@ -1672,6 +1730,14 @@ impl Gpu {
             }
             kit_features13.p_next = &mut kit_features12 as *mut _ as *mut c_void;
             kit_features.p_next = &mut kit_features13 as *mut _ as *mut c_void;
+            if dynamic_blend {
+                kit_eds3.p_next = kit_features.p_next;
+                kit_features.p_next = &mut kit_eds3 as *mut _ as *mut c_void;
+                if logic_op {
+                    kit_eds2.p_next = kit_features.p_next;
+                    kit_features.p_next = &mut kit_eds2 as *mut _ as *mut c_void;
+                }
+            }
             if ray_tracing {
                 kit_query.p_next = kit_features.p_next;
                 kit_accel.p_next = &mut kit_query as *mut _ as *mut c_void;
@@ -1761,6 +1827,10 @@ impl Gpu {
         // frame generation ready): the device has it either way, for a kit that ends up not.
         let low_latency = (low_latency && !kit_presents).then(|| ash::nv::low_latency2::Device::new(&instance, &device));
         let memory = unsafe { instance.get_physical_device_memory_properties(physical) };
+        let dynamic_blend = dynamic_blend.then(|| DynamicBlend {
+            eds3: ash::ext::extended_dynamic_state3::Device::new(&instance, &device),
+            eds2: logic_op.then(|| ash::ext::extended_dynamic_state2::Device::new(&instance, &device)),
+        });
         let ray_tracing = ray_tracing.then(|| {
             let mut accel_props = vk::PhysicalDeviceAccelerationStructurePropertiesKHR::default();
             unsafe { instance.get_physical_device_properties2(physical, &mut vk::PhysicalDeviceProperties2::default().push_next(&mut accel_props)) };
@@ -1808,6 +1878,8 @@ impl Gpu {
             nvidia,
             cache_id,
             ray_tracing,
+            integrated: props.device_type == vk::PhysicalDeviceType::INTEGRATED_GPU,
+            dynamic_blend,
         })
     }
 
@@ -1899,10 +1971,18 @@ impl Gpu {
         }
     }
 
+    /// Whether the window is a Wayland one.
+    #[cfg(not(any(windows, target_os = "macos")))]
+    pub fn on_wayland(&self) -> bool {
+        matches!(self.window, NativeWindow::Wayland { .. })
+    }
+
     /// Whether this GPU's driver lets low latency be done by pacing alone, with no Reflex: on a
-    /// Mac, wherever present wait works.
+    /// Mac, and on Linux where the card has no Reflex (AMD's and Intel's), wherever present wait
+    /// works.
     pub fn paces_just_in_time(&self) -> bool {
-        cfg!(target_os = "macos") && self.present_wait.is_some()
+        let system = cfg!(target_os = "macos") || (cfg!(target_os = "linux") && self.low_latency.is_none());
+        system && self.present_wait.is_some()
     }
 
     /// How many drawables the window's layer lets be out at once (`maximumDrawableCount`, which
