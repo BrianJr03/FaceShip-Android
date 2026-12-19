@@ -409,7 +409,18 @@ none, the overlay estimates the game's own, marked "GPU", as before.
 counterpart of DLSS and XeSS: nothing to download. It is given what the other upscalers are
 (the picture drawn smaller, depth, motion and the jitter) and runs on the graphics card through
 Metal, between the picture's Vulkan work before and after it. It needs a MoltenVK that hands over
-its Metal objects (`VK_EXT_metal_objects`), as Homebrew's and the app's do.
+its Metal objects (`VK_EXT_metal_objects`), as Homebrew's and the app's do. On a Mac it is the
+faster upscaler by far: on an M5 Pro at 3024x1896 MetalFX took 2.2 ms a picture, the game's own
+FSR 6.9 (and 13 before its picture was decoded once a pixel).
+
+**Frame interpolation** (frames drawn between the game's) works on a Mac as elsewhere. Apple's
+graphics card lowers its clock while it has little to do, so a picture costs two or three times
+as much drawn alone at 60 a second as with frames between: the game tries frames between again
+after a while whatever a picture seemed to cost, and keeps them where they fit (on that M5 Pro at
+1080p, 145 to 160 pictures a second in most galaxies, the game at 60).
+
+**VSync** on a Mac shows fewer pictures than the screen could (40 to 58 a second on that Mac, and
+fewer with Low latency on); with it off, the picture keeps up. Not yet known why.
 
 Not on macOS: path tracing (MoltenVK has no ray tracing), DLSS and XeSS and the frame
 generation (Windows libraries), and VR. The FSR upscaler is the game's own passes. In the game, Cmd+, opens the settings menu as F2 does,
