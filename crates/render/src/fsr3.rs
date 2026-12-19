@@ -74,8 +74,8 @@ const PASSES: [PassSpec; 8] = [
     PassSpec { entry: c"shading_pyramid", bindings: &[5, 8, 9, 29, 30, 31] },
     PassSpec { entry: c"shading_change", bindings: &[4, 11, 32] },
     PassSpec { entry: c"prepare_reactivity", bindings: &[3, 4, 5, 6, 7, 8, 12, 14, 33, 34, 35] },
-    PassSpec { entry: c"luma_instability", bindings: &[4, 5, 8, 13, 16, 36, 37] },
-    PassSpec { entry: c"accumulate", bindings: &[0, 4, 5, 10, 13, 15, 17, 18, 38, 39] },
+    PassSpec { entry: c"luma_instability", bindings: &[0, 4, 5, 8, 13, 16, 36, 37, 40] },
+    PassSpec { entry: c"accumulate", bindings: &[0, 4, 5, 10, 13, 15, 17, 18, 21, 38, 39] },
     PassSpec { entry: c"rcas", bindings: &[20, 39] },
 ];
 
@@ -128,7 +128,9 @@ const CUR_LUMA: usize = 9;
 const ACCUM: usize = 11;
 const LUMA_HIST: usize = 13;
 const HIST: usize = 15;
-const IMAGES: usize = 17;
+/// The picture drawn, decoded once a pixel for `accumulate`'s nine reads of each.
+const PREPARED: usize = 17;
+const IMAGES: usize = 18;
 
 const IMAGE_KINDS: [(vk::Format, Size, u32); IMAGES] = [
     (vk::Format::R16G16_SFLOAT, Size::Render, 1),
@@ -148,6 +150,7 @@ const IMAGE_KINDS: [(vk::Format, Size, u32); IMAGES] = [
     (vk::Format::R16G16B16A16_SFLOAT, Size::Render, 1),
     (vk::Format::R16G16B16A16_SFLOAT, Size::Upscale, 1),
     (vk::Format::R16G16B16A16_SFLOAT, Size::Upscale, 1),
+    (vk::Format::R16G16B16A16_SFLOAT, Size::Render, 1),
 ];
 
 /// An upscaler made for one pair of sizes: its working images, and what it keeps from one
@@ -512,6 +515,7 @@ impl Context {
                 18 | 35 => internal(&self.images[NEW_LOCKS]),
                 19 | 27 => internal(&self.images[FAR]),
                 20 | 38 => internal(self.now(HIST)),
+                21 | 40 => internal(&self.images[PREPARED]),
                 26 => internal(self.now(CUR_LUMA)),
                 29 => level(0),
                 30 => level(1),
