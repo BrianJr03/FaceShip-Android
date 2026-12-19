@@ -23,7 +23,7 @@ pub use bindings::{
 };
 
 pub use region::{DiscLanguage, Region, unknown_version};
-pub use play::{Bound, FAST_FORWARD_SPEEDS, FROM_LAUNCHER, InBackground, Language, PlaySettings, RESTART_EXIT_CODE, TextSpeed, restart_event_name, set_system_tag};
+pub use play::{Bound, FAST_FORWARD_SPEEDS, FROM_LAUNCHER, InBackground, LAUNCHER_PIPE, Language, PlaySettings, RESTART_EXIT_CODE, TextSpeed, restart_event_name, set_system_tag};
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -153,9 +153,10 @@ impl Settings {
             .filter(|v| !v.is_empty())
             .map(|h| PathBuf::from(h).join("Library").join("Application Support"))
             .unwrap_or_else(|| PathBuf::from("."));
+        // (Windows' own variable, which Wine's and others' environments may carry on Linux.)
         #[cfg(not(target_os = "macos"))]
         let base = std::env::var_os("APPDATA")
-            .filter(|v| !v.is_empty())
+            .filter(|v| cfg!(windows) && !v.is_empty())
             .map(PathBuf::from)
             .or_else(|| {
                 std::env::var_os("XDG_CONFIG_HOME")

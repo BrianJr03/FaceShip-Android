@@ -47,7 +47,13 @@ pub fn shaders() -> Vec<Shader> {
         .iter()
         .map(|name| Shader { sources: vec![dir.join(format!("{name}.wgsl"))], defines: &[], spv: dir.join(format!("{name}.spv")) })
         .collect();
-    list.push(Shader { sources: vec![dir.join("uber.wgsl"), dir.join("pathtrace.wgsl")], defines: &["PATHTRACE"], spv: dir.join("pathtrace.spv") });
+    // The uber shader for its generic pipelines, and for materials of four texture stages or fewer,
+    // as most are: see `tev_combine`.
+    for (name, defines) in [("uber_generic", &["LOOPS"] as &[&str]), ("uber_few", &["FEW_STAGES"])] {
+        list.push(Shader { sources: vec![dir.join("uber.wgsl")], defines, spv: dir.join(format!("{name}.spv")) });
+    }
+    // The path tracer (its plain direct pass is the same build, specialised: see `trace::compile`).
+    list.push(Shader { sources: vec![dir.join("uber.wgsl"), dir.join("pathtrace.wgsl")], defines: &["PATHTRACE", "LOOPS"], spv: dir.join("pathtrace.spv") });
     // The FSR upscaler writes its picture in the format of the one it is given (8 bits, or 16-bit floats).
     list.push(Shader { sources: vec![dir.join("fsr.wgsl")], defines: &[], spv: dir.join("fsr.spv") });
     list.push(Shader { sources: vec![dir.join("fsr.wgsl")], defines: &["OUT16"], spv: dir.join("fsr16.spv") });

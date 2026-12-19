@@ -2162,68 +2162,75 @@ fn tev_combine(color0: vec4<f32>, color1: vec4<f32>) -> vec4<i32> {
     coords = genmode & 15u;
     ind_stages = (genmode >> 16u) & 7u;
 
-    // The loops are written out for the specialised pipelines, where nothing is left to decide.
-    if (spec_generic != 0u) {
-        for (var i = 0u; i < 4u; i++) {
-            ind_lookup(i);
-        }
-        for (var s = 0u; s < stages; s++) {
-            tev_stage(s);
-        }
-    } else {
-        ind_lookup(0u);
-        ind_lookup(1u);
-        ind_lookup(2u);
-        ind_lookup(3u);
-        if (stages > 0u) {
-            tev_stage(0u);
-        }
-        if (stages > 1u) {
-            tev_stage(1u);
-        }
-        if (stages > 2u) {
-            tev_stage(2u);
-        }
-        if (stages > 3u) {
-            tev_stage(3u);
-        }
-        if (stages > 4u) {
-            tev_stage(4u);
-        }
-        if (stages > 5u) {
-            tev_stage(5u);
-        }
-        if (stages > 6u) {
-            tev_stage(6u);
-        }
-        if (stages > 7u) {
-            tev_stage(7u);
-        }
-        if (stages > 8u) {
-            tev_stage(8u);
-        }
-        if (stages > 9u) {
-            tev_stage(9u);
-        }
-        if (stages > 10u) {
-            tev_stage(10u);
-        }
-        if (stages > 11u) {
-            tev_stage(11u);
-        }
-        if (stages > 12u) {
-            tev_stage(12u);
-        }
-        if (stages > 13u) {
-            tev_stage(13u);
-        }
-        if (stages > 14u) {
-            tev_stage(14u);
-        }
-        if (stages > 15u) {
-            tev_stage(15u);
-        }
+    // The loops are written out for the specialised pipelines, where nothing is left to decide. Each
+    // call is a copy of the stage in what the driver compiles, which it throws away only after
+    // it has taken them all in: so each build of this shader has only what its pipelines run (see
+    // `shaders` in tools/shaders). With all of it in every one, a pipeline took AMD's driver
+    // 400 MB and two seconds, and the path tracer, which calls this from many places, gigabytes
+    // and half a minute.
+//#if LOOPS
+    for (var i = 0u; i < 4u; i++) {
+        ind_lookup(i);
     }
+    for (var s = 0u; s < stages; s++) {
+        tev_stage(s);
+    }
+//#else
+    ind_lookup(0u);
+    ind_lookup(1u);
+    ind_lookup(2u);
+    ind_lookup(3u);
+    if (stages > 0u) {
+        tev_stage(0u);
+    }
+    if (stages > 1u) {
+        tev_stage(1u);
+    }
+    if (stages > 2u) {
+        tev_stage(2u);
+    }
+    if (stages > 3u) {
+        tev_stage(3u);
+    }
+//#if !FEW_STAGES
+    if (stages > 4u) {
+        tev_stage(4u);
+    }
+    if (stages > 5u) {
+        tev_stage(5u);
+    }
+    if (stages > 6u) {
+        tev_stage(6u);
+    }
+    if (stages > 7u) {
+        tev_stage(7u);
+    }
+    if (stages > 8u) {
+        tev_stage(8u);
+    }
+    if (stages > 9u) {
+        tev_stage(9u);
+    }
+    if (stages > 10u) {
+        tev_stage(10u);
+    }
+    if (stages > 11u) {
+        tev_stage(11u);
+    }
+    if (stages > 12u) {
+        tev_stage(12u);
+    }
+    if (stages > 13u) {
+        tev_stage(13u);
+    }
+    if (stages > 14u) {
+        tev_stage(14u);
+    }
+    if (stages > 15u) {
+        tev_stage(15u);
+    }
+//#endif
+//#endif
     return vec4<i32>(regs[last_c].rgb, regs[last_a].a) & vec4<i32>(255);
 }
 

@@ -117,6 +117,9 @@ fn compile(
                     }
                     let info = vk::ComputePipelineCreateInfo::default().stage(stage).layout(layout);
                     let made = unsafe { d.create_compute_pipelines(cache, std::slice::from_ref(&info), None) };
+                    if started.elapsed() > std::time::Duration::from_millis(100) {
+                        crate::specialize::give_back();
+                    }
                     (made.map(|p| p[0]).map_err(|(_, e)| e), started.elapsed().as_secs_f32())
                 })
             })
@@ -362,6 +365,10 @@ pub const LIGHTS_SHIFT: u32 = 12;
 
 /// What a record takes in pathtrace.wgsl's `emits`, in bytes.
 const EMITS_SIZE: u64 = 32;
+
+/// The corners (three a triangle) up to which a chip with the processor's memory has its
+/// structures made to be fast to trace.
+const FAST_TO_TRACE: u32 = 250_000;
 
 /// No record (see [`Scene::light_record`]).
 pub const NO_RECORD: u32 = u32::MAX;
@@ -1543,8 +1550,16 @@ impl Tracer {
         let mut options = options;
         let mut pipelines = self.trace_pipelines;
         // (Made quickly: on a Radeon RX 7900 XT, structures made to be fast to trace took 0.76 ms more
-        // to make and 0.44 less to trace.)
-        let mut build_flags = vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_BUILD;
+        // to make and 0.44 less to trace. On a chip with the processor's memory, tracing is the
+        // slower part, and for a scene of some tens of thousands of triangles they saved about
+        // twice what they cost: not with many more, which take as much longer to make, and no
+        // pixel more to trace.)
+        let fast_to_trace = gpu.integrated && corners < FAST_TO_TRACE;
+        let mut build_flags = if fast_to_trace {
+            vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_TRACE
+        } else {
+            vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_BUILD
+        };
         if let Some((b, slow, debug, paths)) = self.timer.as_mut().and_then(|t| t.choose(self.frame)) {
             options.debug = debug;
             options.paths = paths.unwrap_or(options.paths);
@@ -1552,7 +1567,12 @@ impl Tracer {
                 pipelines = self.trace_pipelines_b;
             }
             if slow {
-                build_flags = vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_TRACE;
+                // (The other of the two.)
+                build_flags = if fast_to_trace {
+                    vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_BUILD
+                } else {
+                    vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_TRACE
+                };
             }
         }
         let mut scratch_at = [0u64; PARTS + 1];

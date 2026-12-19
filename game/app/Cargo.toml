@@ -20,3 +20,7 @@ sb4-presence = { path = "../../crates/presence" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
+# SDL's signals in a headless run.
+sb4-sdl = { path = "../../crates/sdl" }

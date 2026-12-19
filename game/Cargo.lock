@@ -2456,6 +2456,7 @@ dependencies = [
  "sb4-presence",
  "sb4-render",
  "sb4-runtime",
+ "sb4-sdl",
  "sb4-settings",
 ]
 
