@@ -5448,6 +5448,19 @@ and for a second player a remote alone on channel 1 (see *Co-Star Mode*).
   and a half with no other connected, + is pressed once, which pauses the game (it also closes
   the pause menu if that happens to be open). A pad that fails to answer once and is back
   within that time pauses nothing.
+  *A Switch pad plugged in closed the launcher (18 Dec, issue 23).* gilrs 0.11.2 (the newest)
+  on Windows: its thread finds a new pad in Windows' list and reads it every 8 ms, and a pad
+  that keeps sending reports, as Switch pads do (Nintendo's and 8BitDo's), gives an event before
+  the pad's `Connected`, which comes from Windows' callback on another thread. gilrs then looks
+  the pad up in a list that does not have it yet (`Gilrs::gamepad`, `gamepads_data[id]`) and
+  panics in `next_event`. The launcher now catches that panic (`drain` in
+  `launcher/src/capture.rs`; it has no panic hook) and starts gilrs again, which then lists the
+  pad (a start that panics too, as for a pad pulled out meanwhile, is caught as well, and tried
+  again every 2 s). Found by reading gilrs' code; not tried with such a pad. ("Plugging it in
+  after launching the game works fine" fits: the launcher reads pads behind the game too, but
+  the game is not ended with it, so a launcher gone behind the game is not seen.) The game reads these pads
+  through SDL. Its gilrs fallback, used only where `SDL3.dll` is missing, has the same bug and
+  cannot be guarded the same way: the game's panic hook ends it on any panic.
 - **The device in use** (`device.rs`): the one touched last, where a touch is something done
   on purpose: a key or mouse button, a pad's button, a trigger past 30%, a stick past half way.
   Moving the mouse is not one, nor a stick resting off centre. Another device takes over only

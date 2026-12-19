@@ -447,6 +447,8 @@ pub struct Pads {
     rested: [bool; PadAxis::ALL.len()],
     /// Menu moves since the interface last asked.
     nav: Vec<Nav>,
+    /// When gilrs is to be started again, after it failed to (see `poll_events`).
+    reopen_at: Option<f64>,
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -456,14 +458,51 @@ impl Default for Pads {
     }
 }
 
+/// gilrs, started: `None` where it cannot read gamepads here, and where it panicked starting (it
+/// reads every pad there is as it starts, and gilrs-core's Windows code unwraps what Windows says
+/// of each, which fails for a pad pulled out at that moment).
+#[cfg(any(windows, target_os = "macos"))]
+fn open_gilrs() -> Option<Gilrs> {
+    match std::panic::catch_unwind(Gilrs::new) {
+        Ok(Ok(g)) => Some(g),
+        Ok(Err(gilrs::Error::NotImplemented(g))) => Some(g),
+        Ok(Err(_)) | Err(_) => None,
+    }
+}
+
+/// How long after gilrs failed to start again it is tried once more, in seconds.
+#[cfg(any(windows, target_os = "macos"))]
+const REOPEN_AFTER: f64 = 2.0;
+
+/// Takes the events `next` gives until it has no more, handing each to `take`; `false` where
+/// `next` panicked, which ends the taking.
+///
+/// gilrs 0.11 can panic in `next_event` on Windows when a gamepad is plugged in (issue 23: the
+/// launcher closed then, with a Switch Pro Controller, Nintendo's and 8BitDo's). Its own thread
+/// finds the new pad in Windows' list of controllers and reads it every 8 ms, and a pad that keeps
+/// sending reports, as a Switch pad does with its sticks never quite still, gives events at once.
+/// The pad's `Connected` comes from Windows' callback, on another thread. An event that comes
+/// before it is for a pad gilrs knows but its own list of gamepads does not have yet, and
+/// `Gilrs::gamepad` indexes that list past its end. (An Xbox pad at rest reads the same twice and
+/// gives no event, and pads already there when gilrs starts are on both lists.) The launcher has
+/// no panic hook that ends it, so the panic is caught here. That gilrs is not used again, its two
+/// lists of pads being of different lengths by then: it is started anew (see
+/// `Pads::poll_events`), and lists the pad as it starts.
+#[cfg(any(windows, target_os = "macos"))]
+fn drain<E>(mut next: impl FnMut() -> Option<E>, mut take: impl FnMut(E)) -> bool {
+    loop {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(&mut next)) {
+            Ok(Some(event)) => take(event),
+            Ok(None) => return true,
+            Err(_) => return false,
+        }
+    }
+}
+
 #[cfg(any(windows, target_os = "macos"))]
 impl Pads {
     pub fn new() -> Pads {
-        let gilrs = match Gilrs::new() {
-            Ok(g) => Some(g),
-            Err(gilrs::Error::NotImplemented(g)) => Some(g),
-            Err(_) => None,
-        };
+        let gilrs = open_gilrs();
         let active = gilrs
             .as_ref()
             .and_then(|g| g.gamepads().next().map(|(id, _)| id));
@@ -473,6 +512,7 @@ impl Pads {
             pressed: None,
             rested: [true; PadAxis::ALL.len()],
             nav: Vec::new(),
+            reopen_at: None,
         }
     }
 
@@ -482,17 +522,23 @@ impl Pads {
     }
 
     /// Drains pending gamepad events. Call once per frame, with the time in seconds.
-    pub fn poll(&mut self, _now: f64) {
-        self.poll_events();
+    pub fn poll(&mut self, now: f64) {
+        if self.gilrs.is_none() && self.reopen_at.is_some_and(|at| now >= at) {
+            self.gilrs = open_gilrs();
+            self.reopen_at = self.gilrs.is_none().then_some(now + REOPEN_AFTER);
+        }
+        self.poll_events(now);
         // Keep the queue short if nothing is reading it.
         if self.nav.len() > 16 {
             self.nav.drain(..self.nav.len() - 16);
         }
     }
 
-    fn poll_events(&mut self) {
+    fn poll_events(&mut self, now: f64) {
         let Some(gilrs) = &mut self.gilrs else { return };
-        while let Some(event) = gilrs.next_event() {
+        let mut events = Vec::new();
+        let whole = drain(|| gilrs.next_event(), |event| events.push(event));
+        for event in events {
             match event.event {
                 EventType::Connected => {
                     if self.active.is_none() {
@@ -541,8 +587,18 @@ impl Pads {
                 _ => {}
             }
         }
+        if !whole {
+            // (See `drain`.) Started again, gilrs lists the gamepads that are there now, the new
+            // one too, so the next events find it; the ids of the gilrs before mean nothing to it.
+            eprintln!("[launcher] gilrs failed on a gamepad that had just been plugged in, and is started again");
+            self.gilrs = open_gilrs();
+            self.active = None;
+            // (Tried again later where it does not start: see `poll`.)
+            self.reopen_at = self.gilrs.is_none().then_some(now + REOPEN_AFTER);
+        }
         if self.active.is_none() {
-            self.active = gilrs.gamepads().next().map(|(id, _)| id);
+            let first = self.gilrs.as_ref().and_then(|g| g.gamepads().next());
+            self.active = first.map(|(id, _)| id);
         }
     }
 
@@ -720,6 +776,44 @@ mod tests {
         }
         assert_eq!(map_button(Button::Unknown), None);
         assert_eq!(map_axis(Axis::Unknown), None);
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn a_panic_of_gilrs_ends_the_taking_and_does_not_end_the_launcher() {
+        // Every event, then none: all taken.
+        let mut queue = vec![1, 2, 3].into_iter();
+        let mut taken = Vec::new();
+        assert!(drain(|| queue.next(), |e| taken.push(e)));
+        assert_eq!(taken, [1, 2, 3]);
+        // As gilrs does with a pad's event that comes before its `Connected` (issue 23): the
+        // events before the panic are taken, and the panic goes no further.
+        let mut given = 0;
+        let mut taken = Vec::new();
+        let next = || {
+            given += 1;
+            assert!(given < 3, "index out of bounds: the len is 0 but the index is 0");
+            Some(given)
+        };
+        assert!(!drain(next, |e| taken.push(e)));
+        assert_eq!(taken, [1, 2]);
+        // An empty queue.
+        assert!(drain(|| None::<u8>, |_| unreachable!()));
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn gilrs_that_failed_to_start_again_is_tried_later() {
+        let mut pads = Pads::new();
+        let starts = pads.gilrs.is_some();
+        pads.gilrs = None;
+        pads.reopen_at = Some(10.0);
+        pads.poll(9.0);
+        assert!(pads.gilrs.is_none(), "not before its time");
+        pads.poll(10.0);
+        // Where gilrs starts here at all, it does now; where not, it is tried again later.
+        assert_eq!(pads.gilrs.is_some(), starts);
+        assert_eq!(pads.reopen_at, (!starts).then_some(10.0 + REOPEN_AFTER));
     }
 
     #[test]
