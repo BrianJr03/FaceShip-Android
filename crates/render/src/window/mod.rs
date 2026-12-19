@@ -1807,6 +1807,7 @@ impl App {
             sb4_xr::Status::Running { .. } => {}
         }
         vr.follow_settings(&mut self.renderer);
+        vr.see_world_map(sb4_input::vr_world_map(), &mut self.renderer);
         let frame = vr.session.wait()?;
         // Game frames that came while waiting.
         self.draw_pending();

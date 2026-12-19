@@ -5,7 +5,7 @@
 use crate::renderer::{EYE_WORDS, Renderer};
 use crate::room::Room;
 use sb4_j3d::{feed, math};
-use sb4_settings::{EyeResolution, VrSettings, VrView};
+use sb4_settings::{EyeResolution, VrSettings, VrTheme, VrView};
 use sb4_xr::{Screen, Session, Xr};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -67,7 +67,15 @@ pub(crate) struct Vr {
     /// Full dive's comfort vignette: how much of it is on now (0 to 1), when that was worked
     /// out, and until when the last snap turn keeps it on.
     vignette: (f32, Instant, Option<Instant>),
+    /// Immersive or full dive while the game is on a world map: the theater is shown instead,
+    /// from Starship Mario's helm (see [`Vr::see_world_map`]).
+    world_map: bool,
 }
+
+/// The screen at Starship Mario's helm, like a map projected over the wheel: its distance and
+/// width, and how far over eye height its middle is (its foot just over the wheel's hub), in
+/// metres.
+const HELM_SCREEN: (f32, f32, f32) = (3.5, 3.6, 1.3);
 
 /// What the launcher's Recenter button sets: a named event on Windows; on Linux a file it makes
 /// beside the one the game keeps while it runs in VR (see `sb4_settings::vr_recenter_files`).
@@ -176,6 +184,7 @@ impl Vr {
             snapped: false,
             across: 1.0,
             vignette: (0.0, Instant::now(), None),
+            world_map: false,
         })
     }
 
@@ -189,7 +198,7 @@ impl Vr {
         }
         let distance = self.settings.panel_distance;
         let width = if head_turns { 2.0 * distance * self.across } else { self.settings.panel_width };
-        Screen { width, height: width * 9.0 / 16.0, distance, radius: None }
+        Screen { width, height: width * 9.0 / 16.0, distance, radius: None, lift: 0.0 }
     }
 
     /// Full dive: hands the game the head's turn and how wide the headset sees, for its camera.
@@ -280,8 +289,36 @@ impl Vr {
         if new == self.settings {
             return;
         }
+        self.settings = new;
+        self.put(renderer);
+    }
+
+    /// Immersive and full dive: while the game is on a world map (`on`), the theater is shown
+    /// instead, from Starship Mario's helm, as if picking the galaxy from its deck; the view
+    /// chosen comes back as the game leaves the map.
+    pub fn see_world_map(&mut self, on: bool, renderer: &mut Renderer) {
+        let forced = on && self.settings.view.all_round();
+        if forced != self.world_map {
+            self.world_map = forced;
+            self.put(renderer);
+        }
+    }
+
+    /// The settings as shown now: the player's, or on a world map the theater on Starship Mario.
+    fn shown(&self) -> VrSettings {
+        if !self.world_map {
+            return self.settings.clone();
+        }
+        let (screen_distance, screen_width, _) = HELM_SCREEN;
+        VrSettings { view: VrView::Theater, theme: VrTheme::Starship, screen_distance, screen_width, ..self.settings.clone() }
+    }
+
+    /// Puts what is shown in effect (see [`Vr::shown`]).
+    fn put(&mut self, renderer: &mut Renderer) {
+        let new = self.shown();
         self.room.set_theme(new.theme);
-        self.screen = screen(&new);
+        self.room.set_helm(self.world_map);
+        self.screen = Screen { lift: if self.world_map { HELM_SCREEN.2 } else { 0.0 }, ..screen(&new) };
         let eyes = eye_size(&self.xr, &new);
         let immersive = new.view.all_round();
         if immersive != self.immersive {
@@ -306,7 +343,6 @@ impl Vr {
             }
         }
         renderer.set_picture_size(Some(picture_size(&new, self.eye_size)));
-        self.settings = new;
     }
 
     /// The settings file was just written with what is in effect: nothing there to follow.
@@ -409,6 +445,7 @@ fn screen(settings: &VrSettings) -> Screen {
         height: settings.screen_height(),
         distance: settings.screen_distance,
         radius: settings.curve_radius(),
+        lift: 0.0,
     }
 }
 
@@ -437,7 +474,7 @@ fn picture_size(settings: &VrSettings, eye: (u32, u32)) -> (u32, u32) {
 mod tests {
     use super::*;
 
-    const PANEL: Screen = Screen { width: 2.2, height: 2.2 * 9.0 / 16.0, distance: 2.0, radius: None };
+    const PANEL: Screen = Screen { width: 2.2, height: 2.2 * 9.0 / 16.0, distance: 2.0, radius: None, lift: 0.0 };
 
     fn view(yaw: f32, at: [f32; 3]) -> sb4_xr::View {
         let (s, c) = ((yaw / 2.0).sin(), (yaw / 2.0).cos());

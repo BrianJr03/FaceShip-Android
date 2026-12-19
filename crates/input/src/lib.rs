@@ -1387,6 +1387,19 @@ pub fn vr_hands() -> [Option<VrHand>; 2] {
     *VR_HANDS.lock().unwrap()
 }
 
+static VR_WORLD_MAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The game is on a world map now (where a galaxy is picked): immersive and full dive show it in
+/// the theater, from Starship Mario's helm.
+pub fn set_vr_world_map(on: bool) {
+    VR_WORLD_MAP.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The game is on a world map now (see [`set_vr_world_map`]).
+pub fn vr_world_map() -> bool {
+    VR_WORLD_MAP.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 static VR_HUD_PULL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static VR_HUD_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3F80_0000);
 

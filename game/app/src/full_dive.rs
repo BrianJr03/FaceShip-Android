@@ -17,7 +17,7 @@
 //! addresses are the public decompilation's (Garigari, `config/SB4E01/symbols.txt`).
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use sb4_runtime::{Cpu, ps::Ps};
 
@@ -49,6 +49,10 @@ unsafe extern "Rust" {
     safe fn fn_80034350(c: &mut Cpu);
     /// `MR::getJ3DModel(actor)`.
     safe fn fn_80042c70(c: &mut Cpu);
+    /// `ScenarioSelectScene::update(this)` and `ScenarioSelectScene::isActive(this)`: the scene a
+    /// galaxy's star is picked in.
+    safe fn orig_fn_80456dc0(c: &mut Cpu);
+    safe fn fn_804570a0(c: &mut Cpu);
     /// `ModelHolder::updateMtx(this, mtx)`: puts a model (Mario's gloves among them) where `mtx` says.
     safe fn orig_fn_804094f0(c: &mut Cpu);
 }
@@ -322,6 +326,47 @@ fn eyes(c: &mut Cpu, name_at: u32, feet: Vec3, up: Vec3, forward: Vec3) -> Vec3 
         }
     }
     [feet[0] + up[0] * EYE_HEIGHT, feet[1] + up[1] * EYE_HEIGHT, feet[2] + up[2] * EYE_HEIGHT]
+}
+
+/// The scene's stage (`MR::getCurrentStageName` reads it so, with no check for none yet): the
+/// scene's holder at r13 -25980, its stage at +0x24, the stage's name at +0x40.
+const SCENE_HOLDER: u32 = 25980;
+const SCENE_STAGE: u32 = 0x24;
+const STAGE_NAME: u32 = 0x40;
+
+/// The main loop's frames, and the last of them in which a galaxy's star was being picked (see
+/// [`hle_scenario_select`]).
+static LOOP_FRAMES: AtomicU64 = AtomicU64::new(0);
+static PICKING_AT: AtomicU64 = AtomicU64::new(0);
+/// The star picked in a scene updated this many main loop frames ago still counts.
+const PICKING_FRAMES: u64 = 2;
+
+/// `ScenarioSelectScene::update`: the game's own, then whether a star is being picked in it,
+/// noted for [`see_world_map`].
+#[unsafe(no_mangle)]
+pub fn hle_scenario_select(c: &mut Cpu) {
+    let scene = c.r[3];
+    orig_fn_80456dc0(c);
+    if call(c, fn_804570a0, scene, 0) & 0xFF != 0 {
+        PICKING_AT.store(LOOP_FRAMES.load(Ordering::Relaxed).max(1), Ordering::Relaxed);
+    }
+}
+
+/// Tells VR whether the game is on a world map now (`WorldMap01Galaxy` to `WorldMap08Galaxy`, as
+/// `MR::isStageWorldMap` asks) or picking a galaxy's star: immersive and full dive show those in
+/// the theater, from Starship Mario's helm. Each main loop frame.
+pub(crate) fn see_world_map(c: &Cpu) {
+    let frame = LOOP_FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
+    let at = PICKING_AT.load(Ordering::Relaxed);
+    let picking = at != 0 && frame.saturating_sub(at) <= PICKING_FRAMES;
+    let ram = sb4_runtime::Mem::is_ram;
+    let holder = c.mem.r32(c.r[13].wrapping_sub(SCENE_HOLDER));
+    let stage = if ram(holder, SCENE_STAGE + 4) { c.mem.r32(holder + SCENE_STAGE) } else { 0 };
+    let on = ram(stage, STAGE_NAME + 16) && {
+        let name: Vec<u8> = (0..16).map(|i| c.mem.r8(stage + STAGE_NAME + i)).collect();
+        name.starts_with(b"WorldMap0") && (b'1'..=b'8').contains(&name[9]) && &name[10..16] == b"Galaxy"
+    };
+    sb4_input::set_vr_world_map(on || picking);
 }
 
 /// `MR::setCameraViewMtx`: the game's own, then the view put at Mario's eyes (see the module's
