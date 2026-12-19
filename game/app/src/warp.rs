@@ -181,6 +181,8 @@ pub fn hle_frame_loop(c: &mut Cpu) {
     orig_fn_804b6a70(c);
     crate::presence::tell_renderer(c);
     crate::presence::sample(c);
+    crate::full_dive::see_world_map(c);
+    crate::vr_pointer::see_mode(c);
     if !ACTIVE.load(Ordering::Relaxed) {
         return;
     }

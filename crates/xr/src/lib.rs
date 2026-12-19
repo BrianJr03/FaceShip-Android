@@ -512,7 +512,7 @@ impl Session {
                 }
                 _ => {
                     // A flat screen; also a curved one where the runtime draws no curves.
-                    let pose = xr::Posef { orientation: identity, position: xr::Vector3f { x: 0.0, y: 0.0, z: -screen.distance } };
+                    let pose = xr::Posef { orientation: identity, position: xr::Vector3f { x: 0.0, y: screen.lift, z: -screen.distance } };
                     quad = Some(
                         xr::CompositionLayerQuad::new()
                             .space(&self.seat)

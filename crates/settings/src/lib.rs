@@ -2195,10 +2195,6 @@ pub const VR_SCREEN_WIDTH: (f32, f32) = (1.0, 8.0);
 /// The immersive panel's width and distance, in metres.
 pub const VR_PANEL_WIDTH: (f32, f32) = (0.8, 6.0);
 pub const VR_PANEL_DISTANCE: (f32, f32) = (0.5, 6.0);
-/// How far the HUD's edges can be pulled in (a share of the way to the middle).
-pub const VR_HUD_PULL: (f32, f32) = (0.3, 0.7);
-/// How small or large the HUD's pieces can be drawn.
-pub const VR_HUD_SCALE: (f32, f32) = (0.4, 1.0);
 /// Full dive's smooth turn, in degrees a second; and the snap turn's steps, in degrees.
 pub const VR_TURN_SPEED: (f32, f32) = (30.0, 360.0);
 pub const VR_SNAP_ANGLES: [f32; 5] = [15.0, 30.0, 45.0, 60.0, 90.0];
@@ -2233,13 +2229,6 @@ pub struct VrSettings {
     /// far in front of you, in metres.
     pub panel_width: f32,
     pub panel_distance: f32,
-    /// Full dive, in play: how far the HUD's pieces at the screen's edges are pulled in
-    /// towards its middle, a share of the way there within [`VR_HUD_PULL`] (across; up and down
-    /// half as far). The pointer is not moved.
-    pub hud_pull: f32,
-    /// Full dive, in play: the HUD's pieces at the screen's edges drawn this size (1 as the
-    /// game draws them; within [`VR_HUD_SCALE`]). The pointer keeps its size.
-    pub hud_scale: f32,
     /// Full dive: the right stick turns in steps of [`VrSettings::snap_angle`] instead of
     /// smoothly.
     pub snap_turn: bool,
@@ -2266,9 +2255,7 @@ impl Default for VrSettings {
             server: VrServer::Auto,
             panel_width: 2.2,
             panel_distance: 2.0,
-            hud_pull: 0.6,
-            hud_scale: 0.5,
-            snap_turn: false,
+                snap_turn: false,
             turn_speed: 120.0,
             snap_angle: 30.0,
             vignette: 0.4,
@@ -2339,8 +2326,6 @@ impl VrSettings {
         self.curve_bend = self.curve_bend.map(|b| fix(b, VR_CURVE_BEND, self.curve.bend()));
         self.panel_width = fix(self.panel_width, VR_PANEL_WIDTH, defaults.panel_width);
         self.panel_distance = fix(self.panel_distance, VR_PANEL_DISTANCE, defaults.panel_distance);
-        self.hud_pull = fix(self.hud_pull, VR_HUD_PULL, defaults.hud_pull);
-        self.hud_scale = fix(self.hud_scale, VR_HUD_SCALE, defaults.hud_scale);
         self.turn_speed = fix(self.turn_speed, VR_TURN_SPEED, defaults.turn_speed);
         self.vignette = fix(self.vignette, (0.0, 1.0), defaults.vignette);
         if !VR_SNAP_ANGLES.contains(&self.snap_angle) {

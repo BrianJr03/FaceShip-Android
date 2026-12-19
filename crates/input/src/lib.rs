@@ -1568,35 +1568,71 @@ pub fn vr_head() -> Option<([f32; 4], f32)> {
     *VR_HEAD.lock().unwrap()
 }
 
-static VR_HUD_PULL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-static VR_HUD_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3F80_0000);
+/// One hand held in VR: where it is from the head, in metres, and its turn as a quaternion (x, y,
+/// z, w), both in the seat's space (see [`set_vr_head`]).
+pub type VrHand = ([f32; 3], [f32; 4]);
 
-/// VR's views all round: the size the HUD's pieces at the screen's edges are drawn (see
-/// `sb4_settings::VrSettings::hud_scale`).
-pub fn set_vr_hud_scale(scale: f32) {
-    VR_HUD_SCALE.store(scale.to_bits(), std::sync::atomic::Ordering::Relaxed);
+static VR_HANDS: std::sync::Mutex<[Option<VrHand>; 2]> = std::sync::Mutex::new([None, None]);
+
+/// VR: the left and right hands now (each `None` while it is not seen). Full dive puts Mario's
+/// gloves on them.
+pub fn set_vr_hands(hands: [Option<VrHand>; 2]) {
+    *VR_HANDS.lock().unwrap() = hands;
 }
 
-/// The size the HUD is drawn now (see [`set_vr_hud_scale`]); 1 but in a view all round.
-pub fn vr_hud_scale() -> f32 {
-    if vr_view() == VR_THEATER {
-        return 1.0;
-    }
-    f32::from_bits(VR_HUD_SCALE.load(std::sync::atomic::Ordering::Relaxed))
+/// VR: the left and right hands now (see [`set_vr_hands`]).
+pub fn vr_hands() -> [Option<VrHand>; 2] {
+    *VR_HANDS.lock().unwrap()
 }
 
-/// VR's views all round: how far the HUD's pieces at the screen's edges are pulled in towards
-/// its middle (a share of the way there across; see `sb4_settings::VrSettings::hud_pull`).
-pub fn set_vr_hud_pull(pull: f32) {
-    VR_HUD_PULL.store(pull.to_bits(), std::sync::atomic::Ordering::Relaxed);
+static VR_WORLD_MAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The game is on a world map now (where a galaxy is picked): immersive and full dive show it in
+/// the theater, from Starship Mario's helm.
+pub fn set_vr_world_map(on: bool) {
+    VR_WORLD_MAP.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// How far the HUD is pulled in now (see [`set_vr_hud_pull`]); 0 but in a view all round.
-pub fn vr_hud_pull() -> f32 {
-    if vr_view() == VR_THEATER {
-        return 0.0;
-    }
-    f32::from_bits(VR_HUD_PULL.load(std::sync::atomic::Ordering::Relaxed))
+/// The game is on a world map now (see [`set_vr_world_map`]).
+pub fn vr_world_map() -> bool {
+    VR_WORLD_MAP.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+static VR_AIMING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The game's pointer aims at the world now (play, pull stars, star bits), not at a menu: VR's
+/// views all round point the right hand in 3D then.
+pub fn set_vr_aiming(on: bool) {
+    VR_AIMING.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The game's pointer aims at the world now (see [`set_vr_aiming`]).
+pub fn vr_aiming() -> bool {
+    VR_AIMING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+static VR_AIM: std::sync::Mutex<(Option<([f32; 3], [f32; 3])>, Option<f32>)> = std::sync::Mutex::new((None, None));
+
+/// VR, aiming at the world: the right hand's ray in the game's camera's space (where, in the
+/// game's units, and which way, of length 1); `None` while it does not aim. The game finds where
+/// it meets its world (see [`set_vr_aim_reach`]).
+pub fn set_vr_aim(aim: Option<([f32; 3], [f32; 3])>) {
+    VR_AIM.lock().unwrap().0 = aim;
+}
+
+/// The right hand's ray as VR last gave it (see [`set_vr_aim`]).
+pub fn vr_aim() -> Option<([f32; 3], [f32; 3])> {
+    VR_AIM.lock().unwrap().0
+}
+
+/// How far along the right hand's ray (metres) the game found its world (`None`: nothing on it).
+pub fn set_vr_aim_reach(reach: Option<f32>) {
+    VR_AIM.lock().unwrap().1 = reach;
+}
+
+/// How far along the right hand's ray the game last found its world (see [`set_vr_aim_reach`]).
+pub fn vr_aim_reach() -> Option<f32> {
+    VR_AIM.lock().unwrap().1
 }
 
 /// The VR view now in effect (see [`set_vr_view`]).

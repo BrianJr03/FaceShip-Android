@@ -86,9 +86,7 @@ const PANE_LINK: u32 = 0x04;
 const PANE_PARENT: u32 = 0x0c;
 const PANE_CHILDREN: u32 = 0x14;
 const PANE_TRANSLATE_X: u32 = 0x2c;
-const PANE_TRANSLATE_Y: u32 = 0x30;
 const PANE_SCALE_X: u32 = 0x44;
-const PANE_SCALE_Y: u32 = 0x48;
 const PANE_WIDTH: u32 = 0x4c;
 /// The pane's matrix into the layout's view, 3×4 row-major; row 0 gives x.
 const PANE_GLOBAL_MATRIX: u32 = 0x84;
@@ -562,43 +560,10 @@ fn narrow(mem: Mem, matrix: u32, origin: f32, factor: f32) {
     mem.wf32(matrix + 12, origin + (x - origin) * factor);
 }
 
-/// VR's views all round: of the HUD's pull towards the middle (`sb4_input::vr_hud_pull`), the
-/// share up and down (across it is all of it).
-const HUD_PULL_DOWN: f32 = 0.5;
-
-/// A layout pane's matrices, widened (see the module notes), and in play in VR's full dive its
-/// HUD pulled in from the edges and sized: an anchor docked to the screen, at the top of its
-/// layout, is placed nearer the middle and scaled, with all that hangs from it. (The pointer's anchor hangs from a pane
-/// the game moves to where the remote points: it is not docked, and stays.) The game calls this
-/// for every pane of every layout it draws, each frame, parents before children.
+/// A layout pane's matrices, widened: see the module notes. The game calls this for every pane
+/// of every layout it draws, each frame, parents before children.
 #[unsafe(no_mangle)]
 pub fn hle_pane_matrix(c: &mut Cpu) {
-    let (pane, info, mem) = (c.r[3], c.r[4], c.mem);
-    // (Only in play in full dive, the HUD on a panel as wide as the headset sees: elsewhere the
-    // game's screens are on the panel as they are made.)
-    let (pull, size) = if crate::full_dive::head_turns_camera() { (sb4_input::vr_hud_pull(), sb4_input::vr_hud_scale()) } else { (0.0, 1.0) };
-    let pulled = ((pull > 0.0 || size != 1.0)
-        && mem.r8(info + DRAW_INFO_FLAGS) & DRAW_INFO_LOCATION_ADJUST != 0
-        && mem.r8(pane + PANE_FLAGS) & PANE_LOCATION_ADJUST != 0
-        && !anchored_above(mem, pane)
-        && docked(mem, pane))
-    .then(|| {
-        let at = [PANE_TRANSLATE_X, PANE_TRANSLATE_Y, PANE_SCALE_X, PANE_SCALE_Y].map(|o| mem.rf32(pane + o));
-        mem.wf32(pane + PANE_TRANSLATE_X, at[0] * (1.0 - pull));
-        mem.wf32(pane + PANE_TRANSLATE_Y, at[1] * (1.0 - pull * HUD_PULL_DOWN));
-        mem.wf32(pane + PANE_SCALE_X, at[2] * size);
-        mem.wf32(pane + PANE_SCALE_Y, at[3] * size);
-        at
-    });
-    widened_pane_matrix(c);
-    if let Some(at) = pulled {
-        for (o, v) in [PANE_TRANSLATE_X, PANE_TRANSLATE_Y, PANE_SCALE_X, PANE_SCALE_Y].into_iter().zip(at) {
-            mem.wf32(pane + o, v);
-        }
-    }
-}
-
-fn widened_pane_matrix(c: &mut Cpu) {
     let width = LAYOUT_WIDTH.load(Ordering::Relaxed);
     let (pane, info, mem) = (c.r[3], c.r[4], c.mem);
     if width == NATIVE_WIDTH || mem.r8(info + DRAW_INFO_FLAGS) & DRAW_INFO_LOCATION_ADJUST == 0 {

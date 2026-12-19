@@ -1885,6 +1885,9 @@ impl App {
                 sb4_input::vr(None);
                 sb4_input::set_vr_view(sb4_input::VR_THEATER);
                 sb4_input::vr_turn(0.0);
+                sb4_input::set_vr_hands([None, None]);
+                self.renderer.cursor_in_world = false;
+                sb4_input::set_vr_aim(None);
                 self.menu.vr_fast_forward = false;
                 return Ok(VrStep::Exit);
             }
@@ -1899,6 +1902,7 @@ impl App {
             sb4_xr::Status::Running { .. } => {}
         }
         vr.follow_settings(&mut self.renderer);
+        vr.see_world_map(sb4_input::vr_world_map(), &mut self.renderer);
         let frame = vr.session.wait()?;
         // Game frames that came while waiting.
         self.draw_pending();
@@ -1916,12 +1920,31 @@ impl App {
         // and the pointer meets the panel as the head was when the picture was made.
         vr.see_head(views.as_ref());
         let head = self.pace.current.as_ref().and_then(|f| f.vr_head).filter(|_| vr.dive);
-        let panel = vr.pointer_screen(head.is_some());
+        let panel = vr.pointer_screen();
         // (The settings menu, while open, is on the panel straight ahead of the seat.)
         let menu_open = self.menu.menu.is_open();
-        let pointed = if menu_open { vr.pointer_screen(false) } else { panel };
+        let pointed = panel;
         vr.session.set_pointer_turn(head.filter(|_| !menu_open));
-        let reading = vr.session.controls(&frame, &pointed, sb4_input::rumbling());
+        let mut reading = vr.session.controls(&frame, &pointed, sb4_input::rumbling());
+        // While the game's pointer aims at the world, the right hand points through the game's
+        // camera, and the first player's cursor is drawn where it points (not in the window).
+        let lens = self.pace.current.as_ref().and_then(|current| crate::renderer::world_lens(current));
+        let aiming = vr.immersive && !menu_open && sb4_input::vr_aiming();
+        self.renderer.cursor_in_world = aiming && lens.is_some();
+        let mut cursor_at = None;
+        let mut pointer_place = None;
+        let mut aim_ray = None;
+        if let (true, Some(lens), Some(views), Some(remote)) = (aiming, lens, views.as_ref(), reading.remote.as_mut()) {
+            let middle = crate::vr::between_eyes(views);
+            aim_ray = reading.aim.map(|aim| vr.aim_in_camera(aim, middle, head));
+            let aimed = reading.aim.and_then(|aim| vr.world_pointer(aim, middle, head, lens, sb4_input::vr_aim_reach().unwrap_or(crate::vr::AIM_REACH)));
+            remote.pointer = aimed.map(|(place, _)| place);
+            pointer_place = remote.pointer;
+            cursor_at = aimed.map(|(_, depth)| depth);
+        }
+        // (The game finds where the ray meets its world, for the next picture.)
+        sb4_input::set_vr_aim(aim_ray);
+        vr.see_hands(views.as_ref(), reading.hands);
         // Full dive: the right stick turns; the comfort vignette follows turning and moving.
         vr.turn(reading.turn);
         let stick = reading.remote.as_ref().map_or([0.0; 2], |r| r.stick);
@@ -1946,7 +1969,7 @@ impl App {
         // All round, the screen's layer is shown only while the settings menu is open, on the
         // panel: the menu in front of the game.
         let menu_open = self.menu.menu.is_open();
-        let shown = vr.pointer_screen(false);
+        let shown = vr.pointer_screen();
         if let Some(views) = &views {
             let screen_image = match screen {
                 Some(size) => Some(vr.session.screen_image(size)?),
@@ -1960,7 +1983,7 @@ impl App {
                 if vr.immersive {
                     let screen_image = if eye == 0 && menu_open { screen_image } else { None };
                     match self.pace.current.as_ref() {
-                        Some(current) => self.renderer.render_immersive_eye(current, eye, image, crate::vr::immersive_eye(view, vr.dive, crate::vr::between_eyes(views), &panel, head), screen_image, Some((vignette, crate::vr::lens_middle(view))))?,
+                        Some(current) => self.renderer.render_immersive_eye(current, eye, image, crate::vr::immersive_eye(view, vr.dive, crate::vr::between_eyes(views), &panel, head, lens, cursor_at, pointer_place), screen_image, Some((vignette, crate::vr::lens_middle(view))))?,
                         None => both = false,
                     }
                     continue;

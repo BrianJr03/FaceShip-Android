@@ -66,6 +66,12 @@ pub struct Reading {
     /// VR's full dive: the right stick across, -1 (left) to 1 (right), the turn it asks for (it
     /// is then not the D-pad's left and right).
     pub turn: f32,
+    /// The left and right hands' grips in the seat's space: where each is, in metres, and its
+    /// turn (x, y, z, w); `None` while it is not seen.
+    pub hands: [Option<([f32; 3], [f32; 4])>; 2],
+    /// The right hand's aim in the seat's space: where it is and which way it points (of length
+    /// 1); `None` while it is not seen.
+    pub aim: Option<([f32; 3], [f32; 3])>,
 }
 
 pub(crate) struct Controls {
@@ -416,6 +422,10 @@ impl Controls {
             }
         }
         // Both grips held a while: put the view straight, once.
+        let aim = self.aim_spaces[RIGHT].locate(seat, time).ok().filter(|a| a.location_flags.contains(xr::SpaceLocationFlags::POSITION_VALID | xr::SpaceLocationFlags::ORIENTATION_VALID)).map(|a| {
+            let p = a.pose.position;
+            ([p.x, p.y, p.z], rotate(a.pose.orientation, [0.0, 0.0, -1.0]))
+        });
         let mut recenter = false;
         if l_held[1] && r_held[1] {
             let (since, done) = *self.grips_since.get_or_insert((time, false));
@@ -433,7 +443,13 @@ impl Controls {
             both_sticks: options || both_menus,
             ..Nav::default()
         });
-        Reading { remote: active.then_some(remote), recenter, nav, kind: self.kind, fast_forward, turn }
+        let hands = [LEFT, RIGHT].map(|hand| {
+            let grip = self.grip_spaces[hand].locate(seat, time).ok()?;
+            let valid = xr::SpaceLocationFlags::POSITION_VALID | xr::SpaceLocationFlags::ORIENTATION_VALID;
+            let (p, o) = (grip.pose.position, grip.pose.orientation);
+            grip.location_flags.contains(valid).then_some(([p.x, p.y, p.z], [o.x, o.y, o.z, o.w]))
+        });
+        Reading { remote: active.then_some(remote), recenter, nav, kind: self.kind, fast_forward, turn, hands, aim }
     }
 
     /// Makes the right controller rumble (the remote's motor) or stops it.
