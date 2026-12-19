@@ -1279,8 +1279,10 @@ const KEEPS_UP_AGAIN_MOST: u32 = 3600;
 /// times what it does while frames go between, and the cost measured behind never let them back:
 /// 10.5 ms a picture behind against 3.9 ms with frames between, the game at 60 frames a second
 /// either way and 146 pictures a second shown (an Apple M5 Pro, Abekobe at 1080p), and
-/// interpolation was left at the start's first heavy frames for good.
-const PROBE_SETTLE: u32 = 60;
+/// interpolation was left at the start's first heavy frames for good. (The clock is up within a
+/// few game frames: a try that fails, as on the title screen at 3024x1896 with HDR, where the
+/// interface alone is 10 ms a picture, judders for a third of a second, not over a second.)
+const PROBE_SETTLE: u32 = 20;
 /// Nor where three pictures cost more than this many times the time between game frames: more
 /// than a lowered clock makes of them (FSR at 3024x1896 on that card, 20 to 33 ms a picture, held
 /// the game back to 36 frames a second while each try lasted).
