@@ -4,16 +4,20 @@
 //! B (`sb4_input::set_menu_pick`), and a click that misses does not go back.
 //!
 //! The game waits in a menu while, every frame, it asks whether A was pressed on what the
-//! remote points at (the save files, a menu's buttons: `8002ab20`), whether B was pressed on
-//! the first remote (a menu's "back": `8002a430` on channel 0), or, on the title screen,
-//! whether B is held with A ("press A and B": `8002a050` from `804a520c`). In play it asks
-//! none of these each frame, so a few frames running of any is a menu.
+//! remote points at (save files, buttons, star select: `8002ab20`), whether A was pressed in
+//! system UI (talk boxes, choices, storybook, prompts: `8002a9a0`), whether A or B was pressed on
+//! the first remote from a menu/world-map/talk/info caller (`8002a400`, `8002a430` filtered by
+//! return address so gameplay callers like Pull Stars, Sling Stars, Yoshi, Star Ball and Fluzzard
+//! never switch the mouse to menu mode), or, on the title screen, whether B is held with A
+//! ("press A and B": `8002a050` from `804a520c`).
 
 use sb4_runtime::Cpu;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 unsafe extern "Rust" {
     safe fn orig_fn_8002ab20(c: &mut Cpu);
+    safe fn orig_fn_8002a9a0(c: &mut Cpu);
+    safe fn orig_fn_8002a400(c: &mut Cpu);
     safe fn orig_fn_8002a430(c: &mut Cpu);
     safe fn orig_fn_8002a050(c: &mut Cpu);
 }
@@ -50,17 +54,66 @@ pub fn before_read() {
     }
 }
 
-/// The menus' "was A pressed on what is pointed at" (`() -> bool`, the first remote).
+/// The menus' "was A pressed on what is pointed at" (`() -> bool`, the first remote):
+/// save files, Mii select, `ButtonPaneController`, and `ScenarioSelectLayout` (star select).
 #[unsafe(no_mangle)]
 pub fn hle_menu_decide(c: &mut Cpu) {
     ASKED.store(true, Ordering::Relaxed);
     orig_fn_8002ab20(c);
 }
 
-/// "Was B pressed on remote `chan`" (`(chan) -> bool`): on the first remote, a menu's "back".
+/// System UI "was A pressed" (`() -> bool`, the first remote): talk boxes, choice dialogs,
+/// storybook pages, and layout prompts.
+#[unsafe(no_mangle)]
+pub fn hle_system_pad_trigger_a(c: &mut Cpu) {
+    ASKED.store(true, Ordering::Relaxed);
+    orig_fn_8002a9a0(c);
+}
+
+/// Return addresses for UI, world map, talk and info callers of `core_pad_trigger_a` (`8002a400`).
+/// Gameplay callers (Pull Stars, Jump Stands, Mario Launchers, Fluzzard, Star Ball, Tube Sliders,
+/// etc.) are intentionally excluded so pressing Space to jump/act stays in play mode.
+fn is_ui_trigger_a(lr: u32) -> bool {
+    matches!(
+        lr,
+        // Talk / choice dialogs (SyTalkOk, SelectOK, SelectNext)
+        0x8014_13d0 | 0x8014_6b30 | 0x8014_6c28 | 0x8014_6c88
+        // Info / tutorial popups (CS_CLICK_CLOSE, SE_SY_TALK_OK, InformationObserverLifeUpLuigi)
+        | 0x8047_9640 | 0x8047_9a94
+        // World map galaxy selection, navigation and confirmation (incl. tail calls via 804f60e0)
+        | 0x804e_08e8 | 0x804e_1164 | 0x804e_13b4
+        | 0x804f_4574 | 0x804f_601c | 0x804f_6054 | 0x804f_6544 | 0x804f_6784
+        | 0x804f_b67c | 0x804f_d49c
+    )
+}
+
+/// "Was A pressed on remote `chan`" (`(chan) -> bool`): counts as a menu only on channel 0 from
+/// known UI, world map, talk and info callers.
+#[unsafe(no_mangle)]
+pub fn hle_core_pad_trigger_a(c: &mut Cpu) {
+    if c.r[3] == 0 && is_ui_trigger_a(c.lr) {
+        ASKED.store(true, Ordering::Relaxed);
+    }
+    orig_fn_8002a400(c);
+}
+
+/// Return addresses for menu and world map "back" callers of `core_pad_trigger_b` (`8002a430`).
+/// Gameplay callers (Pull Stars, Mario Launchers, Yoshi) are intentionally excluded.
+fn is_ui_trigger_b(lr: u32) -> bool {
+    matches!(
+        lr,
+        // Menu cancel (SE_SY_GALAXY_DECIDE_CANCEL)
+        0x8045_eb98 | 0x8046_fba8
+        // World map back / cancel
+        | 0x804f_b68c
+    )
+}
+
+/// "Was B pressed on remote `chan`" (`(chan) -> bool`): counts as a menu's "back" only on
+/// channel 0 from known menu and world map callers.
 #[unsafe(no_mangle)]
 pub fn hle_core_pad_trigger_b(c: &mut Cpu) {
-    if c.r[3] == 0 {
+    if c.r[3] == 0 && is_ui_trigger_b(c.lr) {
         ASKED.store(true, Ordering::Relaxed);
     }
     orig_fn_8002a430(c);
@@ -100,5 +153,31 @@ mod tests {
         assert!(!prompts_shown(true, false, PROMPTS_LINGER));
         // In play, a question asked once (B pressed) makes no menu.
         assert!(!prompts_shown(false, false, 0));
+    }
+
+    #[test]
+    fn core_pad_allowlists_separate_ui_from_gameplay() {
+        // World map galaxy select, talk OK, info popup.
+        assert!(is_ui_trigger_a(0x804f_d49c));
+        assert!(is_ui_trigger_a(0x804f_b67c));
+        assert!(is_ui_trigger_a(0x804e_08e8));
+        assert!(is_ui_trigger_a(0x804f_4574));
+        assert!(is_ui_trigger_a(0x8014_13d0));
+        assert!(is_ui_trigger_a(0x8047_9640));
+        // Gameplay callers must stay out (Pull Star, Launcher, Fluzzard, Star Ball, Tube Slider).
+        assert!(!is_ui_trigger_a(0x802a_77ac));
+        assert!(!is_ui_trigger_a(0x802c_e32c));
+        assert!(!is_ui_trigger_a(0x8042_d9cc));
+        assert!(!is_ui_trigger_a(0x8043_bae8));
+        assert!(!is_ui_trigger_a(0x8044_c088));
+
+        // Menu cancel and world map back.
+        assert!(is_ui_trigger_b(0x8045_eb98));
+        assert!(is_ui_trigger_b(0x8046_fba8));
+        assert!(is_ui_trigger_b(0x804f_b68c));
+        // Gameplay callers must stay out (Pull Star, Launcher, Yoshi).
+        assert!(!is_ui_trigger_b(0x802a_77bc));
+        assert!(!is_ui_trigger_b(0x802c_e368));
+        assert!(!is_ui_trigger_b(0x8041_e060));
     }
 }
