@@ -7,6 +7,7 @@ extern crate sb4_runtime;
 
 mod ctl;
 mod hooks;
+mod full_dive;
 mod messages;
 mod presence;
 mod remote;
