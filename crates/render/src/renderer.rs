@@ -4825,9 +4825,10 @@ impl Renderer {
             // (Ranked: the draws of the first pictures (`FIRST`); then what else those kinds are made as, but what
             // is lit by the light traced; then the rest.)
             let kind = (blend, has_alpha, topology, depth_from_texture, cutout);
-            let rank = |k: &PipelineKey| ahead_rank(kind, k);
             // With dynamic blend state, each such pipeline serves every blend mode, and is made for
-            // lines and points too.
+            // lines and points too: those after all the first pictures' (which draw triangles), as
+            // the rest are.
+            let rank = |k: &PipelineKey| if k.topology == topology { ahead_rank(kind, k) } else { FIRST.len() + 1 };
             let topologies: &[Topology] = if self.builder.dynamic_blend { &[Topology::Triangles, Topology::Lines, Topology::Points] } else { &[topology] };
             let keys = [Some(key), more[0], more[1], cover].into_iter().chain(lit).chain(ceiling).chain(over).flatten();
             for key in keys.flat_map(|k| topologies.iter().map(move |&topology| PipelineKey { topology, ..k })) {
