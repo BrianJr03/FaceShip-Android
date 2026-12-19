@@ -47,6 +47,8 @@ unsafe extern "Rust" {
     /// `MarioActor::updateFace()`: shows his face model and its expression; and `MR::hideModel(actor)`.
     safe fn orig_fn_803c8f30(c: &mut Cpu);
     safe fn fn_80034350(c: &mut Cpu);
+    /// `MR::getJ3DModel(actor)`.
+    safe fn fn_80042c70(c: &mut Cpu);
     /// `ModelHolder::updateMtx(this, mtx)`: puts a model (Mario's gloves among them) where `mtx` says.
     safe fn orig_fn_804094f0(c: &mut Cpu);
 }
@@ -79,10 +81,10 @@ fn eye_offset() -> (f32, f32) {
     })
 }
 /// Mario's models (`MarioActor` +0xF00): the body's for each of his forms, where the table has
-/// them. His face and his gloves are models of their own (see [`hle_mario_face`] and
-/// [`hle_glove_mtx`]).
+/// them (slot 6 is never filled; Cloud Mario's cap is an actor of its own, [`CLOUD_CAP`]). His
+/// face and his gloves are models of their own (see [`hle_mario_face`] and [`hle_glove_mtx`]).
 const MODELS: u32 = 0xF00;
-const BODY_MODELS: [u32; 7] = [0x0C, 0x10, 0x14, 0x18, 0x1C, 0x28, 0x2C];
+const BODY_MODELS: [u32; 8] = [0x0C, 0x10, 0x14, 0x18, 0x1C, 0x20, 0x28, 0x2C];
 /// A model's data (`J3DModel` +4), its joints and how many (`J3DModelData` +0x28, +0x2C), a
 /// joint's first material (`J3DJoint` +0x58), a material's next and its shape (+4, +8), and the
 /// shape's flags (+0xC), where bit 0 hides it (as `MR::hideJoint` does).
@@ -94,6 +96,8 @@ const MATERIAL_NEXT: u32 = 4;
 const MATERIAL_SHAPE: u32 = 8;
 const SHAPE_FLAGS: u32 = 0xC;
 const SHAPE_HIDDEN: u32 = 1;
+/// Cloud Mario's cap, an actor of its own (`MarioActor` +0xEF0).
+const CLOUD_CAP: u32 = 0xEF0;
 /// The matrices his left and right gloves are put by (`MarioActor` +0x328 and +0x358).
 const GLOVE_MTX: [u32; 2] = [0x328, 0x358];
 /// The game's units to a metre (Mario is about 160 tall).
@@ -239,38 +243,48 @@ fn body_shown(c: &mut Cpu, shown: bool) {
     }
     BODY_HIDDEN.store(true, Ordering::Relaxed);
     let mario = call(c, fn_803b7310, 0, 0);
-    let table = if ram(mario, MODELS + 4) { c.mem.r32(mario + MODELS) } else { 0 };
-    if !ram(table, 0x30) {
+    if !ram(mario, MODELS + 4) {
         return;
     }
+    let table = c.mem.r32(mario + MODELS);
+    let mut models: Vec<u32> = if ram(table, 0x30) { BODY_MODELS.iter().map(|&slot| c.mem.r32(table + slot)).collect() } else { Vec::new() };
+    let cap = c.mem.r32(mario + CLOUD_CAP);
+    if ram(cap, 0x80) {
+        models.push(call(c, fn_80042c70, cap, 0));
+    }
     let mut hidden = HIDDEN_SHAPES.lock().unwrap();
-    for slot in BODY_MODELS {
-        let model = c.mem.r32(table + slot);
-        let data = if ram(model, 8) { c.mem.r32(model + MODEL_DATA) } else { 0 };
-        if !ram(data, JOINT_COUNT + 2) {
-            continue;
-        }
-        let (joints, count) = (c.mem.r32(data + JOINTS), u32::from(c.mem.r16(data + JOINT_COUNT)));
-        if count == 0 || count > 512 || !ram(joints, count * 4) {
-            continue;
-        }
-        for k in 0..count {
-            let joint = c.mem.r32(joints + 4 * k);
-            let mut material = if ram(joint, JOINT_MATERIAL + 4) { c.mem.r32(joint + JOINT_MATERIAL) } else { 0 };
-            for _ in 0..256 {
-                if !ram(material, MATERIAL_SHAPE + 4) {
-                    break;
-                }
-                let shape = c.mem.r32(material + MATERIAL_SHAPE);
-                if ram(shape, SHAPE_FLAGS + 4) {
-                    let flags = c.mem.r32(shape + SHAPE_FLAGS);
-                    if flags & SHAPE_HIDDEN == 0 {
-                        c.mem.w32(shape + SHAPE_FLAGS, flags | SHAPE_HIDDEN);
-                        hidden.push(shape);
-                    }
-                }
-                material = c.mem.r32(material + MATERIAL_NEXT);
+    for model in models {
+        hide_shapes(c, model, &mut hidden);
+    }
+}
+
+/// Hides each shape of `model` (a `J3DModel`) that is shown, noting it in `hidden`.
+fn hide_shapes(c: &mut Cpu, model: u32, hidden: &mut Vec<u32>) {
+    let ram = sb4_runtime::Mem::is_ram;
+    let data = if ram(model, 8) { c.mem.r32(model + MODEL_DATA) } else { 0 };
+    if !ram(data, JOINT_COUNT + 2) {
+        return;
+    }
+    let (joints, count) = (c.mem.r32(data + JOINTS), u32::from(c.mem.r16(data + JOINT_COUNT)));
+    if count == 0 || count > 512 || !ram(joints, count * 4) {
+        return;
+    }
+    for k in 0..count {
+        let joint = c.mem.r32(joints + 4 * k);
+        let mut material = if ram(joint, JOINT_MATERIAL + 4) { c.mem.r32(joint + JOINT_MATERIAL) } else { 0 };
+        for _ in 0..256 {
+            if !ram(material, MATERIAL_SHAPE + 4) {
+                break;
             }
+            let shape = c.mem.r32(material + MATERIAL_SHAPE);
+            if ram(shape, SHAPE_FLAGS + 4) {
+                let flags = c.mem.r32(shape + SHAPE_FLAGS);
+                if flags & SHAPE_HIDDEN == 0 {
+                    c.mem.w32(shape + SHAPE_FLAGS, flags | SHAPE_HIDDEN);
+                    hidden.push(shape);
+                }
+            }
+            material = c.mem.r32(material + MATERIAL_NEXT);
         }
     }
 }
