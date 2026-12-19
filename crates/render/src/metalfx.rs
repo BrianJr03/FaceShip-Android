@@ -105,6 +105,12 @@ impl Metal {
 
     /// The next two values of the shared semaphore: the one the Vulkan work before the upscaler
     /// signals, and the one the Metal work signals after it.
+    /// The last value MetalFX's work signals: once the semaphore reaches it, MetalFX is done with
+    /// every picture it was given (0 before the first).
+    pub fn last(&self) -> u64 {
+        self.value
+    }
+
     pub fn next_values(&mut self) -> (u64, u64) {
         self.value += 2;
         (self.value - 1, self.value)

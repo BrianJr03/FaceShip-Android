@@ -483,6 +483,11 @@ impl Upscale {
     }
 
     #[cfg(not(target_os = "macos"))]
+    pub(crate) fn metal_last(&self) -> Option<(vk::Semaphore, u64)> {
+        None
+    }
+
+    #[cfg(not(target_os = "macos"))]
     pub(crate) fn run_metal(&mut self, _d: &ash::Device, _job: &MetalJob, _wait: u64, _signal: u64) {}
 
     /// With MetalFX, the picture its commands so far were recorded for, which the renderer runs
@@ -491,6 +496,17 @@ impl Upscale {
     #[cfg(target_os = "macos")]
     pub(crate) fn take_metal_job(&self) -> Option<crate::metalfx::Job> {
         self.metal_job.take()
+    }
+
+    /// The semaphore and the value at which MetalFX is done with every picture it was given so
+    /// far: a picture's first commands wait for it, as MetalFX reads the render target and
+    /// writes the output in a queue of its own, which nothing else in Vulkan waits for. (Without
+    /// that wait the next picture's drawing began while MetalFX still read the last: blocks of the
+    /// top left of the picture came out black or noise, now and then, in Kachikochi Lava.)
+    #[cfg(target_os = "macos")]
+    pub(crate) fn metal_last(&self) -> Option<(vk::Semaphore, u64)> {
+        let Some(Engine::MetalFx(metal, _)) = &self.engine else { return None };
+        Some((metal.semaphore, metal.last())).filter(|&(_, value)| value > 0)
     }
 
     /// The semaphore MetalFX's work and the picture's Vulkan commands wait for each other by, and
@@ -714,9 +730,12 @@ impl Upscale {
     /// copy: a colour format, and DLSS's mask (see [`Backend::mask_format`]). The development
     /// aids take copies. (DLSS had copies of all four, a full set of copies and barriers a
     /// picture that FSR and XeSS had done without.)
+    /// MetalFX always takes copies: given the render target's own images, larger than the picture,
+    /// it drew blocks of black and noise into the top left of some pictures (in Kachikochi Lava,
+    /// the same ones each time), and none with copies the picture's size.
     fn copied(&self, color_format: vk::Format, src: vk::Rect2D) -> [bool; 4] {
         let kit = self.uses_kit();
-        let all = self.dumps_motion || kit && src.offset != vk::Offset2D::default();
+        let all = self.dumps_motion || kit && (src.offset != vk::Offset2D::default() || matches!(self.backend, Backend::MetalFx));
         let mask = all || kit && self.backend.mask_format() != REACTIVE_FORMAT;
         [all || kit && kit_format(color_format) != color_format, all, all, mask]
     }

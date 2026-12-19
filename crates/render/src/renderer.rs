@@ -6696,6 +6696,12 @@ impl Renderer {
 
         // Submit; if an image was acquired, wait for it and present it.
         let info = |cmd| vk::CommandBufferSubmitInfo::default().command_buffer(cmd);
+        // With MetalFX, nothing of this picture starts before MetalFX is done with the last
+        // (see `Upscale::metal_last`).
+        let metal_before = self.upscale.as_ref().and_then(Upscale::metal_last);
+        let after_last = metal_before.map(|(semaphore, value)| {
+            vk::SemaphoreSubmitInfo::default().semaphore(semaphore).value(value).stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+        });
         // With MetalFX, the commands before it go first, signalling the shared semaphore, and
         // those after it wait for MetalFX's signal.
         let metal_part = metal_split.and_then(|(first, job)| self.upscale.as_mut().and_then(Upscale::metal_values).map(|values| (first, job, values)));
@@ -6710,6 +6716,8 @@ impl Renderer {
         let mut waits = Vec::new();
         if let Some((_, _, (semaphore, _, signal))) = &metal_part {
             waits.push(vk::SemaphoreSubmitInfo::default().semaphore(*semaphore).value(*signal).stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS));
+        } else if let Some(wait) = after_last {
+            waits.push(wait);
         }
         let mut signals = Vec::new();
         if let (Some(index), Some(sc)) = (target, &self.swapchain) {
@@ -6748,7 +6756,8 @@ impl Renderer {
         self.turn_to(Stage::Submitting);
         if let Some((_, job, (semaphore, wait, signal))) = &metal_part {
             let signalled = [vk::SemaphoreSubmitInfo::default().semaphore(*semaphore).value(*wait).stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
-            let first = vk::SubmitInfo2::default().command_buffer_infos(&before_metal).signal_semaphore_infos(&signalled);
+            let waited: Vec<_> = after_last.into_iter().collect();
+            let first = vk::SubmitInfo2::default().command_buffer_infos(&before_metal).wait_semaphore_infos(&waited).signal_semaphore_infos(&signalled);
             unsafe { d.queue_submit2(self.gpu.queue, &[first], vk::Fence::null()) }.map_err(vk_err("submit the commands before MetalFX"))?;
             if let Some(upscale) = self.upscale.as_mut() {
                 upscale.run_metal(&self.gpu.device, job, *wait, *signal);
