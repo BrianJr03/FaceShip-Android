@@ -1520,8 +1520,10 @@ impl Pages<'_> {
             &format!("{} fps", graphics.framerate_custom),
             custom,
         ) + if custom { key_step(keys) } else { 0 };
+        // (A frame a second a step: a cap just under the game's own 60, such as 59, could not be
+        // had in steps of 5.)
         graphics.framerate_custom =
-            (graphics.framerate_custom as i32 + step * 5).clamp(20, 1000) as u32;
+            (graphics.framerate_custom as i32 + step).clamp(20, 1000) as u32;
 
         let modes = Vsync::ALL;
         let labels: Vec<&str> = modes.iter().map(|m| m.label()).collect();

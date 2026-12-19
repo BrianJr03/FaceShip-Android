@@ -2630,6 +2630,18 @@ the game to 49 frames a second at 1920x1080, DLSS Quality, 2 bounces, before. Ch
 user's save in the hub: their settings 48 game frames a second (was 22) with the window answering
 throughout; 2 bounces at their size 59.5; 1920x1080 with DLSS Quality and 2 bounces 60 (was 49).
 
+**Without path tracing too (18 Dec, issue 24):** a player found the game at about half speed with the
+frame-rate cap at Uncapped (the default) or 144, and at full speed with 59 or with the screen at
+60 Hz. The card's time was taken only for the overlay, the frame log or path tracing, so in plain
+play `picture_cost` was `None` and frames between were never given up, however much a picture cost.
+Now every game picture is timed where the card has timestamps. Reproduced on the RTX 5090 at a
+load that costs some 7 to 9 ms a picture (1920x1080 window, internal scale 6, 8x MSAA), 50 s runs
+with no frame log, game frames finished: 1.0.1 Uncapped 2180, custom 144 2260, custom 59 2957;
+with the frame log on (the card timed) Uncapped 2991. This branch: Uncapped 2986, 144 2988, 59
+2990 ("drawing falls behind the game (8.4 ms a picture)" within the first 80 game frames), and at the
+usual load (internal scale 1, 4x MSAA) Uncapped 2973 with frames between kept. The custom cap
+now moves a frame a second a step (it was five, so 59 could not be had).
+
 **The main choices, and why** (made while the user was away; each is described further below):
 
 - *The scene is taken from the GX draws*, not from the game's objects: the draws are all the

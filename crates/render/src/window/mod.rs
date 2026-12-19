@@ -1079,7 +1079,7 @@ impl Pace {
 
     /// Whether drawing keeps up with the game for frames between its own, from what a picture
     /// has cost lately (`cost`, in milliseconds, see [`Renderer::picture_cost`]; `None` where it
-    /// is not measured, as without path tracing). A game frame that comes while a picture
+    /// is not measured, the card having no timestamps). A game frame that comes while a picture
     /// between is drawn waits for it; then the one before is drawn as the game made it (for the
     /// copies of its picture the next may read) and one between is shown: where three pictures
     /// take near the whole time between game frames, the game waits for its frames to be taken,

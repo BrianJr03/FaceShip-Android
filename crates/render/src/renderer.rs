@@ -5318,9 +5318,8 @@ impl Renderer {
     /// What a game picture has cost lately, in milliseconds (an average over the last ten or
     /// so): the graphics card's time for one, or the drawing thread's for one shown, waits for
     /// the card included, where that is longer (as for a picture between game frames, whose
-    /// traced scene is found and laid out anew). Where the card's time is measured: while the
-    /// scene is path traced, the overlay times the card or the frame log is written; `None`
-    /// otherwise.
+    /// traced scene is found and laid out anew). `None` until a game picture has been timed, and
+    /// where the card has no timestamps.
     pub fn picture_cost(&self) -> Option<f32> {
         let gpu = self.gpu_ms?;
         // (With no upscaler: of a game frame's pictures one is traced, and the frame before drawn
@@ -5933,10 +5932,14 @@ impl Renderer {
             d.begin_command_buffer(whole, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))
                 .map_err(vk_err("begin command buffer"))?;
         }
-        // The overlay times the game's frames; the frame log the theater room's as well.
-        // (Timed while path tracing too: the window draws no frames between the game's where
-        // they cannot be drawn in time, see `Renderer::picture_cost`.)
-        let queries = if game && (self.overlay.timing_gpu() || self.tracing_wanted()) || self.log.is_some() { self.frames[f].queries } else { vk::QueryPool::null() };
+        // Every game picture is timed; the frame log times the theater room's as well. (The
+        // window draws no frames between the game's where they cannot be drawn in time, see
+        // `Renderer::picture_cost`. Timed only for the overlay and while path tracing, a picture
+        // drawn as the game made it cost nothing that was known: on a card for which three
+        // pictures did not fit between two game frames, frames went between them all the same,
+        // and the game waited for its own to be taken: slowed down with no frame-rate cap, as
+        // in issue 24.)
+        let queries = if game || self.log.is_some() { self.frames[f].queries } else { vk::QueryPool::null() };
         if game && queries == vk::QueryPool::null() {
             (self.gpu_ms, self.gpu_most) = (None, None);
         }

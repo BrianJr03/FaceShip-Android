@@ -1243,10 +1243,10 @@ fn graphics_page_controls_change_the_settings() {
     );
     let before = h.state.settings.graphics.framerate_custom;
     h.click(Id::new("fps_custom").with(1i32));
-    assert_eq!(h.state.settings.graphics.framerate_custom, before + 5);
+    assert_eq!(h.state.settings.graphics.framerate_custom, before + 1);
     h.click(Id::new("fps_custom").with(-1i32));
     h.click(Id::new("fps_custom").with(-1i32));
-    assert_eq!(h.state.settings.graphics.framerate_custom, before - 5);
+    assert_eq!(h.state.settings.graphics.framerate_custom, before - 1);
 
     h.click(Id::new("vsync").with(1usize));
     assert!(h.state.settings.graphics.vsync.on());
