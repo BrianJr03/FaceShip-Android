@@ -187,6 +187,21 @@ pub const WORDS: &[(&str, &str, &str)] = &[
         "Aquí, FSR es la versión propia del juego del escalador de AMD (código de AMD, licencia MIT): nada que descargar.",
     ),
     (
+        "FSR here is the game's own version of AMD's upscaler (AMD's source, MIT licence): nothing to download. On a Mac, Apple MetalFX is much faster.",
+        "Ici, FSR est la version du jeu de la mise à l'échelle d'AMD (source d'AMD, licence MIT) : rien à télécharger. Sur un Mac, Apple MetalFX est bien plus rapide.",
+        "Aquí, FSR es la versión propia del juego del escalador de AMD (código de AMD, licencia MIT): nada que descargar. En un Mac, Apple MetalFX es mucho más rápido.",
+    ),
+    (
+        "MetalFX needs a MoltenVK that hands over its Metal objects (VK_EXT_metal_objects): drawn without it.",
+        "MetalFX a besoin d'un MoltenVK qui fournit ses objets Metal (VK_EXT_metal_objects) : rendu sans.",
+        "MetalFX necesita un MoltenVK que entregue sus objetos Metal (VK_EXT_metal_objects): se dibuja sin él.",
+    ),
+    (
+        "MetalFX is Apple's, part of macOS: here the game is drawn without it.",
+        "MetalFX est d'Apple et fait partie de macOS : ici, le jeu est rendu sans.",
+        "MetalFX es de Apple y forma parte de macOS: aquí el juego se dibuja sin él.",
+    ),
+    (
         "This graphics card cannot run the game's own FSR (it cannot write 16-bit images from compute shaders): drawn without it.",
         "Cette carte graphique ne peut pas exécuter le FSR du jeu (elle ne sait pas écrire d'images 16 bits depuis des shaders de calcul) : rendu sans.",
         "Esta tarjeta gráfica no puede ejecutar el FSR propio del juego (no sabe escribir imágenes de 16 bits desde shaders de cálculo): se dibuja sin él.",
@@ -2344,9 +2359,19 @@ mod tests {
     /// without its line here would be English for a French or Spanish player.
     #[test]
     fn the_notes_under_the_upscaler_row_are_translated() {
-        use crate::settings::{DLSS_UPDATER_NOTE, FSR_CARD_NOTE, FSR_OWN_NOTE, FSR_OWN_NOTE_HERE, upscaler_missing_note};
+        use crate::settings::{DLSS_UPDATER_NOTE, FSR_CARD_NOTE, FSR_OWN_NOTE, FSR_OWN_NOTE_HERE, FSR_OWN_NOTE_MAC, upscaler_missing_note};
         use sb4_settings::Upscaler;
-        let notes = [FSR_OWN_NOTE, FSR_OWN_NOTE_HERE, FSR_CARD_NOTE, DLSS_UPDATER_NOTE, upscaler_missing_note(Upscaler::Fsr), upscaler_missing_note(Upscaler::Xess), upscaler_missing_note(Upscaler::Dlss)];
+        let notes = [
+            FSR_OWN_NOTE,
+            FSR_OWN_NOTE_HERE,
+            FSR_OWN_NOTE_MAC,
+            FSR_CARD_NOTE,
+            DLSS_UPDATER_NOTE,
+            upscaler_missing_note(Upscaler::Fsr),
+            upscaler_missing_note(Upscaler::Xess),
+            upscaler_missing_note(Upscaler::Dlss),
+            upscaler_missing_note(Upscaler::MetalFx),
+        ];
         for note in notes {
             for language in [Language::French, Language::Spanish] {
                 assert_ne!(say_in(language, note), note, "{note:?} is English in {language:?}");

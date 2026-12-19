@@ -312,6 +312,10 @@ pub const DLSS_UPDATER_NOTE: &str = "While DLSS is on, NVIDIA's driver updater r
 pub const FSR_OWN_NOTE: &str = "FSR here is the game's own version of AMD's upscaler (AMD's source, MIT licence): nothing to download. AMD's own program, where it is fetched, is used instead.";
 /// The same where AMD's program does not exist (it is a Windows one): there is nothing to fetch.
 pub const FSR_OWN_NOTE_HERE: &str = "FSR here is the game's own version of AMD's upscaler (AMD's source, MIT licence): nothing to download.";
+/// The same on a Mac, where MetalFX does its work in a fraction of the time (FSR's pass that
+/// builds the picture from its history, 14 ms a picture at 3024x1896 on an M5 Pro; MetalFX's
+/// upscaler, 2.2 ms).
+pub const FSR_OWN_NOTE_MAC: &str = "FSR here is the game's own version of AMD's upscaler (AMD's source, MIT licence): nothing to download. On a Mac, Apple MetalFX is much faster.";
 
 /// Under the Upscaler row while FSR is chosen and the graphics card cannot run the game's own passes
 /// of it (and AMD's program is not what runs): only the game's own menu can know that of the card.
@@ -335,7 +339,13 @@ impl Kits {
     pub fn upscaler_note(&self, upscaler: Upscaler) -> Option<&'static str> {
         match upscaler {
             Upscaler::Dlss if self.offers(upscaler) => Some(DLSS_UPDATER_NOTE),
-            Upscaler::Fsr if self.offers(upscaler) && !self.fsr_kit => Some(if cfg!(windows) { FSR_OWN_NOTE } else { FSR_OWN_NOTE_HERE }),
+            Upscaler::Fsr if self.offers(upscaler) && !self.fsr_kit => Some(if cfg!(windows) {
+                FSR_OWN_NOTE
+            } else if cfg!(target_os = "macos") && self.metalfx {
+                FSR_OWN_NOTE_MAC
+            } else {
+                FSR_OWN_NOTE_HERE
+            }),
             _ => None,
         }
     }
