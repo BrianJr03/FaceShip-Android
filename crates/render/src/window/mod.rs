@@ -788,8 +788,8 @@ impl Menu {
         if now.reflex != was.reflex {
             renderer.set_reflex(now.reflex);
         }
-        if now.upscale_quality != was.upscale_quality {
-            renderer.set_upscale_quality(now.upscale_quality);
+        if (now.upscale_quality, now.upscale_scale) != (was.upscale_quality, was.upscale_scale) {
+            renderer.set_upscale_quality(now.upscale_quality, now.upscale_scale);
         }
         if now.sharpening != was.sharpening {
             renderer.set_sharpening(now.sharpening as f32 / 100.0);
@@ -2195,6 +2195,13 @@ fn finish_create(
 ) -> Result<Made, String> {
     let display = &options.display;
     let size = platform.client_size();
+    // The picture's shape, from what a borderless or fullscreen window covers on Linux, which a
+    // tiling desktop may not have given it yet (Windows and macOS size such a window to its
+    // monitor as it is made).
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let shape = platform.shape_size();
+    #[cfg(any(windows, target_os = "macos"))]
+    let shape = size;
     let mut settings = options.settings.clone();
     settings.covers_monitor = !framed;
     settings.refresh_rate = refresh_rate;
@@ -2211,9 +2218,9 @@ fn finish_create(
     }
     settings.ten_bit = display.color_depth == sb4_settings::ColorDepth::Ten;
     (settings.tone, settings.glow) = tone_of(display, screen);
-    if options.aspect_from_window && size.0 > 0 && size.1 > 0 {
+    if options.aspect_from_window && shape.0 > 0 && shape.1 > 0 {
         // Never narrower than 4:3: a narrower window shows that with bars above and below.
-        settings.aspect = (f64::from(size.0) / f64::from(size.1)).max(f64::from(sb4_settings::NARROWEST_ASPECT));
+        settings.aspect = (f64::from(shape.0) / f64::from(shape.1)).max(f64::from(sb4_settings::NARROWEST_ASPECT));
     }
     let mut aspect = settings.aspect;
     // The game starts now, beside the renderer's making, where nothing about the picture

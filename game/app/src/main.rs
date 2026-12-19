@@ -165,6 +165,7 @@ fn parse_options() -> Result<Options, String> {
             reflex: sb4_settings::Reflex::Off,
             upscaler: sb4_settings::Upscaler::Off,
             upscale_quality: sb4_settings::UpscaleQuality::Quality,
+            upscale_scale: 2.0 / 3.0,
             frame_generation: sb4_settings::FrameGeneration::Off,
             kits: None,
             // HDR, 10-bit colour and their settings are the display settings': the window
@@ -1716,6 +1717,7 @@ fn main() -> ExitCode {
                 reflex: settings.graphics.reflex,
                 upscaler: settings.graphics.upscaler,
                 upscale_quality: settings.graphics.upscale_quality,
+                upscale_scale: settings.graphics.upscale_scale,
                 frame_generation: settings.graphics.frame_generation,
                 kits: kits_dir(),
                 anisotropy: settings.graphics.anisotropy,

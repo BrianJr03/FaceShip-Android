@@ -319,8 +319,10 @@ impl Setup {
         let Ok((root, _)) = &self.root else { return Wanted::default() };
         let choices = Choices::read(root);
         let mut wanted = choices.wanted(root, choices.dlss.is_none() && self.nvidia);
-        if !build::KITS {
-            (wanted.fsr, wanted.xess, wanted.dlss) = (false, false, false);
+        for part in [Part::Fsr, Part::Xess, Part::Dlss] {
+            if !build::kit_here(part) {
+                wanted.set(part, false);
+            }
         }
         wanted
     }
@@ -412,7 +414,7 @@ impl Setup {
         let mut command = Command::new(exe);
         command.args(["setup", "--yes", "--no-start", "--out"]).arg(&root);
         for part in Part::ALL {
-            if build::KITS || !part.is_kit() {
+            if build::offered_here(part) {
                 command.arg(format!("--{}{}", if self.wanted.get(part) { "" } else { "no-" }, part.id()));
             }
         }
@@ -725,13 +727,17 @@ impl Setup {
             let mut wanted = self.wanted;
             ui.checkbox(&mut wanted.hd, "HD texture pack").on_hover_text(format!("{}.", capital(sb4_hd::choices::HD_TIME)));
             ui.add(egui::Label::new(RichText::new("Sharper textures, made on your graphics card: about 50 minutes more on a fast one.").small().color(DIM)).wrap());
-            if build::KITS {
-                ui.horizontal_wrapped(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                if build::kit_here(Part::Dlss) {
                     ui.checkbox(&mut wanted.dlss, "NVIDIA DLSS").on_hover_text(sb4_hd::choices::DLSS_NOTICE);
+                }
+                if build::kit_here(Part::Fsr) {
                     ui.checkbox(&mut wanted.fsr, "AMD FSR");
+                }
+                if build::kit_here(Part::Xess) {
                     ui.checkbox(&mut wanted.xess, "Intel XeSS");
-                });
-            }
+                }
+            });
             if wanted != self.wanted {
                 self.wanted = wanted;
                 self.touched = true;

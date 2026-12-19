@@ -467,6 +467,8 @@ pub struct Settings {
     /// anti-aliasing: `msaa` is not used.
     pub upscaler: sb4_settings::Upscaler,
     pub upscale_quality: sb4_settings::UpscaleQuality,
+    /// With a Custom quality: the share of the window's size the game is drawn at.
+    pub upscale_scale: f32,
     /// Frame generation, where its kit is there and it goes with the upscaler (see
     /// [`crate::framegen`]).
     pub frame_generation: sb4_settings::FrameGeneration,
@@ -2221,6 +2223,12 @@ fn efb_scale(width: u32, height: u32, scale: f32, whole: bool, max_image: u32) -
 /// The internal resolution as a multiple of the picture's size on screen, where the picture is
 /// `height` pixels high there: the settings' multiple, or what gives the lines they name; with
 /// an upscaler on, as many times smaller as its `ratio` (from its quality setting).
+/// How much smaller than the window an upscaler has the game drawn: the quality's, or with
+/// Custom its own share (see [`sb4_settings::upscale_ratio`]).
+fn upscale_ratio(settings: &Settings) -> f32 {
+    sb4_settings::upscale_ratio(settings.upscale_quality, settings.upscale_scale)
+}
+
 fn internal_scale(settings: &Settings, height: u32, ratio: Option<f32>) -> f32 {
     match (ratio, settings.lines) {
         (Some(ratio), _) => 1.0 / ratio.max(1.0),
@@ -2602,6 +2610,7 @@ impl Renderer {
         let backend = if host.is_some() { None } else { upscale::Backend::find(settings.upscaler, settings.kits.as_deref(), dlss_generation) };
         // FSR's presents from queues of its own, asked for with the device.
         let mut framegen = match backend.as_ref() {
+            // (Not with the built-in upscaler: untried together.)
             Some(b) if generation == Generation::Fsr && !matches!(b, upscale::Backend::Stretch) => {
                 crate::framegen::wanted(generation, settings.kits.as_deref(), validation)
             }
@@ -2616,7 +2625,7 @@ impl Renderer {
         let warming = backend.as_ref().filter(|_| gpu.independent_blend).and_then(|backend| {
             let picture = letterbox(size.0, size.1, settings.aspect);
             let picture = ((picture.2 - picture.0) as u32, (picture.3 - picture.1) as u32);
-            let internal = internal_scale(&settings, picture.1, Some(settings.upscale_quality.ratio().max(1.0)));
+            let internal = internal_scale(&settings, picture.1, Some(upscale_ratio(&settings)));
             let scale = efb_scale(picture.0, picture.1, internal, true, gpu.limits.max_image_dimension2_d);
             let drawn = vk::Extent2D { width: (EFB_WIDTH as f32 * scale[0]).round() as u32, height: (PICTURE_LINES as f32 * scale[1]).round() as u32 };
             let shown = vk::Extent2D { width: picture.0, height: picture.1 };
@@ -2738,7 +2747,7 @@ impl Renderer {
         // An upscaler is the anti-aliasing while it is on, and sets the internal resolution.
         let (upscale, unused_kit) = match backend {
             Some(backend) if gpu.independent_blend => {
-                let mut upscale = Upscale::new(backend, settings.upscale_quality.ratio(), validation);
+                let mut upscale = Upscale::new(backend, upscale_ratio(&settings), validation);
                 upscale.warming = warming;
                 (Some(upscale), None)
             }
@@ -3244,6 +3253,15 @@ impl Renderer {
     fn fit_efb(&mut self, width: u32, height: u32) -> Result<()> {
         // In VR the picture's size is set for the headset already: the internal scale is for the
         // window's.
+        // The upscaler's ratio, as the settings have it now: a new one starts the upscaler over.
+        let ratio = upscale_ratio(&self.settings);
+        if let Some(upscale) = &mut self.upscale
+            && upscale.ratio != ratio
+        {
+            eprintln!("[render] upscaler: the game drawn {ratio}x smaller than the window from now on");
+            upscale.ratio = ratio;
+            upscale.reset = true;
+        }
         let internal = if self.picture_size.is_some() { 1.0 } else { internal_scale(&self.settings, height, self.upscale.as_ref().map(|u| u.ratio)) };
         let whole = self.picture_size.is_none() && self.upscale.is_some();
         let scale = efb_scale(width, height, internal, whole, self.gpu.limits.max_image_dimension2_d);
@@ -5623,6 +5641,7 @@ impl Renderer {
                                 vk::PresentModeKHR::FIFO => "FIFO",
                                 _ => "Other",
                             },
+                            upscaler: self.upscale.as_ref().map(|u| u.backend.short()),
                         };
                         let on_screen = |before| Canvas { image: sc.image, view: sc.view, extent: sc.extent, format: sc.format, before };
                         // How the picture gets there: copied, or through the present pass (with
@@ -6178,16 +6197,12 @@ impl Renderer {
     /// drawn, from the next frame: the render target is made again at its new size and the
     /// upscaler forgets the pictures before. (The upscaler itself is chosen at the start: each
     /// kit is part of how the graphics card was set up.) Nothing without an upscaler at work.
-    pub fn set_upscale_quality(&mut self, quality: sb4_settings::UpscaleQuality) {
+    pub fn set_upscale_quality(&mut self, quality: sb4_settings::UpscaleQuality, own_scale: f32) {
         self.settings.upscale_quality = quality;
-        let ratio = quality.ratio().max(1.0);
-        if let Some(upscale) = &mut self.upscale
-            && upscale.ratio != ratio
-        {
-            eprintln!("[render] upscaler: the game drawn {ratio}x smaller than the window from now on");
-            upscale.ratio = ratio;
-            upscale.reset = true;
-            // The samplers' level-of-detail bias goes with the ratio, and is part of their key.
+        self.settings.upscale_scale = own_scale;
+        // The render target is fitted again, with the ratio for its size (see `fit_efb`); the
+        // samplers' level-of-detail bias goes with the ratio, and is part of their key.
+        if self.upscale.is_some() {
             self.recreate = true;
         }
     }

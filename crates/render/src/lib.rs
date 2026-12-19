@@ -60,6 +60,7 @@ pub fn example_settings() -> Settings {
         reflex: Reflex::Off,
         upscaler: Upscaler::Off,
         upscale_quality: UpscaleQuality::Quality,
+        upscale_scale: 2.0 / 3.0,
         frame_generation: FrameGeneration::Off,
         kits: None,
         hdr: false,

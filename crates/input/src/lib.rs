@@ -437,6 +437,21 @@ pub fn menu_pick() -> bool {
     MENU_PICK.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// The prompts show the menus' buttons (the mouse's left one A, its right one B): while the game
+/// waits in a menu, and for a moment after, as what was on the screen goes (the title screen's
+/// "press A and B" fading out once they were pressed). See [`prompt_settings`].
+static MENU_PROMPTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Says whether the prompts show the menus' buttons ([`MENU_PROMPTS`]).
+pub fn set_menu_prompts(on: bool) {
+    MENU_PROMPTS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the prompts show the menus' buttons ([`set_menu_prompts`]).
+pub fn menu_prompts() -> bool {
+    MENU_PROMPTS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// [`map`], and with `picking` ([`set_menu_pick`]) the mouse's left button A and its right one
 /// B, and nothing else.
 fn map_picking(settings: &InputSettings, desk: &Desk, pad: Option<&Pad>, picking: bool) -> Remote {
@@ -1469,11 +1484,11 @@ pub fn settings() -> InputSettings {
 }
 
 /// The bindings as the game's prompts show them: [`settings`], but while the game waits in a
-/// menu ([`set_menu_pick`]) with the mouse's left button as A there and its right one as B, and
-/// an action they are bound to otherwise shown by its other binding.
+/// menu and a moment after ([`set_menu_prompts`]) with the mouse's left button as A there and its
+/// right one as B, and an action they are bound to otherwise shown by its other binding.
 pub fn prompt_settings() -> InputSettings {
     let mut settings = settings();
-    if menu_pick() && settings.co_star != CoStar::Mouse {
+    if menu_prompts() && settings.co_star != CoStar::Mouse {
         picking_bindings(&mut settings.keyboard);
     }
     settings

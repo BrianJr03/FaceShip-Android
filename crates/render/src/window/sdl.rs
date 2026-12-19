@@ -222,12 +222,23 @@ pub(super) struct Platform {
     surface: NativeWindow,
     /// The type of the game's own event (see [`wake`]).
     user: u32,
+    /// Borderless or fullscreen: the size of what the window covers (the monitor's, or the
+    /// fullscreen mode's).
+    covers: Option<(u32, u32)>,
 }
 
 impl Platform {
     /// The size of what is drawn on, in pixels.
     pub(super) fn client_size(&self) -> (u32, u32) {
         pixels(self.window)
+    }
+
+    /// The size the picture's shape is taken from: what a borderless or fullscreen window covers,
+    /// as the window's own size may not be that yet when the game starts (a tiling desktop such as
+    /// Hyprland or Sway first places a new window beside the others, and makes it fullscreen a
+    /// moment later); a framed window's own.
+    pub(super) fn shape_size(&self) -> (u32, u32) {
+        self.covers.unwrap_or_else(|| self.client_size())
     }
 
     /// The window shows nothing: nothing is drawn in between.
@@ -575,7 +586,13 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
     let refresh_rate = refresh_rate(on);
     // (No device: nothing on Linux says what a screen does with HDR.)
     TOLD.with(|t| t.set(pixels(window)));
-    let made = finish_create(&options, Platform { window, surface, user }, framed, fullscreen.is_some(), refresh_rate, "")?;
+    // What a borderless or fullscreen window covers: the fullscreen mode's size, or the monitor's.
+    let covers = (!framed).then(|| fullscreen.as_ref().map(|m| (m.w, m.h)).or_else(|| {
+        let id = chosen?;
+        let mode = unsafe { (api.get_current_display_mode)(id) };
+        (!mode.is_null()).then(|| unsafe { ((*mode).w, (*mode).h) })
+    })).flatten().filter(|&(w, h)| w > 0 && h > 0).map(|(w, h)| (w as u32, h as u32));
+    let made = finish_create(&options, Platform { window, surface, user, covers }, framed, fullscreen.is_some(), refresh_rate, "")?;
     Ok((Display { aspect: made.aspect, refresh_rate, vr: made.vr }, made.sink))
 }
 
