@@ -1465,21 +1465,22 @@ impl Builder {
         });
         let b = key.blend;
         let motion_out = key.motion == MOTION_SOLID;
-        let mut fragment = vk::PipelineShaderStageCreateInfo::default()
-            .stage(vk::ShaderStageFlags::FRAGMENT)
-            .module(self.shader)
-            .name(match key {
-                PipelineKey { cover: true, .. } => c"fs_cover",
-                PipelineKey { motion: MOTION_PASS, .. } => c"fs_motion_pass",
-                PipelineKey { depth_from_texture: true, .. } if motion_out => c"fs_ztex_motion",
-                PipelineKey { depth_from_texture: true, .. } => c"fs_ztex",
-                PipelineKey { cutout: true, traced: true, .. } => c"fs_traced_cutout",
-                PipelineKey { cutout: true, .. } => c"fs_cutout",
-                PipelineKey { traced: true, .. } if motion_out => c"fs_traced_motion",
-                PipelineKey { traced: true, .. } => c"fs_traced",
-                _ if motion_out => c"fs_main_motion",
-                _ => c"fs_main",
-            });
+        let entry = match key {
+            PipelineKey { cover: true, .. } => c"fs_cover",
+            PipelineKey { motion: MOTION_PASS, .. } => c"fs_motion_pass",
+            PipelineKey { depth_from_texture: true, .. } if motion_out => c"fs_ztex_motion",
+            PipelineKey { depth_from_texture: true, .. } => c"fs_ztex",
+            PipelineKey { cutout: true, traced: true, .. } => c"fs_traced_cutout",
+            PipelineKey { cutout: true, .. } => c"fs_cutout",
+            PipelineKey { traced: true, .. } if motion_out => c"fs_traced_motion",
+            PipelineKey { traced: true, .. } => c"fs_traced",
+            _ if motion_out => c"fs_main_motion",
+            _ => c"fs_main",
+        };
+        // Whether the shader gives blending a second colour (dual-source: `@blend_src(1)` in
+        // `FragOut`, `FragOutDepth` and `FragOutCutout`).
+        let dual_source = matches!(entry.to_bytes(), b"fs_main" | b"fs_traced" | b"fs_ztex" | b"fs_cutout" | b"fs_traced_cutout");
+        let mut fragment = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(self.shader).name(entry);
         if words.is_some() {
             vertex = vertex.specialization_info(&specialization);
             fragment = fragment.specialization_info(&specialization);
@@ -1616,7 +1617,17 @@ impl Builder {
         // (The depth test last, to be left out where it stays in the pipeline.)
         let dynamic_states = &dynamic_states[..dynamic_states.len() - usize::from(depth_test_kept)];
         let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(dynamic_states);
-        let color_formats = [self.color_format, upscale::MOTION_FORMAT, upscale::REACTIVE_FORMAT];
+        let mut color_formats = [self.color_format, upscale::MOTION_FORMAT, upscale::REACTIVE_FORMAT];
+        // Metal refuses a pipeline whose shader has a second colour for blending beside more than
+        // one render target ("Dual source blending is used in combination with multiple render
+        // targets", an abort when the pipeline is made). With the upscaler the scene has three,
+        // so on a Mac a dual-source draw's pipeline names the motion targets unused: it writes
+        // nothing to them (its shader has no outputs there), and MoltenVK then gives Metal a
+        // pipeline of the one target.
+        if cfg!(target_os = "macos") && dual_source {
+            color_formats[1] = vk::Format::UNDEFINED;
+            color_formats[2] = vk::Format::UNDEFINED;
+        }
         let color_formats = &color_formats[..count];
         let mut rendering =
             vk::PipelineRenderingCreateInfo::default().color_attachment_formats(color_formats).depth_attachment_format(DEPTH_FORMAT);
@@ -6625,12 +6636,18 @@ impl Renderer {
             *total += recording.elapsed();
             *count += 1;
             if *count == 600 {
+                // (How often the frame leaves the render target, each a break of the render pass:
+                // on a tiled GPU, as a Mac's is, each writes the target out and reads it back.)
+                let kinds = |kind: &str| frame.commands.iter().filter(|c| command_kind(c) == kind).count();
                 eprintln!(
-                    "[render-timing] {:.3} ms to record a frame of {} commands ({} vertices, {} consts streamed)",
+                    "[render-timing] {:.3} ms to record a frame of {} commands ({} vertices, {} consts streamed; {} framebuffer copies, {} read back, {} clears)",
                     total.as_secs_f64() * 1000.0 / 600.0,
                     frame.commands.len(),
                     frame.vertices.len() / VERTEX_SIZE,
-                    frame.consts.len()
+                    frame.consts.len(),
+                    kinds("a framebuffer copy"),
+                    kinds("a copy read back"),
+                    kinds("a clear")
                 );
                 (*total, *count) = (std::time::Duration::ZERO, 0);
             }
