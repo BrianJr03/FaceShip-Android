@@ -5513,8 +5513,28 @@ and for a second player a remote alone on channel 1 (see *Co-Star Mode*).
     followed across). Turns slower than 2 degrees a
     second are shrunk (the slower the more), so a held hand's tremble does not shake the
     pointer. The gyro's own error is learnt while the pad lies still (under 2.3 degrees a
-    second, feeling only its weight, for 0.6 seconds), following over two seconds. With the
-    automatic pointer, a turn faster than 40 degrees a second takes the pointer from the mouse.
+    second, feeling only its weight, for 0.6 seconds), following over two seconds. Lying still
+    is also reading the same turning to 0.7 degrees a second, the weight pulling the same way to
+    0.01 g, for 3 seconds: then an error up to 20 degrees a second is learnt, not only one under
+    2.3. (A turn about the room's up moves no weight: one that smooth for 3 seconds, as no hand
+    turns, would be taken for the error.) While the pad is held, the error of its pitch and roll
+    is learnt from the weight, following over ten seconds and only while it turns slower than 29
+    degrees a second, with its face within 60 degrees of the room's up: what the gyro says up
+    did and the weight does not show is its error. The yaw's is left to the pad lying still:
+    from level to tipped well up, the pad's own up is the axis nearest the room's, of which the
+    weight tells nothing (shared among all three, a pad held tipped a while learnt a yaw error
+    it did not have, and drifted when brought level). A yaw error held tipped is taken for a
+    roll error the tangent of the tip as large (at most 1.7 times, at 60 degrees), which goes
+    again over some ten seconds held level.
+    *Drift with the pad tipped (18 Dec, issue 32, a DualSense on Windows):* held level the
+    pointer stayed put, tipped up it drifted right, down left. An error in the roll, larger
+    than 2.3 degrees a second so never learnt, turns the pointer across as far as the pad is
+    tipped (the turn to the side is about the room's up). Now learnt lying still, or in the
+    hand, tipped up to 60 degrees either way. An error in the yaw larger than 2.3 degrees
+    a second is still learnt only lying still. Checked by unit tests of a held pad, its weight
+    and gyro agreeing, with a hand's tremble, pushes and a gyro reading 3% fast; the axes'
+    agreement is SDL's own description of them. Not tried with a pad in hand.
+    With the automatic pointer, a turn faster than 40 degrees a second takes the pointer from the mouse.
   - `touchpad_pointer`: a finger drawn across the touchpad drags the pointer, the whole pad
     being the whole picture; a finger put down does not move it, so lifting and putting down
     again carries on from where it was (a trackpad, not a second screen).
