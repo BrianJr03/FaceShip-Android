@@ -2198,6 +2198,10 @@ pub const VR_PANEL_WIDTH: (f32, f32) = (0.8, 6.0);
 pub const VR_PANEL_DISTANCE: (f32, f32) = (0.5, 6.0);
 /// Full dive's smooth turn, in degrees a second; and the snap turn's steps, in degrees.
 pub const VR_TURN_SPEED: (f32, f32) = (30.0, 360.0);
+/// Full dive's world size, a share of life size (see [`VrSettings::world_size`]).
+pub const VR_WORLD_SIZE: (f32, f32) = (0.25, 1.0);
+/// The game's units to a metre at life size: Mario (about 160 tall) as tall as a person.
+pub const LIFE_SIZE_UNITS_PER_METRE: f32 = 100.0;
 pub const VR_SNAP_ANGLES: [f32; 5] = [15.0, 30.0, 45.0, 60.0, 90.0];
 pub const VR_SCREEN_DISTANCE: (f32, f32) = (0.6, 6.0);
 /// The most of its circle a curved screen may go round, in radians (300°).
@@ -2243,6 +2247,9 @@ pub struct VrSettings {
     /// Full dive: a second player plays at the window, which shows the game's own camera (third
     /// person) rather than what the headset sees.
     pub two_players: bool,
+    /// Full dive: how big the game's world is round the player, a share of life size (1: Mario
+    /// as tall as a person). Smaller is calmer to move round in.
+    pub world_size: f32,
 }
 
 impl Default for VrSettings {
@@ -2259,11 +2266,12 @@ impl Default for VrSettings {
             server: VrServer::Auto,
             panel_width: 2.2,
             panel_distance: 2.0,
-                snap_turn: false,
+            snap_turn: true,
             turn_speed: 120.0,
             snap_angle: 30.0,
             vignette: 0.4,
             two_players: false,
+            world_size: 0.5,
         }
     }
 }
@@ -2323,6 +2331,16 @@ impl VrSettings {
         (2.0 * half).to_degrees()
     }
 
+    /// The game's units to the metre the player's head and hands move, in this view: full dive's
+    /// at its [`VrSettings::world_size`], life size in the others.
+    pub fn units_per_metre(&self) -> f32 {
+        if self.view != VrView::FullDive {
+            return LIFE_SIZE_UNITS_PER_METRE;
+        }
+        let size = if self.world_size.is_finite() { self.world_size.clamp(VR_WORLD_SIZE.0, VR_WORLD_SIZE.1) } else { 1.0 };
+        LIFE_SIZE_UNITS_PER_METRE / size
+    }
+
     fn sanitize(&mut self) {
         let fix = |v: f32, (lo, hi): (f32, f32), default: f32| if v.is_finite() { v.clamp(lo, hi) } else { default };
         let defaults = Self::default();
@@ -2333,6 +2351,7 @@ impl VrSettings {
         self.panel_distance = fix(self.panel_distance, VR_PANEL_DISTANCE, defaults.panel_distance);
         self.turn_speed = fix(self.turn_speed, VR_TURN_SPEED, defaults.turn_speed);
         self.vignette = fix(self.vignette, (0.0, 1.0), defaults.vignette);
+        self.world_size = fix(self.world_size, VR_WORLD_SIZE, defaults.world_size);
         if !VR_SNAP_ANGLES.contains(&self.snap_angle) {
             self.snap_angle = defaults.snap_angle;
         }
@@ -2958,6 +2977,26 @@ mod tests {
         let reset = s.vr.reset();
         assert!(reset.enabled);
         assert_eq!(reset, VrSettings { enabled: true, ..VrSettings::default() });
+    }
+
+    #[test]
+    fn full_dive_turns_in_snaps_and_its_world_is_half_size_by_default() {
+        let vr = VrSettings::default();
+        assert!(vr.snap_turn && vr.snap_angle == 30.0);
+        assert_eq!(vr.units_per_metre(), LIFE_SIZE_UNITS_PER_METRE, "the theater has no world to size");
+        let dive = VrSettings { view: VrView::FullDive, ..vr.clone() };
+        assert_eq!(dive.units_per_metre(), 2.0 * LIFE_SIZE_UNITS_PER_METRE);
+        assert_eq!(VrSettings { world_size: 1.0, ..dive.clone() }.units_per_metre(), LIFE_SIZE_UNITS_PER_METRE);
+        assert_eq!(VrSettings { view: VrView::Immersive, ..dive.clone() }.units_per_metre(), LIFE_SIZE_UNITS_PER_METRE);
+        // Out of range or not a number: kept within the slider's range.
+        let mut s = Settings::default();
+        s.vr.world_size = 0.0;
+        s.sanitize();
+        assert_eq!(s.vr.world_size, VR_WORLD_SIZE.0);
+        assert_eq!(VrSettings { world_size: f32::NAN, ..dive }.units_per_metre(), LIFE_SIZE_UNITS_PER_METRE);
+        // A file from before the setting: the default.
+        let old = Settings::from_toml("[vr]\nsnap_turn = false\n").unwrap();
+        assert_eq!(old.vr.world_size, 0.5);
     }
 
     #[test]

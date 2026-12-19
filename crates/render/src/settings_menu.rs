@@ -1660,9 +1660,11 @@ mod tests {
         let current = Settings { vr: VrSettings { screen_width: 4.0, ..Default::default() }, ..Default::default() };
         let mut at = Instant::now();
         open(&mut menu, &mut at, &current);
-        press(&mut menu, DOWN, &mut at, &current);
-        press(&mut menu, DOWN, &mut at, &current);
-        assert_eq!(menu.screen.row, 4);
+        // From the View, past Immersive and Full Dive's eight rows and the theater's Place, to Width.
+        for _ in 0..10 {
+            press(&mut menu, DOWN, &mut at, &current);
+        }
+        assert_eq!(menu.screen.row, 12);
         press(&mut menu, RIGHT, &mut at, &current);
         assert!((menu.settings.vr.screen_width - 4.25).abs() < 1e-4, "{}", menu.settings.vr.screen_width);
         for _ in 0..60 {
@@ -2019,8 +2021,8 @@ mod tests {
         let current = Settings { vr: vr.clone(), ..Default::default() };
         let mut at = Instant::now();
         open(&mut menu, &mut at, &current);
-        // Position (row 8, under the Curve slider and its presets): A recenters.
-        for _ in 0..6 {
+        // Position (row 16, under the Curve slider and its presets): A recenters.
+        for _ in 0..14 {
             press(&mut menu, DOWN, &mut at, &current);
         }
         let update = press(&mut menu, ACCEPT, &mut at, &current);

@@ -35,10 +35,9 @@ const INVERSE_VIEW: u32 = 0x44;
 /// Where a lock-on mark keeps the place in the world it is over (`YoshiTargetMark::control`
 /// puts it on the screen from there).
 const MARK_PLACE: u32 = 0x2C;
-/// How far along the hand's ray the map is looked for, in the game's units (30 m).
-const AIM_REACH: f32 = 3000.0;
-/// The game's units to a metre (see `sb4_render::vr`).
-const UNITS_PER_METRE: f32 = 100.0;
+/// How far along the hand's ray the map is looked for, in metres (as far as VR's own pointer
+/// reaches when it finds nothing; in the game's units, as many as VR has to the metre now).
+const AIM_REACH: f32 = 30.0;
 /// How far ahead of the camera the hand's ray meets the world now, in the game's units (0: it
 /// meets nothing).
 static CURSOR_DEPTH: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -112,7 +111,7 @@ fn see_aim(c: &mut Cpu) {
         let (from, along) = sb4_input::vr_aim().filter(|_| sb4_input::vr_aiming() && crate::warp::mario_is_there(c))?;
         let context = camera_context(c)?;
         let start = apply(c, context + INVERSE_VIEW, from, true);
-        let way = apply(c, context + INVERSE_VIEW, along, false).map(|v| v * AIM_REACH);
+        let way = apply(c, context + INVERSE_VIEW, along, false).map(|v| v * AIM_REACH * sb4_input::vr_units_per_metre());
         let saved = (c.r[1], c.r[3], c.r[4], c.r[5], c.r[6]);
         c.r[1] -= 256;
         let (out, triangle, at, line) = (c.r[1] + 16, c.r[1] + 32, c.r[1] + 160, c.r[1] + 176);
@@ -127,7 +126,7 @@ fn see_aim(c: &mut Cpu) {
         hit.then_some(())?;
         let reach = (0..3).map(|k| (point[k] - start[k]).powi(2)).sum::<f32>().sqrt();
         let ahead = -apply(c, context + VIEW, point, true)[2];
-        Some((reach / UNITS_PER_METRE, ahead))
+        Some((reach / sb4_input::vr_units_per_metre(), ahead))
     })();
     sb4_input::set_vr_aim_reach(found.map(|(reach, _)| reach));
     CURSOR_DEPTH.store(found.map_or(0, |(_, ahead)| mark_with_depth(0, ahead) >> 2), std::sync::atomic::Ordering::Relaxed);

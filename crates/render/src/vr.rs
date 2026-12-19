@@ -25,9 +25,6 @@ const PICTURE_WIDTH: (u32, u32) = (1280, 3840);
 const HEADSET_FOV: f32 = 100.0;
 /// The picture has this many more pixels than the headset shows it with, for sharpness.
 const OVERSAMPLE: f32 = 1.25;
-/// The immersive view's scale: game units to the metre your head moves (Mario is about 170
-/// units tall: about life size).
-const IMMERSIVE_UNITS_PER_METRE: f32 = 100.0;
 /// Full dive's near plane, in metres: the game's own is a metre in front of its camera, which at
 /// Mario's eyes cut through his body. (Immersive keeps the game's, its camera being behind him.)
 const NEAR: f32 = 0.1;
@@ -55,6 +52,9 @@ pub(crate) struct Vr {
     /// Full dive: from Mario's eyes, the right stick turning and the Nunchuk's stick moving him
     /// the way the head faces.
     pub dive: bool,
+    /// The game's units to the metre your head and hands move: life size, or in full dive its
+    /// world size's (see [`VrSettings::units_per_metre`]).
+    pub units_per_metre: f32,
     settings_file: Option<PathBuf>,
     modified: Option<SystemTime>,
     checked: Instant,
@@ -154,6 +154,8 @@ impl Vr {
         renderer.set_vr_screen(true);
         sb4_input::set_vr_view(view_code(settings.view));
         sb4_input::set_vr_third_person(dive && settings.two_players);
+        let units_per_metre = settings.units_per_metre();
+        sb4_input::set_vr_units_per_metre(units_per_metre);
         let room = Room::new(game_files, settings.theme, hd_keys, renderer.texture_pack());
         let recenter = Recenter::new();
         let modified = settings_file.as_ref().and_then(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok());
@@ -174,6 +176,7 @@ impl Vr {
             eye_size,
             immersive,
             dive,
+            units_per_metre,
             settings_file,
             modified,
             checked: Instant::now(),
@@ -207,7 +210,7 @@ impl Vr {
             let back = [-h[0], -h[1], -h[2], h[3]];
             (at, along) = (quat_turn(back, at), quat_turn(back, along));
         }
-        (at.map(|v| v * IMMERSIVE_UNITS_PER_METRE), along)
+        (at.map(|v| v * self.units_per_metre), along)
     }
 
     /// All round, while the game's pointer aims at the world: where the right hand's `aim` (where
@@ -358,6 +361,8 @@ impl Vr {
         self.dive = self.immersive && new.view == VrView::FullDive;
         self.session.set_turning(self.dive);
         sb4_input::set_vr_third_person(self.dive && new.two_players);
+        self.units_per_metre = new.units_per_metre();
+        sb4_input::set_vr_units_per_metre(self.units_per_metre);
         sb4_input::vr_turn(0.0);
         sb4_input::set_vr_view(if self.immersive { view_code(new.view) } else { sb4_input::VR_THEATER });
         if eyes != self.eye_size {
@@ -383,7 +388,7 @@ impl Vr {
 /// and the head only turns them, so leaning never takes them out of his head. With `head` (full
 /// dive, the game's camera turned by the head: its turn for this frame), only the head's turn
 /// since is left to the eye.
-pub(crate) fn immersive_eye(view: &sb4_xr::View, dive: bool, middle: [f32; 3], panel: &Screen, head: Option<[f32; 4]>, game_lens: Option<[f32; 4]>, cursor_at: Option<f32>, pointer: Option<[f32; 2]>) -> [f32; EYE_WORDS] {
+pub(crate) fn immersive_eye(view: &sb4_xr::View, dive: bool, middle: [f32; 3], panel: &Screen, head: Option<[f32; 4]>, game_lens: Option<[f32; 4]>, cursor_at: Option<f32>, pointer: Option<[f32; 2]>, units_per_metre: f32) -> [f32; EYE_WORDS] {
     let (o, p) = (view.pose.orientation, view.pose.position);
     let (mut q, mut p) = ([o.x, o.y, o.z, o.w], [p.x, p.y, p.z]);
     if dive {
@@ -393,7 +398,7 @@ pub(crate) fn immersive_eye(view: &sb4_xr::View, dive: bool, middle: [f32; 3], p
         let back = [-h[0], -h[1], -h[2], h[3]];
         (q, p) = (quat_mul(back, q), quat_turn(back, p));
     }
-    let k = IMMERSIVE_UNITS_PER_METRE;
+    let k = units_per_metre;
     let eye = math::from_pose(q, [p[0] * k, p[1] * k, p[2] * k]);
     let to_eye = math::inverse(&eye).unwrap_or(math::IDENTITY);
     let fov = view.fov;
@@ -532,6 +537,9 @@ fn picture_size(settings: &VrSettings, eye: (u32, u32)) -> (u32, u32) {
 mod tests {
     use super::*;
 
+    /// Life size: the game's units to the metre.
+    const K: f32 = sb4_settings::LIFE_SIZE_UNITS_PER_METRE;
+
     const PANEL: Screen = Screen { width: 2.2, height: 2.2 * 9.0 / 16.0, distance: 2.0, radius: None, lift: 0.0 };
 
     fn view(yaw: f32, at: [f32; 3]) -> sb4_xr::View {
@@ -543,7 +551,7 @@ mod tests {
     }
 
     fn immersive_eye_test(v: &sb4_xr::View) -> [f32; EYE_WORDS] {
-        immersive_eye(v, false, [0.0; 3], &PANEL, None, None, None, None)
+        immersive_eye(v, false, [0.0; 3], &PANEL, None, None, None, None, K)
     }
 
     fn through(words: &[f32; EYE_WORDS], p: [f32; 3]) -> [f32; 3] {
@@ -565,8 +573,8 @@ mod tests {
     #[test]
     fn the_cursors_panel_spans_the_games_view_at_the_panels_distance() {
         let lens = [1.5, 0.0, 2.0, 0.0];
-        let words = immersive_eye(&view(0.0, [0.0; 3]), true, [0.0; 3], &PANEL, None, Some(lens), None, None);
-        let k = IMMERSIVE_UNITS_PER_METRE;
+        let words = immersive_eye(&view(0.0, [0.0; 3]), true, [0.0; 3], &PANEL, None, Some(lens), None, None, K);
+        let k = K;
         assert!((words[20] - PANEL.distance / 1.5 * k).abs() < 1e-3 && (words[21] - PANEL.distance / 2.0 * k).abs() < 1e-3);
         assert!((words[22] - PANEL.distance * k).abs() < 1e-3);
     }
@@ -577,11 +585,11 @@ mod tests {
         // of Mario's eyes, wherever the head is.
         let (left, right) = (view(0.0, [0.268, 0.1, 0.0]), view(0.0, [0.332, 0.1, 0.0]));
         let middle = between_eyes(&[left, right]);
-        let words = immersive_eye(&left, true, middle, &PANEL, None, None, None, None);
+        let words = immersive_eye(&left, true, middle, &PANEL, None, None, None, None, K);
         let seen = through(&words, [0.0, 0.0, -300.0]);
         assert!((seen[0] - 3.2).abs() < 1e-3 && seen[1].abs() < 1e-3, "{seen:?}");
         // Its near plane is close in full dive, and the game's own in immersive.
-        assert!(words[19] > 0.0 && immersive_eye(&left, false, middle, &PANEL, None, None, None, None)[19] == 0.0);
+        assert!(words[19] > 0.0 && immersive_eye(&left, false, middle, &PANEL, None, None, None, None, K)[19] == 0.0);
     }
 
     #[test]
@@ -592,12 +600,12 @@ mod tests {
         let views = [turned, turned];
         let (head, across) = head_of(&views);
         assert!((across - 0.9f32.tan()).abs() < 1e-4, "{across}");
-        let words = immersive_eye(&turned, true, between_eyes(&views), &PANEL, Some(head), None, None, None);
+        let words = immersive_eye(&turned, true, between_eyes(&views), &PANEL, Some(head), None, None, None, K);
         let seen = through(&words, [0.0, 0.0, -300.0]);
         assert!((seen[2] + 300.0).abs() < 1e-2 && seen[0].abs() < 1e-2, "{seen:?}");
         // Turned a further 10° left since: what is ahead in its view is 10° to the right.
         let further = view(std::f32::consts::FRAC_PI_2 + 10f32.to_radians(), [0.0; 3]);
-        let words = immersive_eye(&further, true, between_eyes(&views), &PANEL, Some(head), None, None, None);
+        let words = immersive_eye(&further, true, between_eyes(&views), &PANEL, Some(head), None, None, None, K);
         let seen = through(&words, [0.0, 0.0, -300.0]);
         assert!((seen[0].atan2(-seen[2]).to_degrees() - 10.0).abs() < 1e-2, "{seen:?}");
     }

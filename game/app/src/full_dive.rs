@@ -120,8 +120,6 @@ const SHAPE_HIDDEN: u32 = 1;
 const CLOUD_CAP: u32 = 0xEF0;
 /// The matrices his left and right gloves are put by (`MarioActor` +0x328 and +0x358).
 const GLOVE_MTX: [u32; 2] = [0x328, 0x358];
-/// The game's units to a metre (Mario is about 160 tall).
-const UNITS_PER_METRE: f32 = 100.0;
 
 /// The game's frames a second: a turn's rate a second over this is its turn a frame.
 const GAME_RATE: f32 = 60.0;
@@ -683,14 +681,53 @@ fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     ]
 }
 
+/// A glove's length, wrist to fingertip, in the game's units (its model's bounds), and the length
+/// full dive gives it on the player's hand, in metres: a VR controller's.
+const GLOVE_LENGTH: f32 = 30.0;
+const CONTROLLER_LENGTH: f32 = 0.15;
+
+/// How much bigger than the game has it a glove is drawn, to be a controller's length with
+/// `units_per_metre` of the game's units to the metre.
+fn glove_fit(units_per_metre: f32) -> f32 {
+    CONTROLLER_LENGTH * units_per_metre / GLOVE_LENGTH
+}
+
+/// Per glove (left, right): the matrix last put on the player's hand and the game's own size it
+/// was put at. A glove's matrix goes through `ModelHolder::updateMtx` once for each of its holders
+/// (its ice and star ones too, while there are), and the game need not put it again in between:
+/// found as it was left, it keeps the size noted, rather than being made smaller again.
+static GLOVE_PUT: Mutex<[Option<([f32; 12], f32)>; 2]> = Mutex::new([None, None]);
+
+/// The game's own size for a glove whose matrix (3×4 by rows) is `now`: the one noted with the
+/// matrix last put there (`put`) while it is still that one, else `now`'s own.
+fn glove_size(now: &[f32; 12], put: Option<([f32; 12], f32)>) -> f32 {
+    if let Some((m, size)) = put
+        && m == *now
+    {
+        return size;
+    }
+    let size = [0, 4, 8].map(|k| now[k]).iter().map(|v| v * v).sum::<f32>().sqrt();
+    if size.is_finite() && size > 1e-3 { size } else { 1.0 }
+}
+
+/// The matrix to put on a glove whose matrix is `now`: `make`'s, at the game's own size (see
+/// [`glove_size`]), noted in `put` (the glove's [`GLOVE_PUT`]) with that size.
+fn glove_put(now: &[f32; 12], put: &mut Option<([f32; 12], f32)>, make: impl FnOnce(f32) -> [f32; 12]) -> [f32; 12] {
+    let size = glove_size(now, *put);
+    let m = make(size);
+    *put = Some((m, size));
+    m
+}
+
 /// The matrix (3×4 by rows) that puts a glove on a hand (`at` from the head and its grip's turn
-/// `grip`, in the seat's space) for Mario's eyes and body, at the size `size` the game had it.
-fn glove_matrix(hand: HandAt, eye: Vec3, forward: Vec3, up: Vec3, size: f32) -> [f32; 12] {
+/// `grip`, in the seat's space, in metres; `units_per_metre` of the game's units to the metre)
+/// for Mario's eyes and body, at the size `size`.
+fn glove_matrix(hand: HandAt, eye: Vec3, forward: Vec3, up: Vec3, size: f32, units_per_metre: f32) -> [f32; 12] {
     let (at, grip) = hand;
     let right = cross(forward, up);
     let body = |v: Vec3| [0, 1, 2].map(|k| right[k] * v[0] + up[k] * v[1] - forward[k] * v[2]);
     let place = body(at);
-    let origin = [0, 1, 2].map(|k| eye[k] + place[k] * UNITS_PER_METRE);
+    let origin = [0, 1, 2].map(|k| eye[k] + place[k] * units_per_metre);
     let glove = quat_mul(grip, glove_turn());
     let [x, y, z] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|a| scale(body(rotate(glove, a)), size));
     [x[0], y[0], z[0], origin[0], x[1], y[1], z[1], origin[1], x[2], y[2], z[2], origin[2]]
@@ -699,7 +736,7 @@ fn glove_matrix(hand: HandAt, eye: Vec3, forward: Vec3, up: Vec3, size: f32) -> 
 type HandAt = sb4_input::VrHand;
 
 /// `ModelHolder::updateMtx`: Mario's gloves, while full dive hides his body, go where the player's
-/// hands are, turned as they are; everything else as the game has it.
+/// hands are, turned as they are and as long as a controller; everything else as the game has it.
 #[unsafe(no_mangle)]
 pub fn hle_glove_mtx(c: &mut Cpu) {
     let mtx = c.r[4];
@@ -708,9 +745,9 @@ pub fn hle_glove_mtx(c: &mut Cpu) {
         && let Some(hand) = sb4_input::vr_hands()[side]
         && crate::warp::points(mtx, 48)
     {
-        let size = [0, 16, 32].map(|k| c.mem.rf32(mtx + k)).iter().map(|v| v * v).sum::<f32>().sqrt();
-        let size = if size.is_finite() && size > 1e-3 { size } else { 1.0 };
-        let m = glove_matrix(hand, eye, forward, up, size);
+        let now: [f32; 12] = std::array::from_fn(|k| c.mem.rf32(mtx + 4 * k as u32));
+        let k = sb4_input::vr_units_per_metre();
+        let m = glove_put(&now, &mut GLOVE_PUT.lock().unwrap()[side], |size| glove_matrix(hand, eye, forward, up, size * glove_fit(k), k));
         for (k, v) in m.iter().enumerate() {
             c.mem.wf32(mtx + 4 * k as u32, *v);
         }
@@ -799,10 +836,59 @@ mod tests {
     }
 
     #[test]
+    fn a_glove_is_as_long_as_a_controller_whatever_the_worlds_size() {
+        for k in [100.0, 200.0, 400.0] {
+            let metres = GLOVE_LENGTH * glove_fit(k) / k;
+            assert!((metres - CONTROLLER_LENGTH).abs() < 1e-5, "{k}: {metres}");
+        }
+        // At life size, half the game's own (its gloves are big for Mario's size).
+        assert!((glove_fit(100.0) - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_glove_put_by_several_holders_for_many_frames_stays_a_controller_s_size() {
+        let (forward, up, eye) = ([0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [0.0, 150.0, 0.0]);
+        let length = |m: &[f32; 12]| [0, 4, 8].map(|k| m[k]).iter().map(|v| v * v).sum::<f32>().sqrt();
+        for k in [100.0, 200.0, 400.0] {
+            // The game puts its own matrix (size 1) once; then three holders a frame, for ten
+            // frames, with the hand moving, and the game not putting it again.
+            let mut memory = glove_matrix(([0.0, -0.3, -0.4], [0.0, 0.0, 0.0, 1.0]), eye, forward, up, 1.0, 100.0);
+            let mut put = None;
+            for frame in 0..10 {
+                for _holder in 0..3 {
+                    let hand = ([0.01 * frame as f32, -0.3, -0.4], [0.0, 0.0, 0.0, 1.0]);
+                    memory = glove_put(&memory, &mut put, |size| glove_matrix(hand, eye, forward, up, size * glove_fit(k), k));
+                    assert!((length(&memory) - glove_fit(k)).abs() < 1e-4, "{k}, frame {frame}: {}", length(&memory));
+                }
+            }
+            // Then the game puts it again, at twice its size: twice the controller's size.
+            memory = glove_matrix(([0.0, -0.3, -0.4], [0.0, 0.0, 0.0, 1.0]), eye, forward, up, 2.0, 100.0);
+            memory = glove_put(&memory, &mut put, |size| glove_matrix(([0.0, -0.3, -0.4], [0.0, 0.0, 0.0, 1.0]), eye, forward, up, size * glove_fit(k), k));
+            assert!((length(&memory) - 2.0 * glove_fit(k)).abs() < 1e-4, "{k}");
+        }
+    }
+
+    #[test]
+    fn a_glove_put_again_before_the_game_puts_it_keeps_the_game_s_size() {
+        let (forward, up, eye) = ([0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [0.0, 150.0, 0.0]);
+        let hand = ([0.1, -0.3, -0.4], [0.0, 0.0, 0.0, 1.0]);
+        let game = glove_matrix(hand, eye, forward, up, 2.0, 100.0);
+        assert!((glove_size(&game, None) - 2.0).abs() < 1e-5);
+        let ours = glove_matrix(hand, eye, forward, up, 2.0 * glove_fit(100.0), 100.0);
+        // Found as it was left (a second holder the same frame, or no new one from the game).
+        assert!((glove_size(&ours, Some((ours, 2.0))) - 2.0).abs() < 1e-5);
+        // Put again by the game since: its own size.
+        assert!((glove_size(&game, Some((ours, 2.0))) - 2.0).abs() < 1e-5);
+        let bigger = glove_matrix(hand, eye, forward, up, 3.0, 100.0);
+        assert!((glove_size(&bigger, Some((ours, 2.0))) - 3.0).abs() < 1e-5);
+        assert_eq!(glove_size(&[f32::NAN; 12], None), 1.0);
+    }
+
+    #[test]
     fn a_glove_is_put_where_the_hand_is_at_the_game_s_size() {
         let (forward, up) = ([0.0, 0.0, -1.0], [0.0, 1.0, 0.0]);
         let eye = [10.0, 150.0, 20.0];
-        let m = glove_matrix(([0.25, -0.5, -0.5], [0.0, 0.0, 0.0, 1.0]), eye, forward, up, 2.0);
+        let m = glove_matrix(([0.25, -0.5, -0.5], [0.0, 0.0, 0.0, 1.0]), eye, forward, up, 2.0, 100.0);
         let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
         assert!(near(m[3], 35.0) && near(m[7], 100.0) && near(m[11], -30.0), "{m:?}");
         for column in 0..3 {

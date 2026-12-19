@@ -1983,7 +1983,7 @@ impl App {
                 if vr.immersive {
                     let screen_image = if eye == 0 && menu_open { screen_image } else { None };
                     match self.pace.current.as_ref() {
-                        Some(current) => self.renderer.render_immersive_eye(current, eye, image, crate::vr::immersive_eye(view, vr.dive, crate::vr::between_eyes(views), &panel, head, lens, cursor_at, pointer_place), screen_image, Some((vignette, crate::vr::lens_middle(view))))?,
+                        Some(current) => self.renderer.render_immersive_eye(current, eye, image, crate::vr::immersive_eye(view, vr.dive, crate::vr::between_eyes(views), &panel, head, lens, cursor_at, pointer_place, vr.units_per_metre), screen_image, Some((vignette, crate::vr::lens_middle(view))))?,
                         None => both = false,
                     }
                     continue;

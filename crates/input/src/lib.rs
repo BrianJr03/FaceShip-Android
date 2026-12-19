@@ -1583,6 +1583,24 @@ pub fn vr_snapped() -> f32 {
     std::mem::take(&mut *VR_SNAPS.lock().unwrap())
 }
 
+/// VR: the game's units to the metre the player's head and hands move (an `f32`'s bits; see
+/// [`set_vr_units_per_metre`]).
+static VR_UNITS_PER_METRE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(100f32.to_bits());
+
+/// VR: the game's units to the metre the player's head and hands move in the view shown now:
+/// life size, or full dive's at its world size.
+pub fn set_vr_units_per_metre(units: f32) {
+    if units.is_finite() && units > 0.0 {
+        VR_UNITS_PER_METRE.store(units.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// VR: the game's units to the metre the player's head and hands move now (see
+/// [`set_vr_units_per_metre`]).
+pub fn vr_units_per_metre() -> f32 {
+    f32::from_bits(VR_UNITS_PER_METRE.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 /// The VR view now in effect, as the game is shown in the headset ([`VR_THEATER`] without one).
 pub fn set_vr_view(view: u8) {
     VR_VIEW.store(view, std::sync::atomic::Ordering::Relaxed);
