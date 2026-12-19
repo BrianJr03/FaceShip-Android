@@ -796,6 +796,11 @@ pub fn vr_page(ui: &Ui, cx: &Cx, rows: &mut Rows, page: VrPage) {
         true,
     );
     rows.note(ui, cx, "Full Dive, in play: the edges of your view darken while you turn or move, which eases motion sickness.", color::FAINT);
+    let players = ["1P", "2P"];
+    if let Some(i) = choice_row(ui, cx, rows, "Player Count", "vr_player_count", &players, Some(usize::from(vr.two_players)), true) {
+        vr.two_players = i == 1;
+    }
+    rows.note(ui, cx, "Full Dive: with 2P, the window shows the game in third person, for a second player to play on.", color::FAINT);
 
     rows.space(8.0);
     rows.heading(ui, cx, "Headset");

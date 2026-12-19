@@ -46,6 +46,9 @@ const EYE_VIEW: u32 = 1 << 30;
 /// With [`EYE_VIEW`]: the first player's cursor, drawn smaller about where it points (the eye's
 /// words 23 to 25: that place on the game's picture, -1 to 1 across and up, and how much smaller).
 const EYE_CURSOR: u32 = 1 << 29;
+/// The window from a camera of its own (see [`third_person_words`]): the lights that go with the
+/// camera are worked out from that one.
+const EYE_OWN: u32 = 1 << 28;
 /// The BP register the game marks draws by while VR runs all round (see the game's
 /// `vr_pointer`): in its low two bits the first player's cursor ([`MARKED_CURSOR`]), or what else
 /// is drawn where the world is in the eyes (Yoshi's lock-on marks, [`MARKED_IN_WORLD`]); above
@@ -53,6 +56,22 @@ const EYE_CURSOR: u32 = 1 << 29;
 const CURSOR_MARK: u32 = 0x6F;
 const MARKED_CURSOR: u32 = 1;
 const MARKED_IN_WORLD: u32 = 2;
+/// And what is drawn in the window alone (the second player's cursor; Mario's body while the
+/// window shows the game's own camera).
+const MARKED_NOT_IN_EYES: u32 = 3;
+/// And, the same kind with a depth of 1, the other way round: what is drawn in the eyes alone
+/// (the gloves on the player's hands, while the window shows Mario's own).
+const MARKED_EYES_ONLY: u32 = 1;
+
+/// Whether a draw marked `mark` (its kind), `depth`, is left out of a VR eye's pass (`eye`) or the
+/// window's.
+fn left_out(mark: Option<u32>, depth: u32, eye: bool, cursor_in_world: bool) -> bool {
+    match mark {
+        Some(MARKED_CURSOR) => cursor_in_world && !eye,
+        Some(MARKED_NOT_IN_EYES) => eye != (depth == MARKED_EYES_ONLY),
+        _ => false,
+    }
+}
 /// VR's immersive view: at most this many marked draws are each seen at a depth of their own
 /// (see [`Renderer::render_immersive_eye`]).
 const MAX_MARKED: usize = 16;
@@ -219,6 +238,19 @@ pub fn world_lens(frame: &Frame) -> Option<[f32; 4]> {
         (word(0x26)? == 0 && whole).then_some(())?;
         Some([float(0x20)?, float(0x21)?, float(0x22)?, float(0x23)?])
     })
+}
+
+/// VR's full dive, the window in third person: the eye's words that show `frame` from the game's
+/// own camera (`Frame::vr_third_person`), through a lens of the game's own field of view, its
+/// interface as the game draws it.
+fn third_person_words(frame: &Frame) -> Option<[f32; EYE_WORDS]> {
+    let (to_own, fovy) = frame.vr_third_person?;
+    let up = 1.0 / (fovy.to_radians() / 2.0).tan();
+    let across = world_lens(frame).filter(|l| l[2] > 0.0).map_or(up * 9.0 / 16.0, |l| up * l[0] / l[2]);
+    let mut words = [0.0; EYE_WORDS];
+    words[..12].copy_from_slice(&to_own);
+    words[12..16].copy_from_slice(&[across, 0.0, up, 0.0]);
+    up.is_finite().then_some(words)
 }
 
 /// A viewport this large or larger (framebuffer pixels across and down) shows the world (the
@@ -1925,6 +1957,10 @@ pub struct Renderer {
     /// in the window.
     cursor_now: bool,
     pub cursor_in_world: bool,
+    /// VR's full dive: the window shows the game's own camera (see [`third_person_words`]).
+    pub third_person_window: bool,
+    /// The pass recorded now is a VR eye's.
+    eye_pass: bool,
     /// How far ahead of the game's camera the marked draw recorded now is to be seen, in its
     /// units (0: as far as the cursor's aim; see [`CURSOR_MARK`]).
     depth_now: u32,
@@ -3016,6 +3052,8 @@ impl Renderer {
             panel_now: false,
             cursor_now: false,
             cursor_in_world: false,
+            third_person_window: false,
+            eye_pass: false,
             depth_now: 0,
             pointer_now: false,
             immersive_stale: Vec::new(),
@@ -3371,7 +3409,7 @@ impl Renderer {
             let mark = frame.consts.get((draw_blocks.bp + CURSOR_MARK) as usize).copied();
             let depth_marked = mark.map_or(0, |m| m >> 2);
             let mark = mark.map(|m| m & 3);
-            if self.cursor_in_world && self.immersive_eye.is_none() && mark == Some(MARKED_CURSOR) {
+            if left_out(mark, depth_marked, self.eye_pass, self.cursor_in_world) {
                 continue;
             }
             if self.immersive_stale.get(i).copied().unwrap_or(false) {
@@ -4493,7 +4531,15 @@ impl Renderer {
     /// or not, before the next frame, whose draws may use its copies.
     pub fn render_blended(&mut self, frame: &Frame, blended: Option<&dyn Blend>, show: bool) -> Result<()> {
         self.send_metadata();
-        self.render_pass(frame, blended, show, Pass::Game)
+        // VR's full dive, the window in third person: the frame seen from the game's own camera.
+        let third = self.third_person_window.then(|| third_person_words(frame)).flatten();
+        if third.is_none() {
+            return self.render_pass(frame, blended, show, Pass::Game);
+        }
+        self.immersive_eye = third;
+        let result = self.render_pass(frame, blended, show, Pass::Game);
+        self.immersive_eye = None;
+        result
     }
 
     /// Whether frames are drawn with motion vectors (an upscaler is on, on the window).
@@ -5338,7 +5384,7 @@ impl Renderer {
                     self.depth_now = depth_marked;
             self.pointer_now = mark == Some(MARKED_CURSOR);
                     self.pointer_now = mark == Some(MARKED_CURSOR);
-                    if mark == Some(MARKED_CURSOR) && self.cursor_in_world && self.immersive_eye.is_none() {
+                    if left_out(mark, depth_marked, self.eye_pass, self.cursor_in_world) {
                         continue;
                     }
                     if self.immersive_stale.get(i).copied().unwrap_or(false) {
@@ -5950,7 +5996,7 @@ impl Renderer {
     /// The eye's words the draw recorded now reads: the eye's own, or for a marked draw seen at
     /// a depth of its own, its copy (see [`Self::render_immersive_eye`]).
     fn eye_words_now(&self) -> u32 {
-        if self.eye_at == 0 || !(self.cursor_now && self.cursor_in_world) {
+        if self.eye_at == 0 || !(self.eye_pass && self.cursor_now && self.cursor_in_world) {
             return self.eye_at;
         }
         match self.immersive_marked.iter().take(MAX_MARKED).position(|&depth| depth == self.depth_now && depth != 0) {
@@ -5965,6 +6011,7 @@ impl Renderer {
         };
         self.swap_target(&mut target);
         self.immersive_eye = Some(words);
+        self.eye_pass = true;
         let copied: FastSet<u64> = frame.commands.iter().filter_map(|c| if let Command::CopyToTexture(copy) = c { Some(copy.id) } else { None }).collect();
         self.immersive_stale = frame
             .commands
@@ -5979,7 +6026,7 @@ impl Renderer {
         self.immersive_marked.clear();
         for command in &frame.commands {
             let Command::Draw(draw) = command else { continue };
-            let depth = frame.consts.get((draw.blocks.bp + CURSOR_MARK) as usize).map_or(0, |m| m >> 2);
+            let depth = frame.consts.get((draw.blocks.bp + CURSOR_MARK) as usize).filter(|&m| m & 3 != MARKED_NOT_IN_EYES).map_or(0, |m| m >> 2);
             if depth != 0 && !self.immersive_marked.contains(&depth) && self.immersive_marked.len() < MAX_MARKED {
                 self.immersive_marked.push(depth);
             }
@@ -6002,6 +6049,7 @@ impl Renderer {
         self.immersive_eye = None;
         self.immersive_hud.clear();
         self.immersive_stale.clear();
+        self.eye_pass = false;
         (self.eye_at, self.panel_now, self.cursor_now) = (0, false, false);
         self.swap_target(&mut target);
         self.eyes[eye] = Some(target);
@@ -8106,8 +8154,9 @@ impl Renderer {
             view_y: motion.view_y,
             eye: self.eye_words_now()
                 | if self.eye_at != 0 && self.panel_now { EYE_PANEL } else { 0 }
-                | if self.eye_at != 0 && self.cursor_now && self.cursor_in_world { EYE_PANEL | EYE_VIEW } else { 0 }
-                | if self.eye_at != 0 && self.cursor_now && self.cursor_in_world && self.pointer_now { EYE_CURSOR } else { 0 },
+                | if self.eye_at != 0 && !self.eye_pass { EYE_OWN } else { 0 }
+                | if self.eye_pass && self.cursor_now && self.cursor_in_world { EYE_PANEL | EYE_VIEW } else { 0 }
+                | if self.eye_pass && self.cursor_now && self.cursor_in_world && self.pointer_now { EYE_CURSOR } else { 0 },
             ..blocks
         };
         let d = &self.gpu.device;

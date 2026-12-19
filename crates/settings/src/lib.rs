@@ -2162,6 +2162,9 @@ pub struct VrSettings {
     /// Full dive, in play: how far the view darkens in from its edges while the player turns or
     /// moves, 0 (never) to 1.
     pub vignette: f32,
+    /// Full dive: a second player plays at the window, which shows the game's own camera (third
+    /// person) rather than what the headset sees.
+    pub two_players: bool,
 }
 
 impl Default for VrSettings {
@@ -2182,6 +2185,7 @@ impl Default for VrSettings {
             turn_speed: 120.0,
             snap_angle: 30.0,
             vignette: 0.4,
+            two_players: false,
         }
     }
 }

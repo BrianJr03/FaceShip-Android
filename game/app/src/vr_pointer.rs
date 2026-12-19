@@ -60,6 +60,7 @@ const AIMING_MODES: [u32; 10] = [14, 15, 16, 17, 18, 19, 20, 21, 22, 24];
 
 /// The director's cursors (+8), one for each player, this far apart.
 const DIRECTOR_LAYOUTS: u32 = 8;
+const DIRECTOR_LAYOUT_SIZE: u32 = 120;
 
 /// The GX command that loads a BP register, the graphics pipe the game writes its commands to,
 /// and the BP register the cursor's draws are marked by (no Flipper register is there).
@@ -71,6 +72,12 @@ pub const MARK_REGISTER: u32 = 0x6F;
 const MARK_NONE: u32 = 0;
 const MARK_CURSOR: u32 = 1;
 const MARK_IN_WORLD: u32 = 2;
+/// And what is drawn in the window alone, never in the eyes: the second player's cursor, and
+/// Mario's body while the window shows the game's own camera in full dive.
+const MARK_NOT_IN_EYES: u32 = 3;
+/// And the other way round (the same kind, its depth 1): the gloves on the player's hands, while
+/// the window shows Mario's own.
+const MARK_EYES_ONLY: u32 = 3 | 1 << 2;
 /// The depth above the mark's kind: game units, within what the register's 24 bits hold.
 const MARK_DEPTH_MAX: u32 = (1 << 22) - 1;
 
@@ -80,10 +87,13 @@ fn mark_with_depth(kind: u32, depth: f32) -> u32 {
 }
 
 /// The camera context, if the scene has one.
-fn camera_context(c: &mut Cpu) -> Option<u32> {
+pub(crate) fn camera_context(c: &mut Cpu) -> Option<u32> {
     let holder = call(c, fn_8045a970, 0, 0);
+    if !crate::warp::points(holder, 4) {
+        return None;
+    }
     let context = call(c, fn_80459a00, holder, CAMERA_CONTEXT);
-    sb4_runtime::Mem::is_ram(context, INVERSE_VIEW + 48).then_some(context)
+    crate::warp::points(context, INVERSE_VIEW + 48).then_some(context)
 }
 
 /// A 3×4 matrix (by rows) at `at` applied to `p`, with or without its move.
@@ -126,7 +136,7 @@ fn see_aim(c: &mut Cpu) {
 /// Tells VR whether the game's pointer aims at the world now (see the module's notes). Each
 /// main loop frame.
 pub(crate) fn see_mode(c: &mut Cpu) {
-    let ram = sb4_runtime::Mem::is_ram;
+    let ram = crate::warp::points;
     let mut at = c.mem.r32(c.r[13].wrapping_sub(SCENE_HOLDER));
     for offset in [0xC, 0xC] {
         at = if ram(at, offset + 4) { c.mem.r32(at + offset) } else { 0 };
@@ -137,6 +147,22 @@ pub(crate) fn see_mode(c: &mut Cpu) {
             .is_some_and(|mode| AIMING_MODES.contains(&mode));
     sb4_input::set_vr_aiming(aiming);
     see_aim(c);
+}
+
+/// Marks what is drawn from now on as for the window alone or the eyes alone, or as neither.
+pub(crate) fn mark_for(c: &Cpu, seen: Option<SeenIn>) {
+    mark(c, match seen {
+        Some(SeenIn::Window) => MARK_NOT_IN_EYES,
+        Some(SeenIn::Eyes) => MARK_EYES_ONLY,
+        None => MARK_NONE,
+    });
+}
+
+/// Where what is drawn is seen, when not in both.
+#[derive(Clone, Copy)]
+pub(crate) enum SeenIn {
+    Window,
+    Eyes,
 }
 
 fn mark(c: &Cpu, mark: u32) {
@@ -154,12 +180,20 @@ pub fn hle_pointer_draw(c: &mut Cpu) {
     let saved = (c.r[3], c.r[4]);
     let director = call(c, fn_8049af10, 0, 0);
     (c.r[3], c.r[4]) = saved;
-    let first = sb4_runtime::Mem::is_ram(director, DIRECTOR_LAYOUTS + 4) && c.mem.r32(director + DIRECTOR_LAYOUTS) == layout;
-    if first {
-        mark(c, MARK_CURSOR | CURSOR_DEPTH.load(std::sync::atomic::Ordering::Relaxed) << 2);
+    let layouts = if crate::warp::points(director, DIRECTOR_LAYOUTS + 4) { c.mem.r32(director + DIRECTOR_LAYOUTS) } else { 0 };
+    // (The second player's cursor is in the window alone: in the eyes it would be on the
+    // interface's panel, not where they point.)
+    let kind = match layout {
+        _ if layouts == 0 => None,
+        _ if layout == layouts => Some(MARK_CURSOR | CURSOR_DEPTH.load(std::sync::atomic::Ordering::Relaxed) << 2),
+        _ if layout == layouts + DIRECTOR_LAYOUT_SIZE => Some(MARK_NOT_IN_EYES),
+        _ => None,
+    };
+    if let Some(kind) = kind {
+        mark(c, kind);
     }
     orig_fn_8049de80(c);
-    if first {
+    if kind.is_some() {
         mark(c, MARK_NONE);
     }
 }
@@ -168,7 +202,7 @@ pub fn hle_pointer_draw(c: &mut Cpu) {
 #[unsafe(no_mangle)]
 pub fn hle_layout_draw(c: &mut Cpu) {
     let this = c.r[3];
-    let yoshi = sb4_input::vr_view() != sb4_input::VR_THEATER && sb4_runtime::Mem::is_ram(this, MARK_PLACE + 12) && c.mem.r32(this) == YOSHI_TARGET_MARK;
+    let yoshi = sb4_input::vr_view() != sb4_input::VR_THEATER && crate::warp::points(this, MARK_PLACE + 12) && c.mem.r32(this) == YOSHI_TARGET_MARK;
     if yoshi {
         // Seen as far ahead of the camera as its target is.
         let saved = (c.r[3], c.r[4]);

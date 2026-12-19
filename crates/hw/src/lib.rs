@@ -379,6 +379,12 @@ pub fn set_vr_head(head: Option<[f32; 4]>) {
     sb4_gx::frame::set_vr_head(head);
 }
 
+/// VR's full dive, the window in third person: the game's own camera now (see
+/// `sb4_gx::frame::set_vr_third_person`).
+pub fn set_vr_third_person(third: Option<([f32; 12], f32)>) {
+    sb4_gx::frame::set_vr_third_person(third);
+}
+
 /// Waits until the game has finished a save it is in the middle of, a few seconds at most: ended
 /// there, it would leave half a save behind.
 pub fn finish_saving() {

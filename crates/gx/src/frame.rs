@@ -434,6 +434,23 @@ pub(crate) fn vr_head() -> Option<[f32; 4]> {
     *VR_HEAD.lock().unwrap()
 }
 
+/// VR's full dive, the window in third person: from the game's camera as full dive puts it (at
+/// Mario's eyes) to the game's own camera (3×4 by rows), and the game's own field of view up and
+/// down, in degrees.
+pub type VrThirdPerson = ([f32; 12], f32);
+
+static VR_THIRD: std::sync::Mutex<Option<VrThirdPerson>> = std::sync::Mutex::new(None);
+
+/// VR's full dive, the window in third person: the game's own camera now (see
+/// [`VrThirdPerson`]), kept with each frame the game finishes from now on.
+pub fn set_vr_third_person(third: Option<VrThirdPerson>) {
+    *VR_THIRD.lock().unwrap() = third;
+}
+
+pub(crate) fn vr_third_person() -> Option<VrThirdPerson> {
+    *VR_THIRD.lock().unwrap()
+}
+
 /// Everything the renderer needs for one frame, in submission order.
 #[derive(Default)]
 pub struct Frame {
@@ -471,6 +488,9 @@ pub struct Frame {
     /// VR's full dive: the head's turn the game's camera was turned by for this frame (see
     /// [`set_vr_head`]), as a quaternion (x, y, z, w) in the seat's space.
     pub vr_head: Option<[f32; 4]>,
+    /// VR's full dive, the window in third person: the game's own camera for this frame (see
+    /// [`set_vr_third_person`]).
+    pub vr_third_person: Option<VrThirdPerson>,
     /// Where the buffers go when the frame has been drawn, to be used for a later frame.
     pool: Option<std::sync::Arc<FramePool>>,
 }
@@ -500,6 +520,7 @@ impl Drop for Frame {
                 due: None,
                 texture_pack: None,
                 vr_head: None,
+                vr_third_person: None,
                 pool: None,
             });
         }

@@ -153,6 +153,7 @@ impl Vr {
         // (All round, the screen's picture shows the settings menu on the panel while it is open.)
         renderer.set_vr_screen(true);
         sb4_input::set_vr_view(view_code(settings.view));
+        sb4_input::set_vr_third_person(dive && settings.two_players);
         let room = Room::new(game_files, settings.theme, hd_keys, renderer.texture_pack());
         let recenter = Recenter::new();
         let modified = settings_file.as_ref().and_then(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok());
@@ -356,6 +357,7 @@ impl Vr {
         }
         self.dive = self.immersive && new.view == VrView::FullDive;
         self.session.set_turning(self.dive);
+        sb4_input::set_vr_third_person(self.dive && new.two_players);
         sb4_input::vr_turn(0.0);
         sb4_input::set_vr_view(if self.immersive { view_code(new.view) } else { sb4_input::VR_THEATER });
         if eyes != self.eye_size {

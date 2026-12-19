@@ -299,7 +299,8 @@ fn immersive_margin() -> u32 {
     static MARGIN: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     match sb4_input::vr_view() {
         sb4_input::VR_THEATER => return 0,
-        sb4_input::VR_FULL_DIVE if crate::full_dive::head_turns_camera() => return DIVE_MARGIN,
+        // (Not while the window shows the game's own camera, which sees round Mario.)
+        sb4_input::VR_FULL_DIVE if crate::full_dive::head_turns_camera() && !sb4_input::vr_third_person() => return DIVE_MARGIN,
         _ => {}
     }
     // (`SB4_IMMERSIVE_MARGIN`: development aid, another margin.)

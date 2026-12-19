@@ -1400,6 +1400,19 @@ pub fn vr_world_map() -> bool {
     VR_WORLD_MAP.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+static VR_THIRD_PERSON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// VR's full dive: the window shows the game's own camera (third person) rather than what the
+/// headset sees (`sb4_settings::VrSettings::two_players`).
+pub fn set_vr_third_person(on: bool) {
+    VR_THIRD_PERSON.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The window shows the game's own camera in full dive (see [`set_vr_third_person`]).
+pub fn vr_third_person() -> bool {
+    VR_THIRD_PERSON.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 static VR_AIMING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The game's pointer aims at the world now (play, pull stars, star bits), not at a menu: VR's

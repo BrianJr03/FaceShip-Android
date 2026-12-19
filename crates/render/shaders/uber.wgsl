@@ -526,14 +526,37 @@ fn attenuation(k: vec3<f32>, c: f32) -> f32 {
     return sum;
 }
 
+fn whole_viewport() -> bool {
+    return abs(xrf(0x1Au)) * 2.0 >= WHOLE_VIEWPORT.x && abs(xrf(0x1Bu)) * 2.0 >= WHOLE_VIEWPORT.y;
+}
+
+// VR's full dive, the window from a camera of its own (bit 28 of `Blocks::eye`): the vertex and
+// its normal in that camera's space, for the lights that go with the camera.
+var<private> own_camera: bool = false;
+var<private> own_pos: vec3<f32>;
+var<private> own_normal: vec3<f32>;
+
+fn see_own_camera(pos: vec3<f32>, n: vec3<f32>) {
+    own_camera = (pc.eye >> 28u & 1u) != 0u && (sp_xmisc() & 2u) == 0u && whole_viewport();
+    if (own_camera) {
+        let e = pc.eye & 0x0FFFFFFFu;
+        own_pos = eye_turned(e, pos);
+        own_normal = eye_turned(e, n) - eye_turned(e, vec3<f32>(0.0));
+    }
+}
+
 // The light i's share of a lighting channel.
 fn light_term(i: u32, diffuse: u32, attn_fn: u32, pos: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
     return light_factor(i, diffuse, attn_fn, pos, n) * rgba(word(pc.lights + i * 16u + 3u));
 }
 
 // What the light i's colour is multiplied by: its attenuation and how it falls on the surface.
-fn light_factor(i: u32, diffuse: u32, attn_fn: u32, pos: vec3<f32>, n: vec3<f32>) -> f32 {
+fn light_factor(i: u32, diffuse: u32, attn_fn: u32, at: vec3<f32>, facing: vec3<f32>) -> f32 {
     let b = pc.lights + i * 16u;
+    // (A light the game marked as going with the camera: see its `second_player::lights`.)
+    let own = own_camera && word(b) != 0u;
+    let pos = select(at, own_pos, own);
+    let n = select(facing, own_normal, own);
     let cosatt = vec3<f32>(float(b + 4u), float(b + 5u), float(b + 6u));
     let distatt = vec3<f32>(float(b + 7u), float(b + 8u), float(b + 9u));
     let lpos = vec3<f32>(float(b + 10u), float(b + 11u), float(b + 12u));
@@ -735,7 +758,7 @@ fn clip_position(at: vec3<f32>) -> vec4<f32> {
     let perspective = (sp_xmisc() & 2u) == 0u;
     // VR's immersive view (see `Blocks::eye`): the world seen from the eye, through its own lens
     // (the game's depth range kept); the game's interface on a panel in front of the player.
-    let e = pc.eye & 0x1FFFFFFFu;
+    let e = pc.eye & 0x0FFFFFFFu;
     let panel = pc.eye != 0u && (pc.eye >> 31u) != 0u;
     // (The first player's cursor while it aims at the world: on a panel as wide as the game's own
     // view, so that it is seen where the world it points at is.)
@@ -743,7 +766,7 @@ fn clip_position(at: vec3<f32>) -> vec4<f32> {
     // (Only the world as the picture shows it, over the whole framebuffer: a model drawn into a
     // corner of it to be copied (the file select's planets, Mario's shadow) is drawn as the game
     // draws it, the viewport's half width and height being 0x1A and 0x1B.)
-    let whole = abs(xrf(0x1Au)) * 2.0 >= WHOLE_VIEWPORT.x && abs(xrf(0x1Bu)) * 2.0 >= WHOLE_VIEWPORT.y;
+    let whole = whole_viewport();
     if (pc.eye != 0u && perspective && !panel && whole) {
         pos = eye_turned(e, pos);
         p0 = float(e + 12u);
@@ -850,6 +873,7 @@ fn transform(v: VertexIn) -> Varyings {
     }
 
     // Lighting: two channels, colour and alpha controlled separately.
+    see_own_camera(pos, n);
     var colors: array<vec4<f32>, 2>;
     for (var c = 0u; c < 2u; c++) {
         var vcolor = v.color0;
