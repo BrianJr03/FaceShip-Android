@@ -620,9 +620,10 @@ impl State {
         settings::set_pack_row(ui.ctx(), self.hd_row());
         let pack_files = self.texture_pack_count();
         let dump_folder = self.texture_dump.clone();
-        // The kits are Windows programs: the game uses none on macOS or Linux, whatever is in the
-        // folder.
-        let kits = self.kits.as_deref().filter(|_| cfg!(windows));
+        // The kits are Windows programs, but FSR's upscaler, which Linux has built from AMD's open
+        // source: frame generation is offered on Windows only, and on a Mac no kit.
+        let kits = self.kits.as_deref().filter(|_| cfg!(any(windows, target_os = "linux")));
+        let windows_kits = kits.filter(|_| cfg!(windows));
         let host = settings::Host {
             monitors: &self.monitors,
             audio_devices: &self.audio_devices,
@@ -642,20 +643,20 @@ impl State {
             // the game uses where its MoltenVK can wait for a present (as recent ones can; the
             // game's own menu asks the device, and its row says what it needs). On Linux with
             // another maker's card it is AMD's Anti-Lag, where the driver has it. An
-            // upscaler where `sb4 build` fetched its kit (XeSS, DLSS; the kits are Windows
-            // programs); FSR is offered everywhere, as the game runs its own passes of it where
-            // AMD's program is not there.
+            // upscaler where `sb4 build` fetched its kit and it runs here (XeSS and DLSS on
+            // Windows; AMD's FSR there and, built from its open source, on Linux); FSR is offered
+            // everywhere, as the game runs its own passes of it where AMD's library is not there.
             kits: settings::Kits {
                 reflex: cfg!(not(windows)) || self.gpus.iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
                 own_low_latency: cfg!(target_os = "macos")
                     || (cfg!(target_os = "linux") && !self.gpus.iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce"))),
                 fsr: true,
-                fsr_kit: cfg!(windows) && kits.is_some_and(|k| sb4_hd::kit_fetched(k, "fsr")),
-                xess: kits.is_some_and(|k| sb4_hd::kit_fetched(k, "xess")),
+                fsr_kit: kits.is_some_and(|k| sb4_hd::upscaler_usable(k, "fsr")),
+                xess: kits.is_some_and(|k| sb4_hd::upscaler_usable(k, "xess")),
                 // DLSS runs on NVIDIA's RTX cards only.
-                dlss: kits.is_some_and(|k| sb4_hd::kit_fetched(k, "dlss")) && self.gpus.iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
-                fsr_frame_generation: kits.is_some_and(|k| sb4_hd::frame_generation_fetched(k, "fsr")),
-                dlss_frame_generation: kits.is_some_and(|k| sb4_hd::frame_generation_fetched(k, "dlss"))
+                dlss: kits.is_some_and(|k| sb4_hd::upscaler_usable(k, "dlss")) && self.gpus.iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
+                fsr_frame_generation: windows_kits.is_some_and(|k| sb4_hd::frame_generation_fetched(k, "fsr")),
+                dlss_frame_generation: windows_kits.is_some_and(|k| sb4_hd::frame_generation_fetched(k, "dlss"))
                     && self.gpus.iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
                 // Path tracing, where a card traces rays (the game checks the one it draws with).
                 ray_tracing: self.ray_tracing,
