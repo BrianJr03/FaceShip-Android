@@ -529,7 +529,16 @@ remote off, hold its power button. This was written to the remote's known protoc
 against a simulated remote; it has not been tried with a real one yet ([PLAN.md](PLAN.md), "A
 real Wii Remote", says what is and is not checked). If you try one, the game's log (its
 `[input]` lines) says how far it got: please send it with your report. On Linux the system's own driver also talks
-to a paired remote and the device needs to be readable by your user; on macOS it is untried.
+to a paired remote and the device needs to be readable by your user. On macOS the game finds
+and connects the remote itself over Bluetooth, as the Dolphin emulator's macOS build does: it
+need not be paired in System Settings. With the setting on, press 1 and 2 together (or the
+red button under the battery cover) so its lights blink, and the game's Bluetooth search
+should find it within a few seconds. The first time, macOS asks whether FaceShip may use Bluetooth: allow it
+(Privacy & Security, Bluetooth). This needs the game run from FaceShip.app, whose Info.plist
+says why it uses Bluetooth; a remote that macOS has connected as a HID device itself is read
+through SDL instead. The macOS way has not been tried with a real remote at all: its
+`[input] Bluetooth:` lines say how far it got (a search, a remote found, the connection, each
+of its two channels, the first report).
 
 A texture pack made for the game in the Dolphin emulator's format (a folder of `tex1_...` PNG or
 DDS pictures) can be shown too: choose its folder under Graphics in the launcher. Its pictures

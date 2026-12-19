@@ -103,6 +103,10 @@ fn info_plist(version: &str, minimum: (u32, u32)) -> String {
         // The category is what makes macOS turn Game Mode on when the game is full screen.
         ("LSApplicationCategoryType", "<string>public.app-category.games</string>".to_string()),
         ("LSMinimumSystemVersion", format!("<string>{}.{}</string>", minimum.0, minimum.1)),
+        // Why the game uses Bluetooth, which macOS shows when it asks the player: without it,
+        // macOS ends the program at its first Bluetooth call (a real Wii Remote is found and
+        // talked to with those calls, `crates/input/src/wiimote/darwin.rs`).
+        ("NSBluetoothAlwaysUsageDescription", "<string>FaceShip uses Bluetooth to find and connect a real Wii Remote, when Play with a real Wii Remote is switched on.</string>".to_string()),
         ("NSHighResolutionCapable", "<true/>".to_string()),
         ("NSPrincipalClass", "<string>NSApplication</string>".to_string()),
         // On a Mac with two graphics cards, lets the system use the weaker one for the launcher.
@@ -312,7 +316,7 @@ mod tests {
     }
 
     #[test]
-    fn the_plist_names_the_program_the_version_the_category_and_the_system_it_needs() {
+    fn the_plist_names_the_program_the_version_the_category_the_system_it_needs_and_why_bluetooth() {
         let plist = info_plist("0.1.0", (14, 2));
         for line in [
             "<key>CFBundleExecutable</key>\n\t<string>sb4-launcher</string>",
@@ -322,6 +326,7 @@ mod tests {
             "<key>LSApplicationCategoryType</key>\n\t<string>public.app-category.games</string>",
             "<key>LSMinimumSystemVersion</key>\n\t<string>14.2</string>",
             "<key>NSHighResolutionCapable</key>\n\t<true/>",
+            "<key>NSBluetoothAlwaysUsageDescription</key>\n\t<string>FaceShip uses Bluetooth",
             "<key>NSSupportsAutomaticGraphicsSwitching</key>\n\t<true/>",
         ] {
             assert!(plist.contains(line), "missing {line:?} in {plist}");

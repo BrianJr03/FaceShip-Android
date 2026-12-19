@@ -10,8 +10,12 @@
 //! does it ([`super::own`]): the system's list of input devices names them without opening
 //! anything, and each report is sent at its own length. Where that does not get a remote read,
 //! the next try is through SDL's HID functions (`crate::sdl::Hid`), which send every report
-//! filled up to the remote's longest; the two are tried in turn. Elsewhere SDL's HID
-//! functions find, read and send, at each report's own length.
+//! filled up to the remote's longest; the two are tried in turn. On macOS the remotes are
+//! found, connected and talked to with the system's own Bluetooth calls, as Dolphin's macOS
+//! build does it ([`super::darwin`], on a thread of its own whose reports come here through
+//! channels); a remote the system has connected as a HID device itself is not open to those
+//! calls, and SDL's list, which is asked as well, has it. Elsewhere SDL's HID functions find,
+//! read and send, at each report's own length.
 //!
 //! The log says what is found and how far each try gets (a device that could not be opened, a
 //! report that could not be sent and the system's number for why, a remote that does not
@@ -59,6 +63,7 @@ const TOLD_FAILURES: u32 = 4;
 const ABSENT_BEFORE_OTHER_WAY: u32 = 5;
 /// How often SDL's list is asked on Windows while the system's own names no remote: should
 /// the system's list of input devices leave a remote out, SDL's finds it.
+#[cfg(windows)]
 const ASK_SDL: Duration = Duration::from_secs(60);
 
 /// Held by the thread for as long as it runs: one that is started while another is still
@@ -85,7 +90,7 @@ fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
     shared.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn say(text: std::fmt::Arguments) {
+pub(super) fn say(text: std::fmt::Arguments) {
     // (Lost where the log cannot be written, which is not to end the game.)
     let _ = writeln!(std::io::stderr(), "[input] {text}");
 }
@@ -184,6 +189,10 @@ enum Way {
     /// With the system's own calls, each report at its own length ([`super::own`]).
     #[cfg(windows)]
     Own,
+    /// With macOS's own Bluetooth calls ([`super::darwin`]): the one way for a remote found
+    /// there, as SDL's is the one way for a remote in SDL's list.
+    #[cfg(target_os = "macos")]
+    Bluetooth,
     /// Through SDL: at each report's own length everywhere but on Windows, where SDL fills
     /// each up to the remote's longest.
     Sdl,
@@ -195,11 +204,23 @@ impl Way {
     #[cfg(not(windows))]
     const FIRST: Way = Way::Sdl;
 
+    /// The way a device listed at `path` is tried first.
+    fn first(path: &std::ffi::CStr) -> Way {
+        #[cfg(target_os = "macos")]
+        if super::darwin::is_bluetooth(path) {
+            return Way::Bluetooth;
+        }
+        let _ = path;
+        Way::FIRST
+    }
+
     /// The way to try after this one did not get a remote read.
     fn other(self) -> Way {
         match self {
             #[cfg(windows)]
             Way::Own => Way::Sdl,
+            #[cfg(target_os = "macos")]
+            Way::Bluetooth => Way::Bluetooth,
             Way::Sdl => Way::FIRST,
         }
     }
@@ -211,6 +232,8 @@ impl Way {
             Way::Own => "with Windows' own calls, reports at their own length",
             #[cfg(windows)]
             Way::Sdl => "through SDL, reports filled to the longest",
+            #[cfg(target_os = "macos")]
+            Way::Bluetooth => "with macOS's own Bluetooth calls",
             #[cfg(not(windows))]
             Way::Sdl => "through SDL",
         }
@@ -221,6 +244,8 @@ impl Way {
 enum Line {
     #[cfg(windows)]
     Own(super::own::Device),
+    #[cfg(target_os = "macos")]
+    Bluetooth(super::darwin::Device),
     Sdl(HidOpen),
 }
 
@@ -247,6 +272,8 @@ impl Open {
         match &self.line {
             #[cfg(windows)]
             Line::Own(device) => device.write(report).map_err(|code| Failure { why: format!("Windows error {code}"), not_there: super::own::not_there(code) }),
+            #[cfg(target_os = "macos")]
+            Line::Bluetooth(device) => device.write(report).map_err(|why| Failure { why, not_there: false }),
             Line::Sdl(device) => match hid {
                 Some(hid) if hid.write(device, report) => Ok(()),
                 Some(hid) => Err(Failure { why: sdl_says(hid), not_there: false }),
@@ -261,6 +288,8 @@ impl Open {
         match &mut self.line {
             #[cfg(windows)]
             Line::Own(device) => device.read(report, wait.max(0) as u32).map_err(|code| Failure { why: format!("Windows error {code}"), not_there: super::own::not_there(code) }),
+            #[cfg(target_os = "macos")]
+            Line::Bluetooth(device) => device.read(report, wait).map_err(|(why, not_there)| Failure { why, not_there }),
             Line::Sdl(device) => match hid {
                 Some(hid) => hid.read(device, report, wait).ok_or_else(|| Failure { why: sdl_says(hid), not_there: false }),
                 None => Err(Failure { why: String::from("SDL is not there"), not_there: false }),
@@ -268,7 +297,8 @@ impl Open {
         }
     }
 
-    /// Stops its motor and lets go of it.
+    /// Stops its motor and lets go of it. (A remote read through Bluetooth is let go of as its
+    /// device is dropped, which closes the connection, and the remote switches itself off.)
     fn close(self, hid: Option<&Hid>) {
         let _ = self.send(hid, &p::rumble(false));
         if let (Line::Sdl(device), Some(hid)) = (self.line, hid) {
@@ -307,7 +337,7 @@ impl Known {
     /// one was: a remote that has been switched off leaves the system's list, and is back in
     /// it as a new device.
     fn new(path: CString, proven: Option<Way>) -> Known {
-        Known { path, way: proven.unwrap_or(Way::FIRST), proven: proven.is_some(), failures: 0, absences: 0, told_absent: false, told_no_remote: false, until: None, wait: LEFT_ALONE }
+        Known { way: proven.unwrap_or_else(|| Way::first(&path)), path, proven: proven.is_some(), failures: 0, absences: 0, told_absent: false, told_no_remote: false, until: None, wait: LEFT_ALONE }
     }
 
     /// It answered, and is a Balance Board or a Wii U Pro Controller: the log says so once, and
@@ -363,21 +393,39 @@ struct Lists {
     /// opening devices, and on Windows once SDL's has named a remote that the system's left out.
     sdl: bool,
     /// When SDL's was last asked while the system's own named none.
+    #[cfg(windows)]
     asked_sdl: Option<Instant>,
+    /// On macOS, the remotes the Bluetooth thread has connected, listed before SDL's.
+    #[cfg(target_os = "macos")]
+    bluetooth: Option<super::darwin::Bluetooth>,
 }
 
 impl Lists {
     fn new() -> Lists {
-        Lists { sdl: !cfg!(windows), asked_sdl: None }
+        Lists {
+            sdl: !cfg!(windows),
+            #[cfg(windows)]
+            asked_sdl: None,
+            #[cfg(target_os = "macos")]
+            bluetooth: None,
+        }
     }
 
     /// The paths of the devices listed with a remote's numbers. On Windows they are in the
     /// system's list of input devices, which opens nothing to be read (that list is this
     /// port's choice, not Dolphin's, and has not been seen to name a real remote: so SDL's,
     /// which opens every HID device for a moment, is asked now and then while the system's
-    /// names none, and is the one asked from then on if it names one).
-    fn paths(&mut self, hid: Option<&Hid>, now: Instant) -> Vec<CString> {
-        let from_sdl = || hid.map_or_else(Vec::new, |hid| hid.list(VENDOR).into_iter().filter(|(_, product)| PRODUCTS.contains(product)).map(|(path, _)| path).collect());
+    /// names none, and is the one asked from then on if it names one). On macOS the remotes
+    /// the Bluetooth thread has connected come first, and it is told that `want` more are
+    /// wanted; SDL's list follows, for a remote the system has connected as a HID device.
+    fn paths(&mut self, hid: Option<&Hid>, #[cfg_attr(not(windows), expect(unused_variables))] now: Instant, #[cfg_attr(not(target_os = "macos"), expect(unused_variables))] want: usize) -> Vec<CString> {
+        let from_sdl = || hid.map_or_else(Vec::new, |hid| hid.list(VENDOR).into_iter().filter(|(_, product)| PRODUCTS.contains(product)).map(|(path, _)| path).collect::<Vec<_>>());
+        #[cfg(target_os = "macos")]
+        if let Some(bluetooth) = &self.bluetooth {
+            let mut paths = bluetooth.paths(want);
+            paths.extend(from_sdl());
+            return paths;
+        }
         if self.sdl {
             return from_sdl();
         }
@@ -403,11 +451,22 @@ impl Lists {
 
 fn run(shared: &Mutex<Shared>) {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut lists = Lists::new();
+    #[cfg(target_os = "macos")]
+    {
+        lists.bluetooth = super::darwin::Bluetooth::start().map_err(|why| say(format_args!("real Wii Remotes are not looked for through Bluetooth: {why}"))).ok();
+    }
     let hid = match Hid::load() {
         Ok(hid) => Some(hid),
         // (On Windows the remotes are read without SDL, which is only the second way there.)
         Err(why) if cfg!(windows) => {
             say(format_args!("real Wii Remotes are read with Windows' own calls only: {why}"));
+            None
+        }
+        // (Nor is SDL the only way on macOS, where the Bluetooth thread runs.)
+        #[cfg(target_os = "macos")]
+        Err(why) if lists.bluetooth.is_some() => {
+            say(format_args!("real Wii Remotes are read through Bluetooth only: {why}"));
             None
         }
         Err(why) => {
@@ -421,7 +480,6 @@ fn run(shared: &Mutex<Shared>) {
     let mut open: Vec<Open> = Vec::new();
     // The devices last listed, and the way each remote that was read was read (kept when it
     // leaves the list, for when it is back).
-    let mut lists = Lists::new();
     let mut known: Vec<Known> = Vec::new();
     let mut proven: Vec<(CString, Way)> = Vec::new();
     let mut told_listed = 0;
@@ -454,7 +512,7 @@ fn run(shared: &Mutex<Shared>) {
         }
         if open.len() < wanted && looked.is_none_or(|at| now.duration_since(at) >= LOOK) {
             looked = Some(now);
-            let paths = lists.paths(hid, now);
+            let paths = lists.paths(hid, now, wanted - open.len());
             if paths.len() != told_listed {
                 told_listed = paths.len();
                 say(format_args!("{} device(s) listed with a Wii Remote's numbers", paths.len()));
@@ -474,11 +532,17 @@ fn run(shared: &Mutex<Shared>) {
                     continue;
                 }
                 let Some(slot) = (0..wanted).find(|slot| open.iter().all(|remote| remote.slot != *slot)) else { break };
-                // (Without SDL there is one way.)
-                let way = if hid.is_none() { Way::FIRST } else { device.way };
+                // (Without SDL, one listed for SDL is tried the first way: on Windows, the
+                // system's own.)
+                let way = if hid.is_none() && device.way == Way::Sdl { Way::FIRST } else { device.way };
                 let line = match way {
                     #[cfg(windows)]
                     Way::Own => super::own::Device::open(&device.path).map(Line::Own).map_err(|code| format!("it could not be opened, Windows error {code}")),
+                    #[cfg(target_os = "macos")]
+                    Way::Bluetooth => match &lists.bluetooth {
+                        Some(bluetooth) => bluetooth.open(&device.path).map(Line::Bluetooth).map_err(|why| format!("it could not be taken, {why}")),
+                        None => Err(String::from("it could not be taken: the Bluetooth thread is not there")),
+                    },
                     Way::Sdl => match hid {
                         Some(hid) => hid.open(&device.path).map(Line::Sdl).ok_or_else(|| format!("it could not be opened, SDL: {}", hid.error())),
                         None => Err(String::from("it could not be opened: SDL is not there")),
