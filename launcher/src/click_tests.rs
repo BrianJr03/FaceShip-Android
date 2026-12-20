@@ -439,12 +439,16 @@ fn what_an_update_builds_is_chosen_from_the_menu_and_kept_in_the_checkout() {
     h.click(line(5));
     assert!(!h.state.updates.wanted().hd);
     assert_eq!(Choices::read(&checkout).hd, Some(false));
-    // DLSS the same way, and the other parts are not touched.
-    let before = h.state.updates.wanted().dlss;
+    // DLSS the same way, and the other parts are not touched. (Not chosen yet, it is what the
+    // graphics card makes it, which a thread of its own finds out meanwhile: the first press
+    // makes a choice of it, whichever way, and the second is told from that.)
     h.click(line(6));
-    assert_eq!(h.state.updates.wanted().dlss, !before);
+    let chosen = Choices::read(&checkout).dlss.expect("a choice was made of it");
+    assert_eq!(h.state.updates.wanted().dlss, chosen);
+    h.click(line(6));
+    assert_eq!(h.state.updates.wanted().dlss, !chosen);
     let kept = Choices::read(&checkout);
-    assert_eq!((kept.dlss, kept.hd, kept.fsr, kept.xess), (Some(!before), Some(false), None, None));
+    assert_eq!((kept.dlss, kept.hd, kept.fsr, kept.xess), (Some(!chosen), Some(false), None, None));
     assert!(h.state.updates.choices_error.is_none());
     // The window draws what it says (and NVIDIA's words are there where DLSS is chosen).
     assert!(h.frame(vec![]) > 0);
