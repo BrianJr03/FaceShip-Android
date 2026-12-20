@@ -2113,6 +2113,25 @@ const SHORTCUT_SCRIPT: &str = "$shell = New-Object -ComObject WScript.Shell; \
 #[cfg(all(windows, test))]
 const SHORTCUT_FOLDERS: &str = "@([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('Desktop'))";
 
+/// `path` with each folder's long name, as Windows gives a shortcut's target back: a path with
+/// a short name in it (`C:\Users\RUNNER~1\...`, as a temporary folder can be) never matched the
+/// target of a shortcut made to it, and the old shortcut was never let go of. As it is where it
+/// cannot be read.
+#[cfg(windows)]
+fn long_path(path: &Path) -> PathBuf {
+    match std::fs::canonicalize(path) {
+        Ok(full) => {
+            let text = full.to_string_lossy();
+            match (text.strip_prefix(r"\\?\UNC\"), text.strip_prefix(r"\\?\")) {
+                (Some(unc), _) => PathBuf::from(format!(r"\\{unc}")),
+                (None, Some(local)) => PathBuf::from(local),
+                (None, None) => full,
+            }
+        }
+        Err(_) => path.to_path_buf(),
+    }
+}
+
 /// FaceShip's launcher on the desktop and in the Start menu, as shortcuts made by Windows' own
 /// scripting (the paths go in as variables, so that no name needs quoting).
 #[cfg(windows)]
@@ -2121,6 +2140,7 @@ fn add_shortcuts(root: &Path) {
     if !launcher.is_file() {
         return;
     }
+    let launcher = long_path(&launcher);
     // A shortcut named FaceShip that starts another copy (one put there by hand, say) is left as
     // it is. One with the old name that starts this copy gives way to the new one, and this
     // copy's own is made anew, so that its file has the name as it is written today (Windows
@@ -2469,6 +2489,8 @@ mod tests {
         let launcher = install.join("target").join("release").join("sb4-launcher.exe");
         std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
         std::fs::write(&launcher, b"MZ").unwrap();
+        // (As `add_shortcuts` names it: the temporary folder may have short names in its path.)
+        let launcher = long_path(&launcher);
         let other = home.join("other.exe");
         std::fs::write(&other, b"MZ").unwrap();
         let shortcut = |path: &Path, target: &Path| {
