@@ -1352,7 +1352,7 @@ fn fake_fsr_kit(h: &Harness) -> PathBuf {
 
 /// Off Windows the kits are Windows programs, so none of theirs is offered, fetched or not: FSR
 /// is, as the game's own passes (on Linux AMD's, where its Linux library is there; see
-/// `linux_offers_fsr_with_its_linux_library`).
+/// `linux_offers_fsr_with_its_linux_library`), and on a Mac Apple's MetalFX too.
 #[cfg(not(windows))]
 #[test]
 fn fsr_alone_is_offered_off_windows() {
@@ -1367,7 +1367,13 @@ fn fsr_alone_is_offered_off_windows() {
     h.open_settings(Tab::Graphics);
     h.click(Id::new("upscaler").with(1usize));
     assert_eq!(h.state.settings.graphics.upscaler, sb4_settings::Upscaler::Fsr);
-    assert!(h.ctx.read_response(Id::new("upscaler").with(2usize)).is_none(), "Off and FSR only");
+    if cfg!(target_os = "macos") {
+        h.click(Id::new("upscaler").with(2usize));
+        assert_eq!(h.state.settings.graphics.upscaler, sb4_settings::Upscaler::MetalFx);
+        assert!(h.ctx.read_response(Id::new("upscaler").with(3usize)).is_none(), "Off, FSR and MetalFX only");
+    } else {
+        assert!(h.ctx.read_response(Id::new("upscaler").with(2usize)).is_none(), "Off and FSR only");
+    }
     assert!(h.ctx.read_response(Id::new("ray_reconstruction").with(1usize)).is_none(), "no Ray Reconstruction");
 }
 
@@ -1488,11 +1494,11 @@ fn linux_offers_fsr_with_its_linux_library() {
     assert!(h.ctx.read_response(Id::new("frame_generation").with(1usize)).is_none(), "no frame generation");
 }
 
-/// A Mac offers no upscaler (the kits do not run there), no frame generation or path tracing,
-/// whatever it has beside it, and its own Low latency in the place of Reflex.
+/// A Mac offers FSR and MetalFX and none of the kits' upscalers, no frame generation or path
+/// tracing, whatever it has beside it, and its own Low latency in the place of Reflex.
 #[cfg(target_os = "macos")]
 #[test]
-fn a_mac_offers_no_upscaler_and_no_path_tracing() {
+fn a_mac_offers_fsr_and_metalfx_and_no_path_tracing() {
     let mut h = Harness::new("mac-kits");
     let kits = h.game.join("kits");
     for kit in ["fsr", "xess", "dlss"] {
@@ -1503,7 +1509,8 @@ fn a_mac_offers_no_upscaler_and_no_path_tracing() {
     h.state.gpus = vec!["NVIDIA GeForce RTX 4080".into()];
     h.state.ray_tracing = false;
     h.open_settings(Tab::Graphics);
-    assert!(h.ctx.read_response(Id::new("upscaler").with(0usize)).is_none(), "no upscaler row");
+    assert!(h.ctx.read_response(Id::new("upscaler").with(2usize)).is_some(), "Off, FSR and MetalFX");
+    assert!(h.ctx.read_response(Id::new("upscaler").with(3usize)).is_none(), "no XeSS or DLSS");
     assert!(h.ctx.read_response(Id::new("path_tracing").with(1usize)).is_none(), "no path tracing");
     h.open_settings(Tab::Display);
     assert!(h.ctx.read_response(Id::new("reflex").with(0usize)).is_some(), "the Low latency row");

@@ -983,6 +983,12 @@ struct Pace {
     turning: u32,
     since_turn: u32,
     again_after: u32,
+    /// Frames between are tried again after a while behind whatever a picture has cost, and
+    /// judged under the load they make (see [`PROBE_SETTLE`]): on a Mac.
+    probes: bool,
+    /// With `probes`: the share of the latest game frames that were drawn again as the game made
+    /// them before the next (see `exact::needed`), a running average.
+    redrawn: f64,
     /// Behind, when the console would have shown the last game frame drawn as it came.
     behind_due: Option<Instant>,
 }
@@ -1051,6 +1057,8 @@ impl Pace {
             turning: 0,
             since_turn: u32::MAX,
             again_after: KEEPS_UP_AGAIN_AFTER,
+            probes: false,
+            redrawn: 1.0,
             behind_due: None,
             back_pictures: 4.0,
             periods: Default::default(),
@@ -1122,8 +1130,20 @@ impl Pace {
         };
         self.since_turn = self.since_turn.saturating_add(1);
         let share = f64::from(cost) / 1000.0 / self.steady_period();
-        let load = 3.0 * share;
-        let turn = if self.behind { self.back_pictures * share < KEEPS_UP } else { load > KEEPS_UP };
+        // (Three pictures: the one between, the frame before drawn again as the game made it, and
+        // the next. With `probes`, the frame before as often as it was lately: a game frame's
+        // pictures are two where no copy is read across frames, as in most scenes. Mokumoku
+        // Valley at 1080p, 4.5 ms a picture, kept the game at 60 frames a second and showed 136
+        // pictures a second with frames between, and was given up at three.)
+        let pictures = if self.probes { 2.0 + self.redrawn } else { 3.0 };
+        let load = pictures * share;
+        // (Where a picture's cost, as measured behind, says little of what it costs drawing frames
+        // between, frames between are tried again after the wait whatever it says, and are not
+        // given up in the first game frames of the try: see `PROBE_SETTLE`. Not while traced,
+        // whose figures have their own margins.)
+        let probing = self.probes && self.back_pictures == 4.0 && load <= PROBE_MOST;
+        let settling = probing && !self.behind && self.since_turn < PROBE_SETTLE;
+        let turn = !settling && if self.behind { probing || self.back_pictures * share < KEEPS_UP } else { load > KEEPS_UP };
         self.turning = if turn { self.turning + 1 } else { 0 };
         // (Three pictures that take the whole time between game frames hold the game up at once;
         // that they take most of it, as in Cosmic Cove's pool, 12.9 ms of 16.7, only if it stays so:
@@ -1256,6 +1276,21 @@ const TRACED_BACK: f64 = 3.4;
 const TRACED_SOME_BACK: f64 = 3.2;
 const KEEPS_UP_AGAIN_AFTER: u32 = 120;
 const KEEPS_UP_AGAIN_MOST: u32 = 3600;
+/// On a Mac, frames between are tried again after [`KEEPS_UP_AGAIN_AFTER`] game frames behind (as
+/// many again after each try that fails soon, up to [`KEEPS_UP_AGAIN_MOST`]) whatever a picture
+/// has cost, and not given up in this many game frames of the try. Apple's graphics card lowers its
+/// clock while it has little to do, so a picture drawn behind, at 60 a second, costs two or three
+/// times what it does while frames go between, and the cost measured behind never let them back:
+/// 10.5 ms a picture behind against 3.9 ms with frames between, the game at 60 frames a second
+/// either way and 146 pictures a second shown (an Apple M5 Pro, Abekobe at 1080p), and
+/// interpolation was left at the start's first heavy frames for good. (The clock is up within a
+/// few game frames: a try that fails, as on the title screen at 3024x1896 with HDR, where the
+/// interface alone is 10 ms a picture, judders for a third of a second, not over a second.)
+const PROBE_SETTLE: u32 = 20;
+/// Nor where three pictures cost more than this many times the time between game frames: more
+/// than a lowered clock makes of them (FSR at 3024x1896 on that card, 20 to 33 ms a picture, held
+/// the game back to 36 frames a second while each try lasted).
+const PROBE_MOST: f64 = 2.5;
 
 /// The window's messages are looked at, input first, at least this often: game frames that come
 /// as fast as they are drawn would otherwise keep it from them (and Windows, after five seconds,
@@ -1499,9 +1534,11 @@ impl App {
             // The frame before is drawn as the game made it before the next, shown or not: the
             // next may read its framebuffer copies, unless it cannot (see `exact::needed`).
             let needed = || !self.pace.drawn || self.pace.current.as_ref().is_some_and(|current| crate::exact::needed(current, &frame));
-            if !self.pace.exact && needed() {
+            let redraw = !self.pace.exact && needed();
+            if redraw {
                 self.draw_current(false);
             }
+            self.pace.redrawn = 0.95 * self.pace.redrawn + 0.05 * f64::from(u8::from(redraw));
             if shows(&frame) && !self.pace.split && !self.pace.fast && !self.in_vr {
                 let cost = self.renderer.picture_cost();
                 match self.pace.keep_up(cost) {
@@ -2453,6 +2490,7 @@ fn finish_create(
     // With frame generation the swapchain makes the pictures between the game's: not
     // FaceShip's own interpolation too.
     let mut pace = pace;
+    pace.probes = cfg!(target_os = "macos");
     if renderer.generates_frames() {
         pace.left_to_generation = pace.interpolate;
         pace.interpolate = false;
@@ -2470,6 +2508,7 @@ fn finish_create(
         fsr_kit,
         xess: fetched(sb4_settings::Upscaler::Xess),
         dlss: fetched(sb4_settings::Upscaler::Dlss) && renderer.gpu_names().iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
+        metalfx: renderer.runs_metalfx(),
         fsr_frame_generation: generations.contains(&sb4_settings::FrameGeneration::Fsr),
         dlss_frame_generation: generations.contains(&sb4_settings::FrameGeneration::Dlss)
             && renderer.gpu_names().iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
@@ -2899,4 +2938,65 @@ mod tests {
         assert_eq!(PreviewStep::parse("3e38,40,-3e38").turn_degrees, 3600.0);
         assert_eq!(PreviewStep::parse("3e38,40,-3e38").first_degrees, -3600.0);
     }
+
+    /// On a Mac, frames between come back after the wait behind whatever a picture cost then (a
+    /// card that lowered its clock), are kept through the first game frames of the try, and are
+    /// left again, with a longer wait, where they still do not fit.
+    #[test]
+    fn on_a_mac_frames_between_are_tried_again_and_judged_under_their_own_load() {
+        let mut pace = Pace::new(true, None, None);
+        pace.probes = true;
+        // Behind at the start's heavy frames.
+        let heavy = Some(16.7 / 2.0);
+        let mut left = None;
+        for _ in 0..FALLS_BEHIND_AFTER {
+            left = left.or(pace.keep_up(heavy));
+        }
+        assert_eq!(left, Some(true));
+        // Behind, a picture seems to cost 10.5 ms: tried again after the wait all the same.
+        let seeming = Some(10.5);
+        for _ in 1..KEEPS_UP_AGAIN_AFTER {
+            assert_eq!(pace.keep_up(seeming), None);
+        }
+        assert_eq!(pace.keep_up(seeming), Some(false));
+        // The try's first game frames still measure the clock as it was: kept.
+        for _ in 0..PROBE_SETTLE {
+            assert_eq!(pace.keep_up(seeming), None);
+        }
+        // Then judged as ever: 3.9 ms a picture keeps them.
+        for _ in 0..1000 {
+            assert_eq!(pace.keep_up(Some(3.9)), None);
+        }
+        // Where they do not fit, left again, and the next try waits longer.
+        let mut left = None;
+        let mut pace = Pace::new(true, None, None);
+        pace.probes = true;
+        for _ in 0..FALLS_BEHIND_AFTER {
+            left = left.or(pace.keep_up(heavy));
+        }
+        assert_eq!(left, Some(true));
+        for _ in 0..KEEPS_UP_AGAIN_AFTER {
+            pace.keep_up(heavy);
+        }
+        assert!(!pace.behind);
+        let mut again = None;
+        for _ in 0..PROBE_SETTLE + FALLS_BEHIND_AFTER {
+            again = again.or(pace.keep_up(heavy));
+        }
+        assert_eq!(again, Some(true));
+        assert_eq!(pace.again_after, 2 * KEEPS_UP_AGAIN_AFTER);
+        // Pictures that cost more than a lowered clock explains are not tried again.
+        let mut pace = Pace::new(true, None, None);
+        pace.probes = true;
+        let much = Some(25.0);
+        let mut left = None;
+        for _ in 0..FALLS_BEHIND_AFTER {
+            left = left.or(pace.keep_up(much));
+        }
+        assert_eq!(left, Some(true));
+        for _ in 0..10 * KEEPS_UP_AGAIN_MOST {
+            assert_eq!(pace.keep_up(much), None);
+        }
+    }
+
 }

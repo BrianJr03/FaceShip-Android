@@ -18,6 +18,8 @@ mod hold;
 pub mod hdr;
 mod interpolate;
 mod materials;
+#[cfg(target_os = "macos")]
+mod metalfx;
 mod moved;
 mod overlay;
 mod painter;

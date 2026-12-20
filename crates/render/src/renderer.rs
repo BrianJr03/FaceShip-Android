@@ -1027,6 +1027,9 @@ pub struct Dump {
 
 struct PerFrame {
     cmd: vk::CommandBuffer,
+    /// With MetalFX, what the picture's commands after the upscaler are recorded into: they are
+    /// submitted apart, after MetalFX's own (see `render_pass_now`).
+    after_metal: vk::CommandBuffer,
     /// The game frame's drawing up to where the picture is shown, recorded apart to be handed over
     /// again for the next picture of the same frame, and what it was recorded for.
     scene: vk::CommandBuffer,
@@ -1884,21 +1887,22 @@ impl Builder {
             Topology::Points => c"vs_point",
         });
         let motion_out = key.motion == MOTION_SOLID;
-        let mut fragment = vk::PipelineShaderStageCreateInfo::default()
-            .stage(vk::ShaderStageFlags::FRAGMENT)
-            .module(shader)
-            .name(match key {
-                PipelineKey { cover: true, .. } => c"fs_cover",
-                PipelineKey { motion: MOTION_PASS, .. } => c"fs_motion_pass",
-                PipelineKey { depth_from_texture: true, .. } if motion_out => c"fs_ztex_motion",
-                PipelineKey { depth_from_texture: true, .. } => c"fs_ztex",
-                PipelineKey { cutout: true, traced: true, .. } => c"fs_traced_cutout",
-                PipelineKey { cutout: true, .. } => c"fs_cutout",
-                PipelineKey { traced: true, .. } if motion_out => c"fs_traced_motion",
-                PipelineKey { traced: true, .. } => c"fs_traced",
-                _ if motion_out => c"fs_main_motion",
-                _ => c"fs_main",
-            });
+        let entry = match key {
+            PipelineKey { cover: true, .. } => c"fs_cover",
+            PipelineKey { motion: MOTION_PASS, .. } => c"fs_motion_pass",
+            PipelineKey { depth_from_texture: true, .. } if motion_out => c"fs_ztex_motion",
+            PipelineKey { depth_from_texture: true, .. } => c"fs_ztex",
+            PipelineKey { cutout: true, traced: true, .. } => c"fs_traced_cutout",
+            PipelineKey { cutout: true, .. } => c"fs_cutout",
+            PipelineKey { traced: true, .. } if motion_out => c"fs_traced_motion",
+            PipelineKey { traced: true, .. } => c"fs_traced",
+            _ if motion_out => c"fs_main_motion",
+            _ => c"fs_main",
+        };
+        // Whether the shader gives blending a second colour (dual-source: `@blend_src(1)` in
+        // `FragOut`, `FragOutDepth` and `FragOutCutout`).
+        let dual_source = matches!(entry.to_bytes(), b"fs_main" | b"fs_traced" | b"fs_ztex" | b"fs_cutout" | b"fs_traced_cutout");
+        let mut fragment = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(shader).name(entry);
         if words.is_some() {
             vertex = vertex.specialization_info(&specialization);
             fragment = fragment.specialization_info(&specialization);
@@ -1977,7 +1981,17 @@ impl Builder {
             dynamic_states.push(vk::DynamicState::BLEND_CONSTANTS);
         }
         let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
-        let color_formats = [self.color_format, upscale::MOTION_FORMAT, upscale::REACTIVE_FORMAT];
+        let mut color_formats = [self.color_format, upscale::MOTION_FORMAT, upscale::REACTIVE_FORMAT];
+        // Metal refuses a pipeline whose shader has a second colour for blending beside more than
+        // one render target ("Dual source blending is used in combination with multiple render
+        // targets", an abort when the pipeline is made). With the upscaler the scene has three,
+        // so on a Mac a dual-source draw's pipeline names the motion targets unused: it writes
+        // nothing to them (its shader has no outputs there), and MoltenVK then gives Metal a
+        // pipeline of the one target.
+        if cfg!(target_os = "macos") && dual_source {
+            color_formats[1] = vk::Format::UNDEFINED;
+            color_formats[2] = vk::Format::UNDEFINED;
+        }
         let color_formats = &color_formats[..state.count];
         let mut rendering =
             vk::PipelineRenderingCreateInfo::default().color_attachment_formats(color_formats).depth_attachment_format(DEPTH_FORMAT);
@@ -2794,6 +2808,9 @@ pub struct Renderer {
     ahead: Arc<StagingAhead>,
     /// Development aid: time spent recording frames, and how many, since the last report.
     timing: Option<(std::time::Duration, u32)>,
+    /// With `timing`: the draws of a material since the last line, and those of them drawn with
+    /// the generic pipeline, their own not yet made.
+    material_draws: [u32; 2],
     overlay: Overlay,
 }
 
@@ -3723,7 +3740,7 @@ impl Renderer {
                 &vk::CommandBufferAllocateInfo::default()
                     .command_pool(pool)
                     .level(vk::CommandBufferLevel::PRIMARY)
-                    .command_buffer_count(2 * FRAMES_IN_FLIGHT as u32 + 1),
+                    .command_buffer_count(3 * FRAMES_IN_FLIGHT as u32 + 1),
             )
         }
         .map_err(vk_err("allocate command buffers"))?;
@@ -3734,12 +3751,14 @@ impl Renderer {
         }
         .map_err(vk_err("allocate command buffers"))?;
         let mut frames = Vec::new();
-        for ((&cmd, &scene), &ui_scene) in cmds[..FRAMES_IN_FLIGHT].iter().zip(&cmds[FRAMES_IN_FLIGHT + 1..]).zip(&ui_cmds) {
+        let after_metal = &cmds[2 * FRAMES_IN_FLIGHT + 1..];
+        for (((&cmd, &scene), &ui_scene), &after_metal) in cmds[..FRAMES_IN_FLIGHT].iter().zip(&cmds[FRAMES_IN_FLIGHT + 1..]).zip(&ui_cmds).zip(after_metal) {
             let fence = unsafe { d.create_fence(&vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED), None) }
                 .map_err(vk_err("create fence"))?;
             let acquired = unsafe { d.create_semaphore(&vk::SemaphoreCreateInfo::default(), None) }.map_err(vk_err("create semaphore"))?;
             frames.push(PerFrame {
                 cmd,
+                after_metal,
                 scene,
                 ui_scene,
                 kept: None,
@@ -4152,6 +4171,7 @@ impl Renderer {
             room_pack: None,
             picture_size: None,
             timing: std::env::var_os("SB4_GX_TIMING").map(|_| (std::time::Duration::ZERO, 0)),
+            material_draws: [0; 2],
             overlay,
             log,
             query_rows: [None; FRAMES_IN_FLIGHT],
@@ -4960,6 +4980,10 @@ impl Renderer {
     /// one for the same state (made now, once), asking for the material's to be made.
     fn pipeline(&mut self, key: PipelineKey) -> Result<vk::Pipeline> {
         let key = self.shape(key);
+        if key.material != 0 && self.timing.is_some() {
+            self.material_draws[0] += 1;
+            self.material_draws[1] += u32::from(!self.pipelines.contains_key(&key));
+        }
         if let Some(&p) = self.pipelines.get(&key) {
             return Ok(p);
         }
@@ -6165,6 +6189,11 @@ impl Renderer {
         crate::fsr3::runs_here(&self.gpu).is_ok()
     }
 
+    /// Apple's MetalFX can run here: a Mac whose MoltenVK hands over its Metal objects.
+    pub fn runs_metalfx(&self) -> bool {
+        cfg!(target_os = "macos") && self.gpu.metal_objects
+    }
+
     /// The settings menu: path tracing, from the next frame.
     pub fn set_path_tracing(&mut self, tracing: PathTracing) {
         if self.settings.path_tracing != tracing {
@@ -6681,6 +6710,9 @@ impl Renderer {
         let again = key.is_some() && self.frames[f].kept.as_ref().map(|kept| kept.key) == key;
         let scene = key.map(|_| self.frames[f].scene);
         let mut cmd = whole;
+        // With MetalFX: the picture's commands up to the upscaler, and its picture (the commands
+        // after it are recorded into `after_metal`).
+        let mut metal_split: Option<(vk::CommandBuffer, upscale::MetalJob)> = None;
         // What is recorded from here on is the scene to keep.
         let mut keeping = None;
         if let (Some(key), Some(scene), false) = (key, scene, again) {
@@ -7105,6 +7137,23 @@ impl Renderer {
                             let apart = split.is_some_and(|s| s.shown == i) || self.overlay.drawing();
                             self.hudless_now = if apart && target.is_some() && !presented { self.hudless_for(f)? } else { None };
                             let upscaled = self.upscale_picture(cmd, f, picture, src, output)?;
+                            // MetalFX runs between the commands recorded so far and those after,
+                            // which are recorded apart from here on (once a picture).
+                            if let Some(job) = self.upscale.as_ref().and_then(Upscale::take_metal_job) {
+                                if metal_split.is_none() {
+                                    let after = self.frames[f].after_metal;
+                                    unsafe {
+                                        d.end_command_buffer(cmd).map_err(vk_err("end the commands before MetalFX"))?;
+                                        d.reset_command_buffer(after, vk::CommandBufferResetFlags::empty()).map_err(vk_err("reset the commands after MetalFX"))?;
+                                        d.begin_command_buffer(after, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))
+                                            .map_err(vk_err("begin the commands after MetalFX"))?;
+                                    }
+                                    metal_split = Some((cmd, job));
+                                    cmd = after;
+                                } else {
+                                    eprintln!("[render] Apple MetalFX: a second picture to upscale in one frame is shown as the first was");
+                                }
+                            }
                             if let (Some(hudless), Some((picture, rect))) = (self.hudless_now.take(), upscaled) {
                                 self.draw_hudless(cmd, hudless, picture, rect)?;
                             }
@@ -7346,20 +7395,51 @@ impl Renderer {
             *total += recording.elapsed();
             *count += 1;
             if *count == 600 {
+                // (How often the frame leaves the render target, each a break of the render pass:
+                // on a tiled GPU, as a Mac's is, each writes the target out and reads it back.)
+                let kinds = |kind: &str| frame.commands.iter().filter(|c| command_kind(c) == kind).count();
                 eprintln!(
-                    "[render-timing] {:.3} ms to record a frame of {} commands ({} vertices, {} consts streamed)",
+                    "[render-timing] {:.3} ms to record a frame of {} commands ({} vertices, {} consts streamed; {} framebuffer copies, {} read back, {} clears; {} of {} material draws generic)",
                     total.as_secs_f64() * 1000.0 / 600.0,
                     frame.commands.len(),
                     frame.vertices.len() / VERTEX_SIZE,
-                    frame.consts.len()
+                    frame.consts.len(),
+                    kinds("a framebuffer copy"),
+                    kinds("a copy read back"),
+                    kinds("a clear"),
+                    self.material_draws[1],
+                    self.material_draws[0]
                 );
+                self.material_draws = [0; 2];
                 (*total, *count) = (std::time::Duration::ZERO, 0);
             }
         }
 
         // Submit; if an image was acquired, wait for it and present it.
-        let cmd_infos: Vec<_> = scene.into_iter().chain([cmd]).map(|cmd| vk::CommandBufferSubmitInfo::default().command_buffer(cmd)).collect();
+        let info = |cmd| vk::CommandBufferSubmitInfo::default().command_buffer(cmd);
+        // With MetalFX, nothing of this picture starts before MetalFX is done with the last
+        // (see `Upscale::metal_last`).
+        let metal_before = self.upscale.as_ref().and_then(Upscale::metal_last);
+        let after_last = metal_before.map(|(semaphore, value)| {
+            vk::SemaphoreSubmitInfo::default().semaphore(semaphore).value(value).stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+        });
+        // With MetalFX, the commands before it go first, signalling the shared semaphore, and
+        // those after it wait for MetalFX's signal.
+        let metal_part = metal_split.and_then(|(first, job)| self.upscale.as_mut().and_then(Upscale::metal_values).map(|values| (first, job, values)));
+        let before_metal: Vec<_> = match &metal_part {
+            Some((first, ..)) => scene.into_iter().chain([*first]).map(info).collect(),
+            None => Vec::new(),
+        };
+        let cmd_infos: Vec<_> = match &metal_part {
+            Some(_) => vec![info(cmd)],
+            None => scene.into_iter().chain([cmd]).map(info).collect(),
+        };
         let mut waits = Vec::new();
+        if let Some((_, _, (semaphore, _, signal))) = &metal_part {
+            waits.push(vk::SemaphoreSubmitInfo::default().semaphore(*semaphore).value(*signal).stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS));
+        } else if let Some(wait) = after_last {
+            waits.push(wait);
+        }
         let mut signals = Vec::new();
         if let (Some(index), Some(sc)) = (target, &self.swapchain) {
             // The image is first used by the blit (a transfer) or by the present pass (drawn on).
@@ -7395,6 +7475,15 @@ impl Renderer {
             waited += drained;
         }
         self.turn_to(Stage::Submitting);
+        if let Some((_, job, (semaphore, wait, signal))) = &metal_part {
+            let signalled = [vk::SemaphoreSubmitInfo::default().semaphore(*semaphore).value(*wait).stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
+            let waited: Vec<_> = after_last.into_iter().collect();
+            let first = vk::SubmitInfo2::default().command_buffer_infos(&before_metal).wait_semaphore_infos(&waited).signal_semaphore_infos(&signalled);
+            unsafe { d.queue_submit2(self.gpu.queue, &[first], vk::Fence::null()) }.map_err(vk_err("submit the commands before MetalFX"))?;
+            if let Some(upscale) = self.upscale.as_mut() {
+                upscale.run_metal(&self.gpu.device, job, *wait, *signal);
+            }
+        }
         unsafe { d.queue_submit2(self.gpu.queue, &[submit], self.frames[f].fence) }.map_err(vk_err("submit frame"))?;
         self.frames[f].submitted = true;
         mark("submitted", None);

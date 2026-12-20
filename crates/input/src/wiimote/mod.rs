@@ -4,7 +4,9 @@
 //! The remote is a Bluetooth HID device once it is paired with the computer. It is talked to
 //! in its own reports ([`protocol`]) on a thread of its own ([`link`]): on Windows with the
 //! system's own calls (`own.rs`), and through SDL 3's HID functions (`crate::sdl::Hid`) where
-//! that does not get it read; elsewhere through SDL's. What is said to it and what its answers
+//! that does not get it read; on macOS with the system's own Bluetooth calls (`darwin.rs`), and
+//! through SDL's for a remote the system has connected as a HID device itself; elsewhere
+//! through SDL's. What is said to it and what its answers
 //! mean is one remote's [`session`], which knows nothing of threads or devices and is tested
 //! without either. The
 //! game is given what the remote does the same way it is given a keyboard's or a gamepad's:
@@ -14,6 +16,8 @@
 //! Up to two remotes are read: the first found is the first player's, and the second is the
 //! second player's while the settings give that player a Wii Remote.
 
+#[cfg(target_os = "macos")]
+mod darwin;
 mod link;
 #[cfg(windows)]
 mod own;

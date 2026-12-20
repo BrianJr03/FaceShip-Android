@@ -33,3 +33,6 @@ gilrs = "0.11"
 libloading = "0.8"
 # Every gamepad SDL cannot read, as the launcher reads its gamepads (`other.rs`).
 gilrs = "0.11"
+# A Wii Remote is found, connected and talked to with macOS's own Bluetooth calls
+# (`wiimote/darwin.rs`), which are Objective-C's.
+objc2 = "0.5"

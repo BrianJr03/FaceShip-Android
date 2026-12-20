@@ -103,7 +103,11 @@ const SHIP_SETTLE_FRAMES: u64 = 240;
 /// `--stage`: the galaxy's name (a folder of the game's `StageData`) and scenario, from the main loop frame `not_before` on.
 pub fn request(stage: &str, scenario: u32, not_before: u64) {
     ACTIVE.store(true, Ordering::Relaxed);
-    STATE.lock().unwrap().request = Some(Request { stage: stage.to_string(), scenario, not_before });
+    let mut state = STATE.lock().unwrap();
+    state.request = Some(Request { stage: stage.to_string(), scenario, not_before });
+    // (A request made again, from the control channel, starts its walk anew.)
+    state.step = Step::WaitForShip;
+    (state.on_ship, state.since_request) = (0, 0);
 }
 
 /// Whether the galaxy exists on the disc and has that scenario: its `StageData` folder holds a scenario archive (Yaz0
@@ -261,9 +265,11 @@ fn request_step(c: &mut Cpu, state: &mut State) {
     let controller = call(c, fn_80056540, 0, 0);
     match state.step {
         Step::WaitForShip => {
-            // (`SB4_STAGE_ANYWHERE`: from any level Mario is in, such as a new file's first, for where
+            // (`SB4_STAGE_ANYWHERE`, or `SB4_WARP_ANYWHERE` as the control channel calls it, a
+            // development aid: from any level Mario is in, such as a new file's first, for where
             // there is no save that has reached the Starship.)
-            let there = if std::env::var_os("SB4_STAGE_ANYWHERE").is_some() { mario_is_there(c) } else { call(c, fn_80056a20, 0, 0) != 0 };
+            let anywhere = std::env::var_os("SB4_STAGE_ANYWHERE").is_some() || std::env::var_os("SB4_WARP_ANYWHERE").is_some();
+            let there = if anywhere { mario_is_there(c) } else { call(c, fn_80056a20, 0, 0) != 0 };
             let on_ship = there && call(c, fn_804baf60, controller, 0) == 0;
             state.on_ship = if on_ship { state.on_ship + 1 } else { 0 };
             if state.on_ship >= SHIP_SETTLE_FRAMES && state.frames >= not_before {

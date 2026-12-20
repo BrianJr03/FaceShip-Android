@@ -167,6 +167,9 @@ impl Allocator {
     }
 }
 
+/// `VK_EXT_metal_objects`, which ash names no module for.
+const METAL_OBJECTS: &CStr = c"VK_EXT_metal_objects";
+
 pub struct Image {
     pub image: vk::Image,
     pub view: vk::ImageView,
@@ -1007,6 +1010,9 @@ pub struct Gpu {
     pub push_fn: ash::khr::push_descriptor::Device,
     /// Waiting until a presented image is on screen, if the GPU offers it.
     pub present_wait: Option<ash::khr::present_wait::Device>,
+    /// On a Mac, MoltenVK hands over the Metal objects behind Vulkan's (`VK_EXT_metal_objects`),
+    /// and timeline semaphores are on: what MetalFX is run with ([`crate::metalfx`]).
+    pub metal_objects: bool,
     pub memory: vk::PhysicalDeviceMemoryProperties,
     pub limits: vk::PhysicalDeviceLimits,
     /// Bits of a timestamp the graphics queue writes (0: it cannot).
@@ -1558,6 +1564,8 @@ impl Gpu {
             has_anti_lag.anti_lag == vk::TRUE
         };
         let mut anti_lag_on = crate::anti_lag::Features::on();
+        // MetalFX on a Mac: Metal's objects behind Vulkan's, and a timeline semaphore shared with Metal.
+        let metal_objects = cfg!(target_os = "macos") && has(METAL_OBJECTS) && timeline.timeline_semaphore == vk::TRUE;
         // A kit's own queues (Streamline's, for DLSS frame generation); a kit that does the
         // frame's Reflex work itself (also Streamline, then) has it in place of the game's.
         let families = unsafe { instance.get_physical_device_queue_family_properties(physical) };
@@ -1708,11 +1716,14 @@ impl Gpu {
                 .shader_storage_buffer_array_non_uniform_indexing(ray_tracing)
                 .descriptor_binding_partially_bound(ray_tracing)
         };
-        let mut features12 = ray_tracing_12(vk::PhysicalDeviceVulkan12Features::default().timeline_semaphore(low_latency));
+        let mut features12 = ray_tracing_12(vk::PhysicalDeviceVulkan12Features::default().timeline_semaphore(low_latency || metal_objects));
         if low_latency {
             device_exts.push(ash::nv::low_latency2::NAME.as_ptr());
         }
-        if low_latency || ray_tracing {
+        if metal_objects {
+            device_exts.push(METAL_OBJECTS.as_ptr());
+        }
+        if low_latency || ray_tracing || metal_objects {
             info = info.push_next(&mut features12);
         }
         let mut accel_on = vk::PhysicalDeviceAccelerationStructureFeaturesKHR::default().acceleration_structure(true);
@@ -1735,7 +1746,7 @@ impl Gpu {
         let mut kit_exts = device_exts.clone();
         let mut kit_features = vk::PhysicalDeviceFeatures2::default().features(features);
         let mut kit_features13 = vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true).synchronization2(true);
-        let mut kit_features12 = ray_tracing_12(vk::PhysicalDeviceVulkan12Features::default().timeline_semaphore(low_latency));
+        let mut kit_features12 = ray_tracing_12(vk::PhysicalDeviceVulkan12Features::default().timeline_semaphore(low_latency || metal_objects));
         let mut kit_accel = vk::PhysicalDeviceAccelerationStructureFeaturesKHR::default().acceleration_structure(true);
         let mut kit_query = vk::PhysicalDeviceRayQueryFeaturesKHR::default().ray_query(true);
         let mut kit_id = vk::PhysicalDevicePresentIdFeaturesKHR::default().present_id(true);
@@ -1917,6 +1928,7 @@ impl Gpu {
             kit_presents,
             push_fn,
             present_wait,
+            metal_objects,
             memory,
             limits: props.limits,
             timestamp_bits,

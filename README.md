@@ -414,6 +414,23 @@ The performance overlay's GPU load on a Mac is the whole graphics card's, marked
 (macOS keeps no figure for one program), so other apps using it raise it too. Where macOS gives
 none, the overlay estimates the game's own, marked "GPU", as before.
 
+**MetalFX** (Graphics, Upscaler) is Apple's own upscaler, part of macOS, and the Mac's
+counterpart of DLSS and XeSS: nothing to download. It is given what the other upscalers are
+(the picture drawn smaller, depth, motion and the jitter) and runs on the graphics card through
+Metal, between the picture's Vulkan work before and after it. It needs a MoltenVK that hands over
+its Metal objects (`VK_EXT_metal_objects`), as Homebrew's and the app's do. On a Mac it is the
+faster upscaler by far: on an M5 Pro at 3024x1896 MetalFX took 2.2 ms a picture, the game's own
+FSR 6.9 (and 13 before its picture was decoded once a pixel).
+
+**Frame interpolation** (frames drawn between the game's) works on a Mac as elsewhere. Apple's
+graphics card lowers its clock while it has little to do, so a picture costs two or three times
+as much drawn alone at 60 a second as with frames between: the game tries frames between again
+after a while whatever a picture seemed to cost, and keeps them where they fit (on that M5 Pro at
+1080p, 145 to 160 pictures a second in most galaxies, the game at 60).
+
+**VSync** on a Mac shows fewer pictures than the screen could (40 to 58 a second on that Mac, and
+fewer with Low latency on); with it off, the picture keeps up. Not yet known why.
+
 Not on macOS: path tracing (MoltenVK has no ray tracing), DLSS and XeSS and the frame
 generation (Windows libraries), and VR. The FSR upscaler is the game's own passes. In the game, Cmd+, opens the settings menu as F2 does,
 and Ctrl+Cmd+F switches fullscreen. The settings file is kept in
@@ -523,7 +540,16 @@ remote off, hold its power button. This was written to the remote's known protoc
 against a simulated remote; it has not been tried with a real one yet ([PLAN.md](PLAN.md), "A
 real Wii Remote", says what is and is not checked). If you try one, the game's log (its
 `[input]` lines) says how far it got: please send it with your report. On Linux the system's own driver also talks
-to a paired remote and the device needs to be readable by your user; on macOS it is untried.
+to a paired remote and the device needs to be readable by your user. On macOS the game finds
+and connects the remote itself over Bluetooth, as the Dolphin emulator's macOS build does: it
+need not be paired in System Settings. With the setting on, press 1 and 2 together (or the
+red button under the battery cover) so its lights blink, and the game's Bluetooth search
+should find it within a few seconds. The first time, macOS asks whether FaceShip may use Bluetooth: allow it
+(Privacy & Security, Bluetooth). This needs the game run from FaceShip.app, whose Info.plist
+says why it uses Bluetooth; a remote that macOS has connected as a HID device itself is read
+through SDL instead. The macOS way has not been tried with a real remote at all: its
+`[input] Bluetooth:` lines say how far it got (a search, a remote found, the connection, each
+of its two channels, the first report).
 
 A texture pack made for the game in the Dolphin emulator's format (a folder of `tex1_...` PNG or
 DDS pictures) can be shown too: choose its folder under Graphics in the launcher. Its pictures

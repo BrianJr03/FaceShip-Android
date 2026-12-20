@@ -5878,8 +5878,38 @@ on 18 Dec 2026 with no remote to hand: see *What is checked* below.
   the same way, with one try of the other way after every five, in case a system says so of a
   remote that was only sent to the wrong way. Only one reader thread runs at a time: one
   started while another is still letting go of its remotes waits for it.
-- **Elsewhere** SDL 3's HID functions (`sdl.rs`, `Hid`) list, read and send, at each report's
-  own length. SDL's own Wii driver is kept off (`SDL_JOYSTICK_HIDAPI_WII` = 0), and a
+- **macOS** (`darwin.rs`): the remotes are found, connected and talked to with the system's
+  own Bluetooth calls (IOBluetooth), as Dolphin's macOS build does (`WiimoteReal/IOdarwin.mm`):
+  devices named `Nintendo RVL-CNT-01` or `Nintendo RVL-CNT-01-TR` (not the Balance Board's
+  `RVL-WBC-01`) are taken from a search (`IOBluetoothDeviceInquiry`, 2 s, every 3 s while a
+  remote is wanted, every 10 s while another is connected, as a search takes the radio's time
+  from it) and from the paired devices (`IOBluetoothDevice pairedDevices`; one that does not
+  answer is tried after 2 s, then twice as long each time up to 30 s, and the log tells of the
+  first four tries). The connection is opened with `openConnection:` (asynchronous, so a page
+  that times out does not hold up a remote being read), then the two channels of a HID device
+  with `openL2CAPChannelSync`, the control channel (PSM 0x11) and the interrupt channel (PSM
+  0x13), each retained as Dolphin retains it. Reports go out on the interrupt channel after
+  0xA2 (a HID DATA transaction, output) with `writeAsync`, the bytes kept until the system says
+  it has passed them on, and come in after 0xA1 (input) through the channel delegate's
+  `l2capChannelData:data:length:`. IOBluetooth calls the delegate on the run loop of the thread
+  that opened the channel, so one thread of its own (`sb4-wii-bluetooth`) does all of it: it
+  runs its `CFRunLoop` 4 ms at a time and, between, carries out what the reader thread asked
+  (look, send, let go) through a channel; each remote's reports go to the reader thread through
+  a channel of its own, which the reader thread waits on as it waits on a HID device, so
+  `link.rs` polls it as it polls any other. A remote is listed for the reader thread only once
+  both channels are open. A remote the system has connected as a HID device of its own (paired
+  in System Settings) is not opened this way: SDL's list, asked beside it, has it. macOS ends a
+  program that uses Bluetooth without `NSBluetoothAlwaysUsageDescription` in its app's
+  `Info.plist`, which `sb4 app` now writes (`tools/sb4/src/bundle.rs`); this way is tried only
+  when the program's own bundle has that key (FaceShip.app), or with `SB4_WII_BLUETOOTH=1` (a
+  program run from a terminal is judged by the terminal's app). Its `[input] Bluetooth:` lines
+  say how far each try got: a search started and what it found, a remote found and whether it
+  was paired or searched for, the connection opened or the system's code (an IOReturn by name,
+  or the Bluetooth controller's error number, such as 4 for a page timeout), each channel
+  opened or not, the first report read, a channel closed. Nothing new is downloaded:
+  IOBluetooth is the system's, and `objc2` 0.5 was in the workspace already.
+- **Linux, and beside Bluetooth on macOS**, SDL 3's HID functions (`sdl.rs`, `Hid`) list,
+  read and send, at each report's own length. SDL's own Wii driver is kept off (`SDL_JOYSTICK_HIDAPI_WII` = 0), and a
   remote that a system shows as a gamepad too is left out of the gamepads while remotes are
   read. A Balance Board and a Wii U Pro Controller, which answer as remotes do, are left alone.
 - **The log** (`[input]` lines) says how far each try gets, for reports from people who have a
@@ -5949,12 +5979,29 @@ on 18 Dec 2026 with no remote to hand: see *What is checked* below.
   nine listed with their paths, each opened as a remote is, eight that said nothing waited
   for twice and let go of with a read under way, and one that was talking read; SDL's list,
   open, read and close likewise (15 listed). The game was run with the setting on and no
-  remote.
+  remote. The macOS Bluetooth way (written on 19 Dec 2026 on a Mac with no remote, and not
+  run in the game or the app there) has 8 tests of its own, none of which asks anything of
+  Bluetooth: the 0xA2 and 0xA1 framing, the names taken and not (the Balance Board, the Wii U
+  Pro Controller), a remote's path told from SDL's, the system's codes in words, the waits
+  after a connection that does not open, no Bluetooth outside the app unless asked, every
+  IOBluetooth call checked against the method types of the framework's own classes (the
+  delegate's methods against its L2CAP delegate protocol, which the runtime has, and against
+  the headers' types), and the hand-off, with stand-ins for IOBluetooth's channels: the
+  delegate is told of a packet as IOBluetooth tells it, the session's status question goes on
+  the interrupt channel after 0xA2, the remote's answer reaches the session without its 0xA1
+  and the session goes on to the player's light, a handshake on the control channel is passed
+  over, and a closed channel closes both channels and the connection and tells the reader that
+  the remote is not there.
 - **What is not**: nothing was tried with a real remote. Open in particular, on Windows:
   whether the system's list of input devices names a paired remote (SDL's list is the
   backstop), and sending to one, which no test here could do (no report is sent to a device
   that is not a remote; the call is Dolphin's own, tried here on a file, and the log says
-  what Windows answers). The
+  what Windows answers). On macOS, everything of the Bluetooth way past its unit tests: whether
+  a current macOS lets a program open a remote's two channels itself (Dolphin's macOS build
+  does it, and the log gives the system's code where it is refused), whether a search finds a
+  remote whose lights blink, whether a paired remote that is not connected answers a page, the
+  permission prompt and the app's being ended without the `Info.plist` key, and how a search
+  every 10 s affects a remote being played. The
   pointer's feel and its speed's default; pointing with the remote rolled past 45 degrees
   (which of the two lights is the left one is then told by the roll, with the bar turning in
   the camera's picture the way libogc and Dolphin have it); the hand's tremble against the
@@ -5963,7 +6010,7 @@ on 18 Dec 2026 with no remote to hand: see *What is checked* below.
   are taken when they are an accelerometer's). On Linux the kernel's `hid-wiimote` driver
   owns a paired remote and sets its report mode itself: the watchdog here says the mode again
   when its own report stops, and the device (`hidraw`) must be readable by the player, which
-  it is not by default. On macOS it is untried. Not done: the remote's speaker (the game's
+  it is not by default. Not done: the remote's speaker (the game's
   remote sounds play through the computer as before), the Classic Controller, MotionPlus,
   pairing from the game, and switching the remote off when the game ends (hold its power
   button).

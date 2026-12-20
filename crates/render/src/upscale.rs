@@ -48,6 +48,9 @@ pub(crate) enum Backend {
     /// NVIDIA DLSS, through NVIDIA Streamline (shared with its frame generation, which is
     /// Streamline's too).
     Dlss(std::rc::Rc<dlss::Dlss>),
+    /// Apple's MetalFX, on a Mac ([`crate::metalfx`]): run apart from the picture's Vulkan
+    /// commands, which the renderer splits around it.
+    MetalFx,
 }
 
 impl Backend {
@@ -62,11 +65,19 @@ impl Backend {
         if upscaler == sb4_settings::Upscaler::Fsr && (std::env::var_os("SB4_FSR_OWN").is_some() || kits.and_then(kits::fsr_program).is_none()) {
             return Some(Backend::OwnFsr);
         }
+        if upscaler == sb4_settings::Upscaler::MetalFx {
+            if cfg!(target_os = "macos") {
+                return Some(Backend::MetalFx);
+            }
+            eprintln!("[render] MetalFX is on in the settings, but it is Apple's, part of macOS: drawn without it");
+            return None;
+        }
         let program = match upscaler {
             sb4_settings::Upscaler::Off => return None,
             sb4_settings::Upscaler::Fsr => kits.and_then(kits::fsr_program),
             sb4_settings::Upscaler::Xess => kits.and_then(kits::xess_program),
             sb4_settings::Upscaler::Dlss => kits.and_then(kits::dlss_program),
+            sb4_settings::Upscaler::MetalFx => None,
         };
         let Some(program) = program else {
             let flag = match upscaler {
@@ -104,6 +115,7 @@ impl Backend {
             Backend::OwnFsr => "AMD FSR 3.1 (the port's own passes)",
             Backend::Xess(_) => "Intel XeSS",
             Backend::Dlss(_) => "NVIDIA DLSS",
+            Backend::MetalFx => "Apple MetalFX",
         }
     }
 
@@ -115,6 +127,7 @@ impl Backend {
             Backend::Fsr(_) | Backend::OwnFsr => "FSR 3.1",
             Backend::Xess(_) => "XeSS",
             Backend::Dlss(_) => "DLSS",
+            Backend::MetalFx => "MetalFX",
         }
     }
 
@@ -124,7 +137,7 @@ impl Backend {
             Backend::Xess(xess) => Some(xess),
             Backend::Fsr(ffx) => Some(ffx.as_ref()),
             Backend::Dlss(dlss) => Some(dlss.as_ref()),
-            Backend::Stretch | Backend::OwnFsr => None,
+            Backend::Stretch | Backend::OwnFsr | Backend::MetalFx => None,
         }
     }
 
@@ -175,7 +188,17 @@ enum Engine {
     Own(fsr3::Context),
     Xess(xess::Context),
     Dlss(dlss::Context),
+    /// MetalFX: the Metal side of the device, and the scaler, made at the first picture it is
+    /// given (it is made for its images' formats).
+    #[cfg(target_os = "macos")]
+    MetalFx(crate::metalfx::Metal, Option<crate::metalfx::Scaler>),
 }
+
+/// A picture for MetalFX, which only a Mac has ([`Upscale::take_metal_job`]).
+#[cfg(target_os = "macos")]
+pub(crate) type MetalJob = crate::metalfx::Job;
+#[cfg(not(target_os = "macos"))]
+pub(crate) type MetalJob = ();
 
 /// How the inputs, the output (written by a kit where its format is the kit's), the kit's own
 /// output and the exposure are made.
@@ -435,6 +458,9 @@ pub(crate) struct Upscale {
     /// Forget the pictures before at the next one (a cut, a new size, a first picture).
     pub reset: bool,
     pub last: Option<std::time::Instant>,
+    /// MetalFX's picture, recorded for and not yet run (see [`Upscale::take_metal_job`]).
+    #[cfg(target_os = "macos")]
+    metal_job: std::cell::Cell<Option<crate::metalfx::Job>>,
 }
 
 impl Upscale {
@@ -479,6 +505,84 @@ impl Upscale {
             index: 0,
             reset: true,
             last: None,
+            #[cfg(target_os = "macos")]
+            metal_job: std::cell::Cell::new(None),
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn take_metal_job(&self) -> Option<MetalJob> {
+        None
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn metal_values(&mut self) -> Option<(vk::Semaphore, u64, u64)> {
+        None
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn metal_last(&self) -> Option<(vk::Semaphore, u64)> {
+        None
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn run_metal(&mut self, _d: &ash::Device, _job: &MetalJob, _wait: u64, _signal: u64) {}
+
+    /// With MetalFX, the picture its commands so far were recorded for, which the renderer runs
+    /// once they are submitted ([`Upscale::run_metal`]), with the commands after it recorded
+    /// apart.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn take_metal_job(&self) -> Option<crate::metalfx::Job> {
+        self.metal_job.take()
+    }
+
+    /// The semaphore and the value at which MetalFX is done with every picture it was given so
+    /// far: a picture's first commands wait for it, as MetalFX reads the render target and
+    /// writes the output in a queue of its own, which nothing else in Vulkan waits for. (Without
+    /// that wait the next picture's drawing began while MetalFX still read the last: blocks of the
+    /// top left of the picture came out black or noise, now and then, in Kachikochi Lava.)
+    #[cfg(target_os = "macos")]
+    pub(crate) fn metal_last(&self) -> Option<(vk::Semaphore, u64)> {
+        let Some(Engine::MetalFx(metal, _)) = &self.engine else { return None };
+        Some((metal.semaphore, metal.last())).filter(|&(_, value)| value > 0)
+    }
+
+    /// The semaphore MetalFX's work and the picture's Vulkan commands wait for each other by, and
+    /// its next two values (see [`crate::metalfx`]).
+    #[cfg(target_os = "macos")]
+    pub(crate) fn metal_values(&mut self) -> Option<(vk::Semaphore, u64, u64)> {
+        let Some(Engine::MetalFx(metal, _)) = &mut self.engine else { return None };
+        let (wait, signal) = metal.next_values();
+        Some((metal.semaphore, wait, signal))
+    }
+
+    /// Runs MetalFX on `job` once the shared semaphore reaches `wait`, and signals `signal` when
+    /// it is done (the scaler is made at the first picture, for its images' formats). On a
+    /// failure the semaphore is still signalled, so the picture's commands after it go on; the
+    /// upscaler is then turned off from the next picture.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn run_metal(&mut self, d: &ash::Device, job: &crate::metalfx::Job, wait: u64, signal: u64) {
+        let (input, output) = (self.kit_input, self.output.as_ref().map_or(vk::Extent2D::default(), |o| o.extent));
+        let Some(Engine::MetalFx(metal, scaler)) = &mut self.engine else { return };
+        if scaler.as_ref().is_some_and(|s| !s.fits(input, output)) {
+            *scaler = None;
+        }
+        let mut failed = None;
+        if scaler.is_none() {
+            match crate::metalfx::Scaler::new(metal, d, &job.images, input, output) {
+                Ok(made) => *scaler = Some(made),
+                Err(e) => failed = Some(e),
+            }
+        }
+        if let Some(scaler) = scaler {
+            if let Err(e) = scaler.encode(metal, d, job, wait, signal) {
+                failed = Some(e);
+            }
+        }
+        if let Some(e) = failed {
+            eprintln!("[render] Apple MetalFX: {e}: drawn without it from the next picture");
+            metal.signal_from_host(d, wait, signal);
+            self.failed = true;
         }
     }
 
@@ -709,9 +813,12 @@ impl Upscale {
     /// copy: a colour format, and DLSS's mask (see [`Backend::mask_format`]). The development
     /// aids take copies. (DLSS had copies of all four, a full set of copies and barriers a
     /// picture that FSR and XeSS had done without.)
+    /// MetalFX always takes copies: given the render target's own images, larger than the picture,
+    /// it drew blocks of black and noise into the top left of some pictures (in Kachikochi Lava,
+    /// the same ones each time), and none with copies the picture's size.
     fn copied(&self, color_format: vk::Format, src: vk::Rect2D) -> [bool; 4] {
         let kit = self.uses_kit();
-        let all = self.dumps_motion || kit && src.offset != vk::Offset2D::default();
+        let all = self.dumps_motion || kit && (src.offset != vk::Offset2D::default() || matches!(self.backend, Backend::MetalFx));
         let mask = all || kit && self.backend.mask_format() != REACTIVE_FORMAT;
         [all || kit && kit_format(color_format) != color_format, all, all, mask]
     }
@@ -797,7 +904,9 @@ impl Upscale {
         }
         // A kit writes its picture from compute shaders: into the output where the format is
         // the kit's, else into an image of its own, copied over.
-        let out_format = kit_format(color_format);
+        // (MetalFX writes the picture's own format: what it writes is shown as it is, as the
+        // picture's commands after it run apart from those before.)
+        let out_format = if matches!(self.backend, Backend::MetalFx) { color_format } else { kit_format(color_format) };
         let direct = !kit || out_format == color_format;
         if self.output.as_ref().is_none_or(|o| o.extent != job.output || o.format != color_format)
             || (kit && direct != self.kit_output.is_none())
@@ -913,6 +1022,18 @@ impl Upscale {
                 let Some(Engine::Xess(context)) = &mut self.engine else { unreachable!("an XeSS upscaler") };
                 xess.fit(context, input, output)
             }
+            #[cfg(target_os = "macos")]
+            Backend::MetalFx => {
+                // (The Metal side is kept; the scaler is made again for the new sizes.)
+                let metal = match self.engine.take() {
+                    Some(Engine::MetalFx(metal, _)) => metal,
+                    _ => crate::metalfx::Metal::new(gpu)?,
+                };
+                self.engine = Some(Engine::MetalFx(metal, None));
+                Ok(())
+            }
+            #[cfg(not(target_os = "macos"))]
+            Backend::MetalFx => Err("MetalFX is part of macOS".into()),
             Backend::Dlss(dlss) => {
                 match &mut self.engine {
                     None => self.engine = Some(Engine::Dlss(dlss.context())),
@@ -954,6 +1075,8 @@ impl Upscale {
             (Engine::Own(context), Backend::OwnFsr) => context.destroy(gpu, alloc),
             (Engine::Xess(context), Backend::Xess(xess)) => xess.destroy(context),
             (Engine::Dlss(mut context), Backend::Dlss(dlss)) => dlss.free(&mut context),
+            #[cfg(target_os = "macos")]
+            (Engine::MetalFx(metal, _), _) => metal.destroy(&gpu.device),
             _ => {}
         }
     }
@@ -1236,6 +1359,19 @@ impl Upscale {
                     guides,
                 };
                 dlss.evaluate(context, cmd, &frame)
+            }
+            // (Run once the commands before it are submitted: see `take_metal_job`.)
+            #[cfg(target_os = "macos")]
+            (Backend::MetalFx, Engine::MetalFx(..)) => {
+                let images = crate::metalfx::Images {
+                    color: in_color.image,
+                    depth: in_depth.image,
+                    motion: in_motion.image,
+                    reactive: in_reactive.image,
+                    output: target.image,
+                };
+                self.metal_job.set(Some(crate::metalfx::Job { images, jitter: job.jitter, reset: job.reset }));
+                Ok(())
             }
             _ => Err("its kit and upscaler differ".into()),
         };

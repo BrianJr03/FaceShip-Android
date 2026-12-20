@@ -2500,6 +2500,7 @@ version = "1.1.0"
 dependencies = [
  "gilrs",
  "libloading",
+ "objc2 0.5.3",
  "sb4-sdl",
  "sb4-settings",
  "windows-sys 0.61.2",

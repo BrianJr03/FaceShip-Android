@@ -97,10 +97,14 @@ const FLAG_ENCODED: u32 = 1u;
 @group(0) @binding(18) var t_new_locks: texture_2d<f32>;
 @group(0) @binding(19) var t_far: texture_2d<f32>;
 @group(0) @binding(20) var t_hist_now: texture_2d<f32>;
+// The picture drawn, as `prepared_color` has it (linear, exposed, YCoCg): made once a pixel by
+// `luma_instability`, read nine times an output pixel by `accumulate`.
+@group(0) @binding(21) var t_prepared: texture_2d<f32>;
 
 @group(0) @binding(24) var w_dil_motion: texture_storage_2d<rg16float, write>;
 @group(0) @binding(25) var w_dil_depth: texture_storage_2d<r32float, write>;
 @group(0) @binding(26) var w_cur_luma: texture_storage_2d<r16float, write>;
+@group(0) @binding(40) var w_prepared: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(27) var w_far: texture_storage_2d<r16float, write>;
 @group(0) @binding(28) var w_far_mip1: texture_storage_2d<r16float, write>;
 @group(0) @binding(29) var w_spd0: texture_storage_2d<rg16float, write>;
@@ -641,6 +645,8 @@ fn luma_instability(@builtin(global_invocation_id) id: vec3<u32>) {
     if !on_screen(pos, p.render) {
         return;
     }
+    // (Here, a pass over the pixels drawn with room for one more image to write.)
+    textureStore(w_prepared, pos, vec4<f32>(rgb_to_ycocg(load_color(pos) * p.exposure), 0.0));
     var history = vec4<f32>(0.0);
     var factor = 0.0;
     let mv = load_motion_dilated(pos);
@@ -739,8 +745,11 @@ fn history_sample(uv: vec2<f32>, size: vec2<i32>) -> vec4<f32> {
     return clamp(out, lo, hi);
 }
 
+// (Decoded once a pixel drawn, not once for each of the nine output pixels' reads of it: decoding
+// the signal's gamma on each read cost 6 ms a picture at 3024x1896 on an Apple M5 Pro, of the 9
+// that the pass took.)
 fn prepared_color(pos: vec2<i32>) -> vec3<f32> {
-    return rgb_to_ycocg(load_color(pos) * p.exposure);
+    return textureLoad(t_prepared, pos, 0).xyz;
 }
 
 struct Box {
