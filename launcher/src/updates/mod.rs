@@ -1,15 +1,18 @@
 //! Keeping the launcher and the game up to date from the project's GitHub page.
 //!
-//! The project's repository is private, so GitHub's web interface answers "not found" to anyone
-//! not signed in. The launcher therefore never talks to GitHub itself: it asks the git program,
-//! which on the player's PC is signed in through its credential manager, and whatever git can
-//! reach it can reach. An update means getting the new source into this copy of the project and
-//! building it here with the project's own command, because the game's program contains code
-//! made from the player's own disc and can never be part of a release.
+//! In a git checkout the launcher never talks to GitHub itself: it asks the git program, which
+//! on the player's PC is signed in through its credential manager where it has to be, and
+//! whatever git can reach it can reach. A copy the setup program made has the source and no git
+//! history: there the launcher asks GitHub's releases, which are public, and installs a new one
+//! with that release's own setup program. Either way an update means getting the new source
+//! into this copy of the project and building it here with the project's own command, because
+//! the game's program contains code made from the player's own disc and can never be part of a
+//! release.
 //!
 //! - [`logic`]: the decisions, on text and files (which release is newest, whether something is
 //!   new, what the build printed, programs moved aside), tested without a network.
 //! - [`git`]: asking GitHub through git, and the refusals that protect anyone's work.
+//! - [`copy`]: asking GitHub's releases, and the newer setup program fetched, checked and run.
 //! - [`update`]: installing, step by step, with the way back, the lock and the saved state.
 //! - [`screen`]: the Updates screen, the plate on Home and the questions asked over everything.
 //!
@@ -17,6 +20,7 @@
 //! game's files does.
 
 pub mod change;
+pub mod copy;
 pub mod git;
 pub mod logic;
 mod screen;
@@ -64,8 +68,17 @@ enum Message {
 
 /// The updating part of the launcher's state.
 pub struct Updates {
-    /// The checkout this launcher runs from, or why there is none (then updating is not offered).
+    /// The folder this launcher runs from and updates, a checkout or a copy the setup program
+    /// made, or why there is none (then updating is not offered).
     pub checkout: Result<PathBuf, UpdateError>,
+    /// It is a copy the setup program made, with no git history: GitHub's releases are asked what
+    /// is new, and the newer release's own setup program installs it (see [`copy`]).
+    pub by_setup: bool,
+    /// How the web is asked, which a test answers in its place.
+    pub web: copy::Web,
+    /// The release found is one this launcher installed already while staying the version it is
+    /// (see [`copy::installed_before`]): offered, and not installed by itself.
+    pub installed_before: bool,
     pub files: Files,
     pub status: Status,
     /// The game's program being made for another version of the game.
@@ -111,7 +124,10 @@ impl Updates {
             Some(saved) => Status::Interrupted(saved),
             None => Status::Idle,
         };
-        let checkout = git::own_checkout(&exe);
+        let (checkout, by_setup) = match git::own_folder(&exe) {
+            Ok((dir, by_setup)) => (Ok(dir), by_setup),
+            Err(error) => (Err(error), false),
+        };
         let choices = checkout.as_deref().map(Choices::read).unwrap_or_default();
         let nvidia = std::sync::Arc::new(std::sync::OnceLock::new());
         if choices.dlss.is_none() && checkout.is_ok() {
@@ -122,10 +138,14 @@ impl Updates {
         }
         Updates {
             checkout,
+            by_setup,
+            web: copy::Web::default(),
+            installed_before: false,
             files,
             status,
             change: Default::default(),
-            installed: None,
+            // (A copy's version is the launcher's own: nothing to ask git.)
+            installed: by_setup.then(copy::installed),
             unread: None,
             choices,
             choices_error: None,
@@ -256,6 +276,10 @@ impl Updates {
     /// Reads which version is installed, on a thread.
     fn read_installed(&mut self) {
         let Ok(dir) = self.checkout.clone() else { return };
+        if self.by_setup {
+            (self.installed, self.unread) = (Some(copy::installed()), None);
+            return;
+        }
         // Shares the channel with nothing: its own, taken in by the same loop below once it is the only job.
         if self.channel.is_some() {
             return;
@@ -272,6 +296,15 @@ impl Updates {
         }
         let follow = settings.updates.follow;
         self.status = Status::Checking;
+        if self.by_setup {
+            // (Releases whichever is followed: a setup program is made for a release only.)
+            let web = self.web;
+            self.spawn(move |tx| {
+                let _ = tx.send(Message::Installed(Ok(copy::installed())));
+                let _ = tx.send(Message::Checked(follow, copy::check(&web)));
+            });
+            return;
+        }
         self.spawn(move |tx| {
             let git = Git::new(&dir);
             // First what is installed, which is worth showing also when GitHub cannot be reached.
@@ -303,16 +336,20 @@ impl Updates {
         }
         self.reread_choices();
         let (choices, wanted) = (self.choices, self.wanted());
-        let plan = Updates::extracted(settings)
-            .and_then(|extracted| Plan::for_checkout(&dir, settings.updates.follow, settings_path, &extracted, &choices, &wanted))
-            .map(|mut plan| {
-                plan.resume = resume.clone();
-                if let Some(commands) = &self.commands_override {
-                    plan.commands = commands.clone();
-                    plan.programs.clear();
-                }
-                plan
-            });
+        // (A copy's setup program finds the game's files in the copy itself, where it put them.)
+        let plan = if self.by_setup {
+            Ok(Plan::for_copy(&dir, settings_path, &choices, &wanted))
+        } else {
+            Updates::extracted(settings).and_then(|extracted| Plan::for_checkout(&dir, settings.updates.follow, settings_path, &extracted, &choices, &wanted))
+        };
+        let plan = plan.map(|mut plan| {
+            plan.resume = resume.clone();
+            if let Some(commands) = &self.commands_override {
+                plan.commands = commands.clone();
+                plan.programs.clear();
+            }
+            plan
+        });
         let plan = match plan {
             Ok(plan) => plan,
             Err(error) => {
@@ -323,11 +360,16 @@ impl Updates {
         self.restart_at = None;
         self.restart_stopped = false;
         self.status = Status::Updating { progress: Progress::new(plan.no_hd), started: Instant::now() };
+        let web = self.by_setup.then_some(self.web);
         self.spawn(move |tx| {
             let report_to = tx.clone();
-            let result = update::run_update(&plan, &mut |progress| {
+            let mut report = |progress: &Progress| {
                 let _ = report_to.send(Message::Progress(progress.clone()));
-            });
+            };
+            let result = match &web {
+                Some(web) => copy::run_update(&plan, web, &mut report),
+                None => update::run_update(&plan, &mut report),
+            };
             let _ = tx.send(Message::Updated(result));
         });
     }
@@ -347,8 +389,10 @@ impl Updates {
             resume: None,
         };
         self.status = Status::GoingBack;
+        let by_setup = self.by_setup;
         self.spawn(move |tx| {
-            let _ = tx.send(Message::Undone(update::go_back_interrupted(&plan, &saved)));
+            let undone = if by_setup { copy::go_back(&plan, &saved) } else { update::go_back_interrupted(&plan, &saved) };
+            let _ = tx.send(Message::Undone(undone));
         });
     }
 
@@ -366,11 +410,16 @@ impl Updates {
                 }
                 // The player has chosen to follow the other kind of version meanwhile: the answer
                 // is not to the question they have now.
-                Ok(Message::Checked(asked, _)) if asked != follow => {
+                // (Not in a copy the setup program made: it is offered releases whichever is followed.)
+                Ok(Message::Checked(asked, _)) if asked != follow && !self.by_setup => {
                     self.status = Status::Idle;
                     self.want_check = true;
                 }
                 Ok(Message::Checked(_, Ok(checked))) => {
+                    self.installed_before = match (&self.checkout, &checked.found) {
+                        (Ok(copy), Found::Release { release, .. }) if self.by_setup => copy::installed_before(copy, &release.tag),
+                        _ => false,
+                    };
                     (self.installed, self.unread) = (Some(checked.installed.clone()), None);
                     self.status = Status::Checked(checked);
                 }
@@ -457,7 +506,7 @@ impl State {
             u.start_check(&settings);
         }
         // Found something, and allowed to install it by itself.
-        if settings.updates.install_by_itself && u.idle() && !pack_busy && matches!(&u.status, Status::Checked(_)) && u.available() && !scripted && settings.game.extracted_dir.is_some() {
+        if settings.updates.install_by_itself && u.idle() && !pack_busy && matches!(&u.status, Status::Checked(_)) && u.available() && !scripted && (u.by_setup || settings.game.extracted_dir.is_some()) && !u.installed_before {
             u.want_install = true;
         }
         if pack_busy && u.want_install {
@@ -530,6 +579,7 @@ pub fn pretend(updates: &mut Updates, name: &str) -> bool {
     if !updates.can_update() && name != "notcheckout" {
         updates.checkout = Ok(PathBuf::from("."));
     }
+    updates.by_setup = name == "copy";
     updates.status = match name {
         "uptodate" => checked(Found::UpToDate),
         "norelease" => checked(Found::NoRelease),
@@ -562,6 +612,12 @@ pub fn pretend(updates: &mut Updates, name: &str) -> bool {
             updates.checkout = Err(UpdateError::NotCheckout);
             Status::Idle
         }
+        // A copy the setup program made, with a newer release out.
+        "copy" => {
+            updates.installed = Some(copy::installed());
+            let notes = ["The first update with new features since 1.0. It brings:", "", "- all four versions of the game, each in its own languages;", "- mods, installed from the launcher."].map(String::from).to_vec();
+            Status::Checked(Checked { installed: copy::installed(), found: Found::Release { release: Release { tag: "v9.0.0".into(), version: Version(9, 0, 0), commit: String::new() }, notes }, when: SystemTime::now() - Duration::from_secs(190) })
+        }
         _ => return false,
     };
     true
@@ -572,16 +628,18 @@ pub fn pretend(updates: &mut Updates, name: &str) -> bool {
 pub fn run_from_command_line(settings_path: &Path, install: bool) -> i32 {
     let settings = sb4_settings::Settings::load_or_default_from(settings_path);
     let exe = std::env::current_exe().unwrap_or_default();
-    let checkout = match git::own_checkout(&exe) {
-        Ok(dir) => dir,
+    let (checkout, by_setup) = match git::own_folder(&exe) {
+        Ok(found) => found,
         Err(error) => {
             println!("{}", error.plain());
             return 2;
         }
     };
+    let web = copy::Web::default();
     let git = Git::new(&checkout);
-    println!("Looking for updates ({})...", settings.updates.follow.label());
-    let checked = match git::check(&git, settings.updates.follow) {
+    // (A copy the setup program made is offered releases, whichever is followed.)
+    println!("Looking for updates ({})...", if by_setup { Follow::Releases.label() } else { settings.updates.follow.label() });
+    let checked = match if by_setup { copy::check(&web) } else { git::check(&git, settings.updates.follow) } {
         Ok(checked) => checked,
         Err(error) => {
             println!("{}", error.plain());
@@ -589,7 +647,11 @@ pub fn run_from_command_line(settings_path: &Path, install: bool) -> i32 {
         }
     };
     let now = checked.installed.version();
-    println!("Installed: {now} ({} {}, {} change(s) after the release)", checked.installed.short, checked.installed.date, checked.installed.after);
+    if by_setup {
+        println!("Installed: {now} (by the setup program, in {})", checkout.display());
+    } else {
+        println!("Installed: {now} ({} {}, {} change(s) after the release)", checked.installed.short, checked.installed.date, checked.installed.after);
+    }
     match &checked.found {
         Found::UpToDate => {
             println!("Up to date.");
@@ -616,7 +678,11 @@ pub fn run_from_command_line(settings_path: &Path, install: bool) -> i32 {
     }
     let choices = Choices::read(&checkout);
     let wanted = choices.wanted(&checkout, choices.dlss.is_none() && sb4_hd::choices::nvidia_card());
-    let plan = Updates::extracted(&settings).and_then(|extracted| Plan::for_checkout(&checkout, settings.updates.follow, settings_path, &extracted, &choices, &wanted));
+    let plan = if by_setup {
+        Ok(Plan::for_copy(&checkout, settings_path, &choices, &wanted))
+    } else {
+        Updates::extracted(&settings).and_then(|extracted| Plan::for_checkout(&checkout, settings.updates.follow, settings_path, &extracted, &choices, &wanted))
+    };
     let plan = match plan {
         Ok(plan) => plan,
         Err(error) => {
@@ -626,7 +692,7 @@ pub fn run_from_command_line(settings_path: &Path, install: bool) -> i32 {
     };
     let started = Instant::now();
     let mut shown = (0, String::new(), String::new());
-    let result = update::run_update(&plan, &mut |progress| {
+    let mut report = |progress: &Progress| {
         let now = (progress.step, progress.what.clone(), progress.news.clone());
         if now != shown {
             if now.0 != shown.0 || now.1 != shown.1 {
@@ -634,7 +700,8 @@ pub fn run_from_command_line(settings_path: &Path, install: bool) -> i32 {
             }
             shown = now;
         }
-    });
+    };
+    let result = if by_setup { copy::run_update(&plan, &web, &mut report) } else { update::run_update(&plan, &mut report) };
     match result {
         Ok(done) => {
             println!("Updated to {} in {}. Restart the launcher.", done.label, logic::duration_words(done.seconds));
@@ -993,9 +1060,95 @@ mod tests {
     #[test]
     fn every_pretended_status_can_be_shown() {
         let mut u = Updates::new(&std::env::temp_dir().join("sb4-updates-pretend").join("settings.toml"));
-        for name in ["uptodate", "norelease", "available", "changes", "checking", "updating", "done", "failed", "offline", "signin", "interrupted", "notcheckout"] {
+        for name in ["uptodate", "norelease", "available", "changes", "checking", "updating", "done", "failed", "offline", "signin", "interrupted", "notcheckout", "copy"] {
             assert!(pretend(&mut u, name), "{name}");
+            assert_eq!(u.by_setup, name == "copy", "{name}");
         }
         assert!(!pretend(&mut u, "nonsense"));
+    }
+
+    /// A state whose launcher is in a copy the setup program made, at `f`'s root, and whose
+    /// GitHub is the made-up `web`.
+    fn copy_state(f: &Fixture, web: copy::Web) -> State {
+        let mut state = state_for(f);
+        let copy = f.root.join("FaceShip");
+        std::fs::create_dir_all(copy.join("target").join("release")).unwrap();
+        state.updates.checkout = Ok(copy);
+        state.updates.by_setup = true;
+        state.updates.web = web;
+        state.updates.installed = Some(copy::installed());
+        // (What it would install is offered, not installed by itself, until the test says so.)
+        state.settings.updates.install_by_itself = false;
+        state
+    }
+
+    #[test]
+    fn a_copy_the_setup_program_made_finds_a_release_and_installs_it() {
+        if copy::setup_name(copy::testing::NEWER).is_none() || cfg!(target_os = "macos") {
+            return;
+        }
+        let f = Fixture::new("tick-copy");
+        let mut state = copy_state(&f, copy::testing::web());
+        let mut now = 0.0;
+        // The start looks by itself, as in a checkout, and offers what it finds.
+        state.tick_updates(now, false, false);
+        assert!(matches!(state.updates.status, Status::Checking), "{:?}", state.updates.status);
+        settle(&mut state, &mut now);
+        assert_eq!(state.updates.new_version().as_deref(), Some(copy::testing::NEWER));
+        assert_eq!(state.updates.home_line(now), Some((false, format!("Update {} is available", copy::testing::NEWER))));
+        assert_eq!(state.updates.installed.as_ref().and_then(|i| i.tag.clone()), Some(copy::tag_of(copy::own_version())));
+        // No game folder is asked for: the setup program finds the game's files in the copy.
+        assert!(state.settings.game.extracted_dir.is_none());
+        state.updates.commands_override = Some(vec![fake_command(&f.root, 0)]);
+        state.updates.want_install = true;
+        settle(&mut state, &mut now);
+        match &state.updates.status {
+            Status::Done(done) => assert_eq!(done.label, copy::testing::NEWER),
+            other => panic!("{other:?}"),
+        }
+        assert!(!state.updates.files.state.exists());
+    }
+
+    #[test]
+    fn a_copy_installs_by_itself_when_allowed_and_says_why_it_could_not_look() {
+        if copy::setup_name(copy::testing::NEWER).is_none() || cfg!(target_os = "macos") {
+            return;
+        }
+        let f = Fixture::new("tick-copy-self");
+        let mut state = copy_state(&f, copy::testing::web());
+        state.settings.updates.install_by_itself = true;
+        state.updates.commands_override = Some(vec![fake_command(&f.root, 0)]);
+        let mut now = 0.0;
+        settle(&mut state, &mut now);
+        // Found and installed in one go, with no game folder chosen in the settings.
+        settle(&mut state, &mut now);
+        assert!(matches!(&state.updates.status, Status::Done(done) if done.label == copy::testing::NEWER), "{:?}", state.updates.status);
+        // The launcher that starts next is still this version (here always; out there, where a
+        // release's programs do not say its number): the release is offered, and not installed
+        // by itself again, which would go on at every start.
+        let mut state = copy_state(&f, copy::testing::web());
+        state.settings.updates.install_by_itself = true;
+        state.updates.commands_override = Some(vec![fake_command(&f.root, 0)]);
+        settle(&mut state, &mut now);
+        settle(&mut state, &mut now);
+        assert!(state.updates.installed_before && state.updates.available(), "{:?}", state.updates.status);
+        assert!(matches!(state.updates.status, Status::Checked(_)), "{:?}", state.updates.status);
+        // Asked for by hand, it is installed again.
+        state.updates.want_install = true;
+        settle(&mut state, &mut now);
+        assert!(matches!(&state.updates.status, Status::Done(done) if done.label == copy::testing::NEWER), "{:?}", state.updates.status);
+        // GitHub out of reach: said, and nothing offered.
+        let f = Fixture::new("tick-copy-away");
+        let mut state = copy_state(&f, copy::testing::web_out_of_reach());
+        state.updates.want_check = true;
+        settle(&mut state, &mut now);
+        assert!(matches!(state.updates.status, Status::CheckFailed(UpdateError::NoNetwork)), "{:?}", state.updates.status);
+        assert!(!state.updates.available() && state.updates.can_update());
+        // Nothing newer: up to date.
+        let f = Fixture::new("tick-copy-same");
+        let mut state = copy_state(&f, copy::testing::web_with_an_old_release());
+        state.updates.want_check = true;
+        settle(&mut state, &mut now);
+        assert!(matches!(&state.updates.status, Status::Checked(Checked { found: Found::UpToDate, .. })), "{:?}", state.updates.status);
     }
 }

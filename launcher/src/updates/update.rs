@@ -182,7 +182,7 @@ impl Saved {
         toml::from_str(&std::fs::read_to_string(path).ok()?).ok()
     }
 
-    fn write(&self, path: &Path) {
+    pub(super) fn write(&self, path: &Path) {
         if let Ok(text) = toml::to_string_pretty(self) {
             let _ = std::fs::write(path, text);
         }
@@ -425,6 +425,7 @@ fn msvc_twin_of(verbose: &str) -> Option<String> {
 /// Everything an update needs to know.
 #[derive(Clone)]
 pub struct Plan {
+    /// The folder that is updated: a checkout, or a copy the setup program made.
     pub checkout: PathBuf,
     pub follow: Follow,
     pub files: Files,
@@ -498,6 +499,57 @@ impl Plan {
             running: |exe| crate::saves::process_running(exe).is_some(),
             resume: None,
         })
+    }
+
+    /// The plan for a copy the setup program made, in the folder `root`: the newer release's setup
+    /// program is run on it with its questions answered (see [`super::copy`]), told the same
+    /// choices as the build command is in a checkout. Which program that is, is known once it
+    /// has been downloaded: its command has no program until then.
+    ///
+    /// Nothing but the programs is touched outside the folder: the shortcuts, the Steam entry
+    /// and the desktop's menu entry stay as the player has them.
+    pub fn for_copy(root: &Path, settings: &Path, choices: &Choices, wanted: &Wanted) -> Plan {
+        let release = root.join("target").join("release");
+        // (The setup program finds Rust itself, and installs or renews it where it has to; told
+        // of the Cargo found here, it builds with the one the launcher would.)
+        let mut env = match git::find_cargo() {
+            Some(cargo) => cargo_env(&cargo, root),
+            None => vec![("CARGO_TERM_COLOR".to_string(), "never".to_string()), ("CARGO_TERM_PROGRESS_WHEN".to_string(), "never".to_string())],
+        };
+        #[cfg(target_os = "macos")]
+        if std::env::current_exe().is_ok_and(|exe| sb4_settings::app_bundle(&exe).is_some()) {
+            env.push(("SB4_APP_REQUIRED".to_string(), "1".to_string()));
+        }
+        // `--yes` lets the setup program renew what it installed itself (Rust, its own toolchain
+        // and libraries); what the system's administrator has to allow (a password for the
+        // system's packages, Windows' question for Microsoft's tools, Apple's installer) is not
+        // for a run nobody may be watching, which an update that installs by itself is.
+        env.push(("SB4_NO_ADMIN".to_string(), "1".to_string()));
+        let mut args: Vec<OsString> = ["setup", "--yes", "--no-start", "--no-shortcuts", "--no-steam", "--no-desktop", "--out"].map(OsString::from).to_vec();
+        args.push(root.as_os_str().to_os_string());
+        for part in Part::ALL {
+            if let Some(on) = choices.get(part) {
+                args.push(format!("--{}{}", if on { "" } else { "no-" }, part.id()).into());
+            }
+        }
+        let setup = BuildCommand { program: PathBuf::new(), args, dir: root.to_path_buf(), env, step: Some((3, "Running the setup program".into())) };
+        let mut programs = logic::program_files(&release, "sb4-launcher");
+        programs.extend(logic::program_files(&release, "sb4"));
+        let game = logic::program_files(&root.join("game").join("target").join("release"), "sb4-game");
+        let game_exe = game[0].clone();
+        programs.extend(game);
+        Plan {
+            checkout: root.to_path_buf(),
+            follow: Follow::Releases,
+            files: Files::beside(settings),
+            no_hd: !wanted.hd,
+            commands: vec![setup],
+            programs,
+            in_use: logic::is_running,
+            game: game_exe,
+            running: |exe| crate::saves::process_running(exe).is_some(),
+            resume: None,
+        }
     }
 
     /// The folders programs are built into, where leftovers of an update are looked for.
@@ -675,7 +727,7 @@ pub(super) fn short_line(text: &str) -> String {
 
 /// Keeps in the saved state which programs were moved aside: the way back, also for the next
 /// start should this launcher be ended now.
-fn note_asides(plan: &Plan, saved: &mut Saved, moved: Vec<Aside>, log: &mut Log) {
+pub(super) fn note_asides(plan: &Plan, saved: &mut Saved, moved: Vec<Aside>, log: &mut Log) {
     for aside in &moved {
         log.line(&format!("moved aside: {} -> {}", aside.original.display(), aside.aside.display()));
     }
@@ -708,7 +760,19 @@ fn apply(
     }
     git::move_to(git, target)?;
     log.line(&format!("now at {target}"));
+    run_commands(plan, &plan.commands, saved, log, progress, report)
+}
 
+/// Runs the build's programs in turn, stopping at the first that fails. Returns what the build
+/// could not do though the rest of it went through.
+pub(super) fn run_commands(
+    plan: &Plan,
+    commands: &[BuildCommand],
+    saved: &mut Saved,
+    log: &mut Log,
+    progress: &mut Progress,
+    report: &mut dyn FnMut(&Progress),
+) -> Result<Option<String>, UpdateError> {
     // The game's program files, which are moved aside too when the game is started meanwhile, from
     // the old program: else the new one could not be put in its place.
     let of_the_game: Vec<&PathBuf> = plan.programs.iter().filter(|p| plan.game.parent().is_some_and(|dir| p.starts_with(dir))).collect();
@@ -727,7 +791,7 @@ fn apply(
     };
     let job = Job::new();
     let mut note = None;
-    for command in &plan.commands {
+    for command in commands {
         if let Some((number, what)) = &command.step {
             progress.at(*number, what);
             report(progress);

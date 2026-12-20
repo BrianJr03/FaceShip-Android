@@ -34,10 +34,13 @@ sb4-launcher [options]: the FaceShip launcher
                                  program's icon the next time the game is built (a .png
                                  beside the game, sb4-game.png, is its window's icon on Linux)
 
-  --check-updates                ask GitHub (through git) for a new version and say what was found
-  --install-update               the same, and then install it as the Updates screen does: get the
-                                 new source into this checkout and build it with `sb4 build`,
-                                 printing each step (needs the extracted game folder in the settings)
+  --check-updates                ask GitHub for a new version and say what was found (through git
+                                 in a checkout; its releases, in a copy the setup program made)
+  --install-update               the same, and then install it as the Updates screen does, printing
+                                 each step: in a checkout, get the new source and build it with
+                                 `sb4 build` (needs the extracted game folder in the settings); in
+                                 a copy the setup program made, download the new release's setup
+                                 program, check it, and run it on the copy
 
 Options for timing the launcher's frames (development):
   --frame-log <file.csv>         write each frame's time to this file: seconds since the start,

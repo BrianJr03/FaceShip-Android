@@ -2188,6 +2188,82 @@ the monitor the fireballs of Bowser's lava level still flickered.
   Cove standing with the game's own denoiser, 63 to 98: that is the level's own spread from one
   run to the next (run again, the build before gave 100 and this one 106).
 
+### Seventeenth pass (20 December 2026, evening): updates for a copy the setup program made
+
+A player who had installed with the setup program pressed Check for Updates and was told that
+the launcher was not inside a git checkout and could not update itself. That was the design
+(the launcher asked GitHub only through git, written while the project's page was private),
+and it left out everyone who installs the usual way.
+
+- **How it updates now** (`launcher/src/updates/copy.rs`; `git::own_folder` tells the kinds of
+  copy apart). The launcher of a setup-made copy asks GitHub's releases which is the newest
+  (the page is public: HTTPS, no git, no signing in, nothing about the player), compares it with
+  its own version, and shows the release page's notes as plain lines. Update downloads that
+  release's setup program for the system into `target/update`, keeps it only if its SHA-256 is
+  the one the release's `SHA256SUMS.txt` gives (and GitHub's digest, where given), moves the
+  programs in use aside and runs it as `setup --yes --no-start --no-shortcuts --no-steam
+  --no-desktop --out <the copy>` with the choices of the optional parts: the command the setup
+  program's own window and RecompLauncher's step already run, so nothing of the setup tool had
+  to change, and every release's setup program so far can be driven this way. Its output is the
+  update's progress; the lock, the log, the saved state, the programs moved aside, the question
+  on closing and the restart are the checkout's own (`update::run_commands`, split out of
+  `apply`). What could not be kept from a checkout: there is no older source to go back to. A
+  failure puts the old programs back and leaves the new source for the next try.
+- **What is trusted**: GitHub's answer about the project's repository over HTTPS, a file only
+  from that release's own download addresses (checked before and after GitHub's redirect), and
+  only with the checksum the release lists. That guards against a damaged or swapped download,
+  not against a release that is itself bad: nothing can, without signing.
+- **Tried for real** on Windows, in a copy an earlier setup trial had made
+  (`C:\dev\sb4-test\setup-test\v110`, 1.1.0, with its own settings folder): told it was 1.1.0
+  (`SB4_UPDATE_AS`), the launcher found v1.1.1 on GitHub with its notes, downloaded the published
+  setup program (its checksum the one uploaded), moved its own running program aside, and the
+  setup program wrote 79 files and built five steps: "Updated to v1.1.1" in 1 min 13 s, the
+  copy's source and both programs the new ones, and no state, lock, download or old program left.
+  GitHub answered 500 to the same question several times within a minute while this was tried
+  (with its own media type named in the request, not without): the launcher asks plainly, and
+  asks a server's error twice more. Then through the window, with *Install by Itself* on as it is
+  by default: it looked at its start, installed, and started again after its five seconds.
+- **Never twice by itself.** That second trial went round: the launcher that started again was
+  still told it was 1.1.0, found 1.1.1 again, and installed and restarted every ten seconds
+  until it was stopped (five or six times, each a download of the release's setup program). Out
+  there the new launcher is the new version and nothing goes round, but a release whose
+  programs did not say its number would do this to every copy at once. So an update that went
+  through notes which version installed which release (`target/update-installed.txt` in the
+  copy), and a launcher that is still that version is offered that release and does not
+  install it by itself again (`copy::installed_before`; Update Now still does).
+- **Nothing that waits for an administrator.** `--yes` agrees to everything the setup program
+  would install, and on Linux that is also the system's packages, through pkexec: a password
+  window in the middle of an update, where SDL 3 is the setup program's own copy and the
+  system has none (found by the review, in `plan_linux`). The launcher sets `SB4_NO_ADMIN` for
+  the setup program it runs, and from this release on setup then leaves what the system's
+  administrator has to allow (Linux's packages, Microsoft's build tools, Apple's command line
+  tools: `Ask::install_as_admin`) and goes on or stops as when the question is answered with
+  no. A variable and not a flag, because a setup program from before this release would stop
+  at a flag it does not know; such a one (1.1.1's and older) is never the newer release a
+  launcher with this code runs, but the trial above ran one.
+- **A review** (Sonnet agents: what is trusted, the steps and what they leave on disk, how it
+  sits in the launcher, the three systems; each finding checked by another) found nothing in
+  the checks of addresses and checksums, and six things elsewhere, all mended: the password
+  window; an update broken off and then gone on with while GitHub was out of reach put the old
+  programs back and forgot it was broken off, while saying nothing was changed (it now stays as
+  it was); it was said to go from the new version to itself; "Nothing was changed." twice; a
+  found release forgotten when Follow was pressed, though a copy is offered releases whichever
+  is followed; a release file gone from its page told as GitHub having nothing to answer; and
+  Go Back said to put the version from before back, where only the programs come back.
+  A second reading, of the mending, found that the update left broken off (after going on with
+  it had failed) lost its old programs to the next Update pressed in the same session, which
+  started afresh and cleared them away as leftovers: an update on record is now what any Update
+  goes on with (`run_update` reads the state itself). It also had the note of what was
+  installed moved from beside the settings into the copy, which two copies may share, and found
+  the setup tool's rule sound: every install that asks an administrator is behind it.
+- **Not tried**: on Linux, a real copy (its tests run under WSL, where the downloaded program
+  is made runnable and run as the plan's own command); on a Mac, anything (the unpacking of the
+  setup app with `ditto` type-checks on its own for the Mac, and the launcher's Mac build cannot
+  be checked on this PC); an update that needs a newer Rust installed on the way (the setup
+  program is told `--yes`, as its own window tells it); a setup program that honours
+  `SB4_NO_ADMIN` run by the launcher (there is none published before this release: the rule
+  has a test of its own in the setup tool).
+
 ## Graphics API
 
 The PC build renders with **Vulkan only**: no Direct3D, OpenGL or Metal path, and no API choice
@@ -4052,7 +4128,8 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   is gone), puts the game's files in `extracted/` (a second version's in `extracted-<ID>/`), builds
   as `sb4 build` does, makes Windows'
   shortcuts and starts the launcher (`tools/sb4/src/setup.rs`). Such a folder is not a git
-  checkout, so the launcher's updates do not reach it: a newer setup program updates it. The
+  checkout: a newer setup program updates it, which from 1.1.2 on its launcher fetches and runs
+  itself (see the seventeenth pass). The
   Windows and Linux setup programs are built on this PC (Linux's under WSL 1, Ubuntu 24.04, so it
   needs glibc 2.39 or newer), with the crates vendored and `--remap-path-prefix`, so that no
   folder of the PC that built them is in them; the macOS one by `.github/workflows/setup-macos.yml`,

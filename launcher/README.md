@@ -150,20 +150,23 @@ without gaps. The chosen track is remembered (`launcher.music_track`); Shuffle
 ## Updates
 
 The Updates screen keeps the launcher and the game up to date from the project's GitHub page.
-The page is private, so GitHub's web interface answers "not found" to anyone who is not signed
-in, and the launcher never talks to GitHub itself: it asks the **git program**, which on the
-player's PC is signed in through its own credential manager (Git Credential Manager), and what
-git can reach the launcher can reach. The launcher holds no password or token and never opens a
-sign-in of its own; git is told never to ask (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`),
-so a PC where git is not signed in gets a plain message instead of a prompt. Nothing about the
-player is sent: only "which versions exist".
+In a git checkout the launcher never talks to GitHub itself: it asks the **git program**, which
+on the player's PC is signed in through its own credential manager (Git Credential Manager)
+where it has to be, and what git can reach the launcher can reach. The launcher holds no
+password or token and never opens a sign-in of its own; git is told never to ask
+(`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`), so a PC where git cannot reach the page gets
+a plain message instead of a prompt. Nothing about the player is sent: only "which versions
+exist".
 
 An update cannot be a download, because the game's program holds code translated from the
-player's own disc. So an update gets the new **source** into the checkout the launcher runs from
+player's own disc. So an update gets the new **source** into the folder the launcher runs from
 and **builds it on this PC** with the project's own command, from the player's own game files.
-A launcher that is not inside a checkout of the project (no `game/`, `tools/sb4` and `.git`
-above its program) says so and does not offer updating: a folder the setup program made is
-updated by running a newer setup program (`tools/sb4/src/setup.rs`).
+Which folder that is, and how it is updated (`git::own_folder`): a git checkout of the project
+(`game/`, `tools/sb4` and `.git` above the launcher's program), through git, as below; a copy
+the setup program made (the same folders with setup's `.setup-files` and no `.git`), with a
+newer setup program, see "A copy the setup program made"; one RecompLauncher installed
+(`RECOMPLAUNCHER` set, or its `faceship-built.txt` beside the folder), by RecompLauncher; a
+launcher in none of these says so and does not offer updating.
 
 Releases are annotated git tags `vMAJOR.MINOR.PATCH` on `main`, the tag's message being the
 release's notes (shown in the window as rows). The newest is the highest number, not the last
@@ -223,6 +226,52 @@ and to, so that the next start shows "Continue Update" and "Go Back" (`git reset
 old programs back).
 
 On Home the glass plate shows one line while an update is there, being installed or ready.
+
+### A copy the setup program made
+
+Such a copy has the source and no git history (`updates/copy.rs`). The project's page is public,
+so its launcher asks GitHub itself, over HTTPS, with no git and no signing in: one question,
+which release is the newest (`api.github.com/repos/<repository>/releases/latest`), nothing about
+the player in it. A release newer than the launcher's own version is offered with its notes (the
+release page's text, its Markdown marks taken out). Only releases are followed, whatever
+*Follow* says: a setup program is made for a release.
+
+Installing is what a player does by hand, done for them, in the same steps and on the same
+screen as in a checkout:
+
+1. The release's setup program for this system (`FaceShip-Setup-<tag>-windows-x64.exe`,
+   `-linux-x86_64`, or `-macos-arm64.zip`) is downloaded into `target/update` of the copy. It is
+   taken only from that release's own downloads on GitHub (the address is checked before and
+   after GitHub's redirect, HTTPS only), and kept only if its SHA-256 is the one the release's
+   `SHA256SUMS.txt` gives, and GitHub's own digest of the file where it gives one. Anything else
+   is refused with nothing changed.
+2. The programs in use are moved aside, as in a checkout.
+3. The setup program is run on the copy with its questions answered: `setup --yes --no-start
+   --no-shortcuts --no-steam --no-desktop --out <the copy>`, with the choices of the optional
+   parts (`--hd`, `--no-dlss`, ...). It writes the new source over the old (removing what is
+   gone), finds the game's files in the copy, and builds as `sb4 build` does; what it prints is
+   the update's progress, and goes to `update.log`. Shortcuts, the Steam entry and the desktop's
+   menu entry are left as they are.
+4. On failure the old programs come back. The setup program writes the new source before it
+   builds, so that stays, and the next update builds it. On success the download is removed and
+   the launcher starts again as in a checkout.
+
+A launcher closed in the middle offers "Continue Update" and "Go Back" at its next start; Go
+Back puts the old programs back (there is no older source to go back to). No game folder has to
+be chosen in the settings.
+
+Two rules keep an update that installs by itself from being a nuisance. The setup program is
+started with `SB4_NO_ADMIN` set, and then installs nothing that the system's administrator has
+to allow (a password for Linux's packages, Windows' question for Microsoft's build tools,
+Apple's installer): it renews Rust and its own downloads, and for the rest goes on or stops
+with its own message, which says what to run by hand. And an update that went through is noted
+(`target/update-installed.txt` in the copy: which version installed which release): a launcher
+that is still the same version afterwards is offered that release again and does not install it
+by itself again, or it would at every start.
+
+`SB4_UPDATE_AS=<n.n.n>` makes the launcher take its copy for that version, to try an update
+without an older copy at hand; `--check-updates` and `--install-update` do the same work from a
+terminal.
 
 ### The HD texture pack
 

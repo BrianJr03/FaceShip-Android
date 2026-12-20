@@ -2,6 +2,7 @@
 //! copy. The launcher never holds a password or a token and never signs in by itself: git on
 //! the player's PC is signed in through its own credential manager, and what it can reach the
 //! launcher can reach. Nothing about the player is sent: only "which versions are there".
+//! (A copy the setup program made has no git history: [`super::copy`] asks GitHub's releases.)
 
 use super::logic::{self, Decision, Follow, Release, Remote};
 use std::path::{Path, PathBuf};
@@ -15,8 +16,10 @@ pub enum UpdateError {
     NoNetwork,
     NotSignedIn,
     TimedOut,
-    /// This launcher does not run from a checkout of the project.
+    /// This launcher runs from neither a checkout of the project nor a copy its setup program made.
     NotCheckout,
+    /// GitHub has nothing at the address asked: no release published yet, say.
+    NotFound,
     /// RecompLauncher started it (`RECOMPLAUNCHER` is set): it installs each release itself, and
     /// two updaters on one folder would fight.
     ByRecompLauncher,
@@ -47,7 +50,8 @@ impl UpdateError {
             Self::NoNetwork => "Could not reach GitHub. Check the internet connection, then check again.".into(),
             Self::NotSignedIn => "GitHub did not let git in. Sign in to GitHub in git, then check again.".into(),
             Self::TimedOut => "GitHub took too long to answer. Try again in a moment.".into(),
-            Self::NotCheckout => "This copy of the launcher is not inside a git checkout of the project, so it cannot update itself. To update it, run a newer FaceShip setup program.".into(),
+            Self::NotCheckout => "This copy of the launcher is in neither a folder the FaceShip setup program made nor a git checkout of the project, so it cannot update itself. To update it, run a newer FaceShip setup program.".into(),
+            Self::NotFound => "GitHub had nothing to answer with. Try again later.".into(),
             Self::NoOrigin => "This copy of the project has no GitHub address, so it cannot update itself.".into(),
             Self::ByRecompLauncher => "RecompLauncher keeps FaceShip up to date: it installs each new release itself.".into(),
             Self::CargoMissing => format!("Rust was not found on this {}, so the update cannot be built. Install it from rustup.rs, then try again.", this_computer()),
@@ -81,6 +85,21 @@ pub fn own_checkout(exe: &Path) -> Result<PathBuf, UpdateError> {
         return Err(UpdateError::ByRecompLauncher);
     }
     find_checkout(exe)
+}
+
+/// The folder this launcher updates, and whether it is a copy the setup program made (updated
+/// with a newer setup program, see [`super::copy`]) and not a checkout (updated through git).
+/// None when RecompLauncher started it or had the copy made: it installs each release itself.
+pub fn own_folder(exe: &Path) -> Result<(PathBuf, bool), UpdateError> {
+    match own_checkout(exe) {
+        Ok(checkout) => Ok((checkout, false)),
+        Err(UpdateError::NotCheckout) => match super::copy::find_copy(exe) {
+            Some(copy) if super::copy::recomplaunchers(&copy) => Err(UpdateError::ByRecompLauncher),
+            Some(copy) => Ok((copy, true)),
+            None => Err(UpdateError::NotCheckout),
+        },
+        Err(error) => Err(error),
+    }
 }
 
 /// Which problem a failed git command's message is about.
@@ -636,6 +655,7 @@ mod tests {
             UpdateError::NotSignedIn,
             UpdateError::TimedOut,
             UpdateError::NotCheckout,
+            UpdateError::NotFound,
             UpdateError::NoOrigin,
             UpdateError::ByRecompLauncher,
             UpdateError::CargoMissing,

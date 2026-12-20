@@ -134,8 +134,9 @@ impl State {
                     let all = UpdateFollow::ALL;
                     let at = all.iter().position(|f| *f == self.settings.updates.follow).unwrap_or(0);
                     self.settings.updates.follow = all[(at + 1) % all.len()];
-                    // What was found was for the other kind of version.
-                    if matches!(self.updates.status, Status::Checked(_) | Status::CheckFailed(_)) {
+                    // What was found was for the other kind of version. (Not in a copy the setup
+                    // program made, which is offered releases whichever is followed.)
+                    if !self.updates.by_setup && matches!(self.updates.status, Status::Checked(_) | Status::CheckFailed(_)) {
                         self.updates.status = Status::Idle;
                     }
                 }
@@ -207,7 +208,12 @@ impl State {
             None => (format!("v{}", env!("CARGO_PKG_VERSION")), "Not known: not in a checkout".to_string()),
         };
         pair(ui, cx, rows, "Version", &version, color::TEXT);
-        pair(ui, cx, rows, "Commit", &commit, color::TEXT);
+        if u.by_setup {
+            // A copy the setup program made is of a release, and has no commit to name.
+            pair(ui, cx, rows, "Installed by", "FaceShip's setup program", color::TEXT);
+        } else {
+            pair(ui, cx, rows, "Commit", &commit, color::TEXT);
+        }
         rows.space(8.0);
         self.version_rows(ui, cx, rows);
 
@@ -229,10 +235,17 @@ impl State {
         pair(ui, cx, rows, "Follow", settings.follow.label(), color::TEXT);
         let follow = match settings.follow {
             UpdateFollow::Releases => "Only numbered releases are offered.",
+            // (A setup program is made for a release only.)
+            UpdateFollow::Nightly if u.by_setup => "This copy was made by the setup program, which updates it: only numbered releases are offered here. The newest work before a release needs a git checkout.",
             UpdateFollow::Nightly => "The newest work is offered as soon as it lands, before it is in a release.",
         };
         wrapped(ui, cx, rows, follow, color::DIM);
-        wrapped(ui, cx, rows, "Nothing about you is sent: the launcher only asks GitHub, through git, which versions exist.", color::FAINT);
+        let sent = if u.by_setup {
+            "Nothing about you is sent: the launcher only asks GitHub which release is the newest, and downloads that release's setup program from it."
+        } else {
+            "Nothing about you is sent: the launcher only asks GitHub, through git, which versions exist."
+        };
+        wrapped(ui, cx, rows, sent, color::FAINT);
         if u.can_update() {
             rows.space(8.0);
             rows.heading(ui, cx, "What an update builds");
@@ -471,7 +484,13 @@ impl State {
             }
             Status::Interrupted(saved) => {
                 pair(ui, cx, rows, "Broken off", &format!("an update to {}", saved.label()), color::ORANGE_DEEP);
-                wrapped(ui, cx, rows, "The launcher was closed while it was being installed. Continue Update carries on from there; Go Back puts the version from before back.", color::TEXT);
+                let back = if u.by_setup {
+                    // (The setup program had written the new source already; there is no older one to put back.)
+                    "Go Back puts the programs from before back; the new source stays, and the next update builds it."
+                } else {
+                    "Go Back puts the version from before back."
+                };
+                wrapped(ui, cx, rows, &format!("The launcher was closed while it was being installed. Continue Update carries on from there; {back}"), color::TEXT);
             }
         }
     }
@@ -479,7 +498,18 @@ impl State {
     fn install_hint(&self, ui: &Ui, cx: &Cx, rows: &mut Rows) {
         rows.space(4.0);
         let computer = super::git::this_computer();
-        let text = if self.settings.game.extracted_dir.is_none() {
+        let text = if self.updates.by_setup {
+            // A copy the setup program made: what Update does there, said before it is done.
+            let how = format!("The launcher downloads this release's setup program from GitHub, checks it against the release's checksums, and runs it on this folder: it is built on this {computer} from your own game files, which takes a while, and you can keep playing meanwhile.");
+            if self.updates.installed_before {
+                // (Not by itself a second time: see `copy::installed_before`.)
+                format!("This launcher installed that release before and is still the version it was, so it is not installed by itself again. Choose Update Now to install it once more. {how}")
+            } else if self.settings.updates.install_by_itself {
+                format!("It is installed by itself. {how}")
+            } else {
+                format!("Choose Update Now to install it. {how}")
+            }
+        } else if self.settings.game.extracted_dir.is_none() {
             "To install it, first choose your extracted game folder on the Game Files screen: the update is built from your own game files.".to_string()
         } else if self.settings.updates.install_by_itself {
             format!("It is installed by itself. It is built on this {computer} from your own game files, which takes a while, and you can keep playing meanwhile.")
@@ -622,5 +652,24 @@ mod tests {
         assert_eq!(ago_words(190), "3 min ago");
         assert_eq!(ago_words(7300), "2 h ago");
         assert_eq!(ago_words(200_000), "2 days ago");
+    }
+
+    #[test]
+    fn a_copy_the_setup_program_made_is_offered_updates_and_one_from_nowhere_is_not() {
+        let dir = std::env::temp_dir().join(format!("sb4-updates-screen-{}", std::process::id()));
+        let mut state = State::new(dir.join("settings.toml"));
+        let line = |state: &State, act: Act| {
+            let (acts, items) = state.updates_menu();
+            items[acts.iter().position(|a| *a == act).unwrap()].enabled
+        };
+        assert!(crate::updates::pretend(&mut state.updates, "copy"));
+        assert_eq!(state.updates_headline(), "v9.0.0 is available");
+        assert!(line(&state, Act::Check) && line(&state, Act::Install));
+        // What an update builds can be chosen there too: the setup program is told the choices.
+        assert!(line(&state, Act::HdPack) && line(&state, Act::Dlss));
+        assert!(crate::updates::pretend(&mut state.updates, "notcheckout"));
+        assert_eq!(state.updates_headline(), "Can't update this copy");
+        assert!(!line(&state, Act::Check) && !line(&state, Act::Install));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

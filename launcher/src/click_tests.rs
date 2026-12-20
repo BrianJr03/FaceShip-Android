@@ -1046,10 +1046,24 @@ fn a_launcher_that_cannot_update_itself_only_says_so() {
     h.click(line(1));
     assert!(!h.state.updates.want_check && !h.state.updates.want_install, "no update is offered");
     // Every state of the window draws.
-    for name in ["uptodate", "norelease", "available", "changes", "checking", "updating", "done", "failed", "offline", "signin", "interrupted", "notcheckout"] {
+    for name in ["uptodate", "norelease", "available", "changes", "checking", "updating", "done", "failed", "offline", "signin", "interrupted", "notcheckout", "copy"] {
         assert!(crate::updates::pretend(&mut h.state.updates, name));
         assert!(h.frame(vec![]) > 0, "{name}");
     }
+}
+
+#[test]
+fn a_copy_the_setup_program_made_is_offered_its_update() {
+    let line = |i: usize| Id::new("updates_menu").with(i);
+    let mut h = updates_harness("updates-copy", "copy");
+    assert!(h.state.updates.by_setup && h.state.updates.can_update() && h.state.updates.available());
+    assert!(h.frame(vec![]) > 0);
+    // Both lines can be pressed, as in a checkout.
+    h.click(line(0));
+    assert!(h.state.updates.want_check);
+    h.state.updates.want_check = false;
+    h.click(line(1));
+    assert!(h.state.updates.want_install);
 }
 
 #[test]
@@ -2866,7 +2880,7 @@ fn sweep_states(h: &mut Harness) -> Vec<Short> {
     // Every state of updating, on its screen and on Home.
     for name in [
         "uptodate", "norelease", "available", "changes", "checking", "updating", "done", "failed", "offline", "signin",
-        "interrupted", "notcheckout",
+        "interrupted", "notcheckout", "copy",
     ] {
         reset(h);
         assert!(crate::updates::pretend(&mut h.state.updates, name));

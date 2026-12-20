@@ -3271,6 +3271,7 @@ dependencies = [
  "sb4-settings",
  "serde",
  "serde_json",
+ "sha2",
  "toml",
  "ureq",
  "windows-sys 0.59.0",

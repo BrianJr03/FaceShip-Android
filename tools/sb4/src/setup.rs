@@ -82,6 +82,11 @@ const LEFT_BY_SETUP: &[&str] = &[LOG, "toolchain", "sdl", ".cargo"];
 struct Ask {
     can: bool,
     agreed: bool,
+    /// Whether what was agreed to beforehand includes what the system's administrator then has
+    /// to allow (a password for the system's packages, Windows' question for Microsoft's tools,
+    /// Apple's installer). Not in a run the launcher makes to update a copy (it sets
+    /// `SB4_NO_ADMIN`): nobody may be there to answer, and nothing is to wait for them.
+    admin: bool,
 }
 
 impl Ask {
@@ -127,6 +132,18 @@ impl Ask {
                 _ => println!("Please answer y or n."),
             }
         }
+    }
+}
+
+impl Ask {
+    /// [`Ask::install`], for what the system's administrator then has to allow.
+    #[cfg_attr(not(any(windows, target_os = "linux", target_os = "macos")), allow(dead_code))]
+    fn install_as_admin(&self, question: &str) -> bool {
+        if self.agreed && !self.admin {
+            println!("{question} No: this run installs nothing that the system's administrator has to allow.");
+            return false;
+        }
+        self.install(question)
     }
 }
 
@@ -183,7 +200,7 @@ pub(crate) enum Install {
 
 /// Everything, as the module says. `alone` is a start with no arguments (a double-click).
 pub fn run(args: &Args, alone: bool) -> AnyResult<()> {
-    let ask = Ask { can: build::on_a_terminal(), agreed: args.flags.contains_key("yes") };
+    let ask = Ask { can: build::on_a_terminal(), agreed: args.flags.contains_key("yes"), admin: std::env::var_os("SB4_NO_ADMIN").is_none_or(|set| set.is_empty()) };
     println!("FaceShip {} setup", env!("CARGO_PKG_VERSION"));
     println!();
     say(
@@ -1108,7 +1125,7 @@ fn plan_installs(ask: &Ask) -> AnyResult<Needs> {
 /// (which agrees to them), and as RecompLauncher's setup step looks for what its licences cover:
 /// an error when something is missing that setup cannot install.
 pub(crate) fn planned_installs() -> AnyResult<Needs> {
-    plan_installs(&Ask { can: false, agreed: true })
+    plan_installs(&Ask { can: false, agreed: true, admin: true })
 }
 
 impl Needs {
@@ -1833,7 +1850,7 @@ fn plan_build_tools(ask: &Ask) -> AnyResult<Option<Install>> {
              them (\"Desktop development with C++\", a few GB). If it does not, Microsoft's installer of the Build Tools is \
              downloaded and adds them. Windows asks to let it make changes. {licence}"
         ));
-        if !ask.install("Add them now?") {
+        if !ask.install_as_admin("Add them now?") {
             return Err(cpp_by_hand().into());
         }
         return Ok(Some(Install::CppIntoVisualStudio { path, workload }));
@@ -1843,7 +1860,7 @@ fn plan_build_tools(ask: &Ask) -> AnyResult<Option<Install>> {
          Windows SDK, about 5 GB), free and installed by Windows' own winget, or by Microsoft's installer where winget is \
          not there; Windows asks to let the installer make changes. {licence}"
     ));
-    if !ask.install("Install them now?") {
+    if !ask.install_as_admin("Install them now?") {
         return Err(cpp_by_hand().into());
     }
     Ok(Some(Install::BuildTools))
@@ -1890,7 +1907,7 @@ fn plan_linux(ask: &Ask, needs: &mut Needs) -> AnyResult<()> {
         for (_, args) in &plan.packages {
             println!("  {}{}", if elevate == crate::linux::Elevate::Root { "" } else { "sudo " }, crate::linux::shell_line(args));
         }
-        if ask.install("Run those now? (your password is asked for when the work starts)") {
+        if ask.install_as_admin("Run those now? (your password is asked for when the work starts)") {
             needs.list.push(Install::Packages { commands: plan.packages.clone(), elevate });
         } else {
             say("The build goes on without them, and the game does not start until they are installed.");
@@ -1955,7 +1972,7 @@ fn plan_mac(ask: &Ask, needs: &mut Needs) -> AnyResult<()> {
         println!("Apple's command line tools: found.");
     } else {
         say("Apple's command line tools (the compiler and the linker) are needed. Setup starts their installer, which macOS shows in a window of its own: press Install there, agree to the licence, and wait. Setup goes on by itself when it is done.");
-        if !ask.install("Install them now?") {
+        if !ask.install_as_admin("Install them now?") {
             return Err("Apple's command line tools are needed: run `xcode-select --install` in Terminal, then run setup again".into());
         }
         needs.list.push(Install::AppleTools);
@@ -2243,6 +2260,19 @@ pub fn reopen_in_terminal() -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// A run that was agreed to beforehand installs what it can by itself; what the system's
+    /// administrator has to allow it leaves, where the launcher that started it said so.
+    #[test]
+    fn an_update_the_launcher_runs_installs_nothing_the_administrator_has_to_allow() {
+        let by_the_window = super::Ask { can: false, agreed: true, admin: true };
+        assert!(by_the_window.install("Update Rust now?") && by_the_window.install_as_admin("Run those now?"));
+        let by_the_launcher = super::Ask { can: false, agreed: true, admin: false };
+        assert!(by_the_launcher.install("Update Rust now?") && !by_the_launcher.install_as_admin("Run those now?"));
+        // Nobody there and nothing agreed to: nothing is installed either way.
+        let nobody = super::Ask { can: false, agreed: false, admin: true };
+        assert!(!nobody.install("Update Rust now?") && !nobody.install_as_admin("Run those now?"));
+    }
+
     /// The setup program of macOS is an app: "beside the program" is beside the app, where a
     /// player would put their disc image, not inside it.
     #[test]

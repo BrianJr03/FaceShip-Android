@@ -228,7 +228,8 @@ never downloaded; the internet is needed for Rust, the build's libraries and the
 If your image is encrypted and you have no key file, make an RVZ image of it with Dolphin (right-
 click the game, Convert File), which needs none.
 
-To update, run a newer setup program: it offers the folder it used last, and keeps your game's
+To update, choose Check for Updates on the launcher's Home (see [Updates](#updates)), or run a
+newer setup program yourself: it offers the folder it used last, and keeps your game's
 files, your choices and the HD pack. (Version 1.0.0 was called
 Starship: a copy in a folder named Starship is updated where it is.) To add or leave out an optional part, run it again and
 change them. `SHA256SUMS.txt` on the release lists the programs' checksums. The setup program is
@@ -609,12 +610,23 @@ game's log says so (`[mods] not applied: …`). [PLAN.md](PLAN.md), "Mods", has 
 
 ## Updates
 
-A copy made by the setup program is updated by running a newer setup program (its Updates screen
-says so); one RecompLauncher installed, by RecompLauncher. In a git checkout, the launcher looks for a new version as it starts (Settings, Updates). It
+The launcher looks for a new version as it starts (Home, Check for Updates has the settings).
+
+A copy made by the setup program follows releases. Its launcher asks GitHub which release is the
+newest, and installs one as you would by hand, with that release's own setup program: it
+downloads the program for your system, checks it against the release's `SHA256SUMS.txt`, and
+runs it on the copy with its questions answered. It is built on your PC from your own game
+files, you can keep playing meanwhile, and the launcher starts again when it is done. (Copies
+of 1.1.1 and earlier have no such launcher yet: run a newer setup program once.) A copy
+RecompLauncher installed is updated by RecompLauncher.
+
+In a git checkout, the launcher
 follows releases (`vMAJOR.MINOR.PATCH` tags on `main`, whose notes it shows), or every new commit
 of `main` if you choose nightly. An update fetches the new source into the checkout and builds it
 with `sb4 build` from your own game files, keeping your choices of the optional parts. The
 launcher holds no password or token: it goes through the git program, signed in as you are.
+
+Nothing about you is sent either way: only the question which versions exist.
 See [launcher/README.md](launcher/README.md), "Updates".
 
 ## Is it safe?
