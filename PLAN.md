@@ -4307,6 +4307,10 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   has, and one name would have stood for two builds. So the mended build has a version of its
   own, and 1.1.0's tag stays where it was, never a published release. Built with 1.1.0's
   scripts and vendored crates, in its folders (`C:\dev\sb4-test\release\v1.1.1`).
+  1.1.2 (the same day) has the launcher's updates for a copy the setup program made, and the
+  setup tool's `SB4_NO_ADMIN` (the seventeenth pass): the first release whose own later
+  releases reach such copies without their players' doing. Built the same way
+  (`C:\dev\sb4-test\release\v1.1.2`).
   What an update builds is chosen on the same screen (*HD Texture Pack*, *NVIDIA DLSS*) and kept in
   the checkout's `hd/choices.txt`, not in the settings (see "Build choices and build speed").
   Tried end to end on 15 Dec with a copy one commit behind a local copy of the repository

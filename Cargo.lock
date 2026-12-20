@@ -3106,7 +3106,7 @@ dependencies = [
 
 [[package]]
 name = "sb4"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "eframe",
  "libloading",
@@ -3129,11 +3129,11 @@ dependencies = [
 
 [[package]]
 name = "sb4-assets"
-version = "1.1.1"
+version = "1.1.2"
 
 [[package]]
 name = "sb4-audio"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "cpal",
  "sb4-runtime",
@@ -3142,7 +3142,7 @@ dependencies = [
 
 [[package]]
 name = "sb4-disc"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "bzip2",
  "liblzma",
@@ -3151,11 +3151,11 @@ dependencies = [
 
 [[package]]
 name = "sb4-dol"
-version = "1.1.1"
+version = "1.1.2"
 
 [[package]]
 name = "sb4-formats"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "sb4-assets",
  "sb4-hd",
@@ -3163,7 +3163,7 @@ dependencies = [
 
 [[package]]
 name = "sb4-gx"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "sb4-hd",
  "sb4-runtime",
@@ -3171,7 +3171,7 @@ dependencies = [
 
 [[package]]
 name = "sb4-hd"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "bcdec_rs",
  "crc32fast",
@@ -3182,7 +3182,7 @@ dependencies = [
 
 [[package]]
 name = "sb4-hw"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "libc",
  "objc2 0.6.5",
@@ -3199,7 +3199,7 @@ dependencies = [
 
 [[package]]
 name = "sb4-input"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "gilrs",
  "libloading",
@@ -3211,7 +3211,7 @@ dependencies = [
 
 [[package]]
 name = "sb4-interp"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "sb4-ppc",
  "sb4-runtime",
@@ -3219,7 +3219,7 @@ dependencies = [
 
 [[package]]
 name = "sb4-interp-check"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "sb4-dol",
  "sb4-interp",
@@ -3230,14 +3230,14 @@ dependencies = [
 
 [[package]]
 name = "sb4-j3d"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "sb4-assets",
 ]
 
 [[package]]
 name = "sb4-kits"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "sb4-hd",
  "sha1",
@@ -3248,7 +3248,7 @@ dependencies = [
 
 [[package]]
 name = "sb4-launcher"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "cpal",
  "eframe",
@@ -3281,7 +3281,7 @@ dependencies = [
 
 [[package]]
 name = "sb4-look"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "egui",
  "objc2 0.6.5",
@@ -3304,7 +3304,7 @@ dependencies = [
 
 [[package]]
 name = "sb4-perf"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
@@ -3312,15 +3312,15 @@ dependencies = [
 
 [[package]]
 name = "sb4-ppc"
-version = "1.1.1"
+version = "1.1.2"
 
 [[package]]
 name = "sb4-presence"
-version = "1.1.1"
+version = "1.1.2"
 
 [[package]]
 name = "sb4-recomp"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "sb4-dol",
  "sb4-ppc",
@@ -3328,7 +3328,7 @@ dependencies = [
 
 [[package]]
 name = "sb4-render"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "ash",
  "bytemuck",
@@ -3357,21 +3357,21 @@ dependencies = [
 
 [[package]]
 name = "sb4-runtime"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "sb4-sdl"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "libloading",
 ]
 
 [[package]]
 name = "sb4-settings"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "objc2-foundation 0.3.2",
  "serde",
@@ -3380,14 +3380,14 @@ dependencies = [
 
 [[package]]
 name = "sb4-shaders"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "naga 30.0.2",
 ]
 
 [[package]]
 name = "sb4-xr"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "ash",
  "libloading",

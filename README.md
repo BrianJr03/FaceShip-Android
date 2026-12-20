@@ -6,13 +6,14 @@ disc: the North American, European, Japanese or Asian version (see
 translated ahead of time into Rust and runs natively against a Rust reimplementation of the
 console: no emulator core, no interpreter, no JIT.
 
-**Version 1.1.1.** Windows is the main platform: the whole game has been played on it. The Linux
+**Version 1.1.2.** Windows is the main platform: the whole game has been played on it. The Linux
 and macOS ports are experimental: contributors have played on Linux, on the monitor and in a VR
-headset, and on a Mac the game has been run through most galaxies. 1.1.1
+headset, and on a Mac the game has been run through most galaxies. 1.1
 is the first update with new features since 1.0: all four versions of the game, mods, a real Wii
 Remote, two new ways to play in a VR headset (Immersive, and First person through Mario's eyes),
 path tracing that lights surfaces by what they are made of and runs much faster, AMD FSR on every
-system and Apple's MetalFX on a Mac, and many fixes (see [Status](#status)).
+system and Apple's MetalFX on a Mac, and many fixes (see [Status](#status)). From 1.1.2 on, a
+copy the setup program made updates itself from its launcher (see [Updates](#updates)).
 
 ## What it does
 
@@ -146,9 +147,9 @@ archive is not read (unpack it first, then give setup the disc image or folder t
 The simplest way is the setup program, one file that does everything. From the repository's
 Releases page, download the one for your system:
 
-- Windows 10 and 11: `FaceShip-Setup-v1.1.1-windows-x64.exe`
-- Linux, x86-64 (experimental): `FaceShip-Setup-v1.1.1-linux-x86_64`
-- macOS, Apple Silicon (experimental): `FaceShip-Setup-v1.1.1-macos-arm64.zip`
+- Windows 10 and 11: `FaceShip-Setup-v1.1.2-windows-x64.exe`
+- Linux, x86-64 (experimental): `FaceShip-Setup-v1.1.2-linux-x86_64`
+- macOS, Apple Silicon (experimental): `FaceShip-Setup-v1.1.2-macos-arm64.zip`
 
 Put your disc image (or extracted game folder) beside it, or leave it in your Downloads, Desktop
 or Documents folder, and start it:
@@ -156,7 +157,7 @@ or Documents folder, and start it:
 - **Windows:** double-click it. It is not signed, so Windows may say "Windows protected your
   PC": choose More info, then Run anyway.
 - **Linux:** allow it to run as a program (in the file manager's Properties, or
-  `chmod +x FaceShip-Setup-v1.1.1-linux-x86_64` in a terminal), then double-click it or start it
+  `chmod +x FaceShip-Setup-v1.1.2-linux-x86_64` in a terminal), then double-click it or start it
   from a terminal. Its window needs Vulkan; where none can open, it asks in a terminal instead.
   On a Steam Deck, do this in Desktop Mode (Steam button, Power, Switch to Desktop). Playing in
   Game Mode has not been tried.
@@ -234,7 +235,7 @@ files, your choices and the HD pack. (Version 1.0.0 was called
 Starship: a copy in a folder named Starship is updated where it is.) To add or leave out an optional part, run it again and
 change them. `SHA256SUMS.txt` on the release lists the programs' checksums. The setup program is
 `sb4` with the release's source in it, so it takes `sb4`'s commands too, from a terminal:
-`FaceShip-Setup-v1.1.1-windows-x64.exe setup <disc image> --out <folder>` asks its questions
+`FaceShip-Setup-v1.1.2-windows-x64.exe setup <disc image> --out <folder>` asks its questions
 there instead (`--common-key <file>`, `--no-shortcuts`, `--no-steam`, `--no-start`, `--yes` to agree to the
 installs beforehand, and `sb4 build`'s options also work). On Windows it is a windowed program,
 so start it with `start /wait` in cmd, or `Start-Process -Wait -NoNewWindow` in PowerShell, for
@@ -690,6 +691,8 @@ a crash of one graphics driver on Linux and gave the programs the name FaceShip;
 [its release notes](https://github.com/tangerineturtle1/Faceship/releases/tag/v1.0.1) say how far
 those repairs were tried.
 
+1.1.2 lets a copy the setup program made update itself from its launcher
+([its release notes](https://github.com/tangerineturtle1/Faceship/releases/tag/v1.1.2)).
 1.1.1 is the first update with new features since 1.0
 ([its release notes](https://github.com/tangerineturtle1/Faceship/releases/tag/v1.1.1) list them
 all; 1.1.0 was tagged the same day and not published: 1.1.1 is that with its headset wipes and
