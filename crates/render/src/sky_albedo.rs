@@ -26,21 +26,21 @@ pub(crate) struct SkyAlbedoPass {
 }
 
 impl SkyAlbedoPass {
-    pub(crate) fn new(d: &ash::Device) -> Result<SkyAlbedoPass, String> {
+    pub(crate) fn new(d: &ash::Device, cache: vk::PipelineCache) -> Result<SkyAlbedoPass, String> {
         let mut pass = SkyAlbedoPass {
             set_layout: vk::DescriptorSetLayout::null(),
             layout: vk::PipelineLayout::null(),
             shader: vk::ShaderModule::null(),
             pipeline: vk::Pipeline::null(),
         };
-        let made = pass.make(d);
+        let made = pass.make(d, cache);
         if made.is_err() {
             pass.destroy(d);
         }
         made.map(|()| pass)
     }
 
-    fn make(&mut self, d: &ash::Device) -> Result<(), String> {
+    fn make(&mut self, d: &ash::Device, cache: vk::PipelineCache) -> Result<(), String> {
         let compute = vk::ShaderStageFlags::COMPUTE;
         let binding = |n: u32, kind| vk::DescriptorSetLayoutBinding::default().binding(n).descriptor_type(kind).descriptor_count(1).stage_flags(compute);
         let bindings = [
@@ -60,7 +60,7 @@ impl SkyAlbedoPass {
         let stage = vk::PipelineShaderStageCreateInfo::default().stage(compute).module(self.shader).name(c"cs_sky_albedo");
         let info = vk::ComputePipelineCreateInfo::default().stage(stage).layout(self.layout);
         self.pipeline =
-            unsafe { d.create_compute_pipelines(vk::PipelineCache::null(), &[info], None) }.map_err(|(_, e)| format!("create the sky albedo's pipeline: {e}"))?[0];
+            unsafe { d.create_compute_pipelines(cache, &[info], None) }.map_err(|(_, e)| format!("create the sky albedo's pipeline: {e}"))?[0];
         Ok(())
     }
 

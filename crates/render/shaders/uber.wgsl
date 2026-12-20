@@ -2468,8 +2468,10 @@ fn traced_light(in: Varyings, a: vec4<i32>) -> vec4<i32> {
     diffuse = mix(diffuse, vec3<f32>(1.0), afar);
     specular *= 1.0 - afar;
     let lit = to_linear(vec3<f32>(a.rgb) / 255.0);
-    if (!lit0 && !lit1 && (pc.native_lod & 0x100000u) == 0u) {
-        // (What glows is not shaded: lava under a bridge went dark.)
+    if (!lit0 && !lit1 && (pc.native_lod & 0x100000u) == 0u && (pc.samples & 0x400u) != 0u) {
+        // (What glows is not shaded: lava under a bridge went dark. Only what flows, its
+        // textures moving over it, or is seen through: told by its colour alone, a machine's
+        // deck painted yellow took no shadow at all, as lava takes none.)
         diffuse = mix(diffuse, max(diffuse, vec3<f32>(1.0)), glows_by_color(lit));
     }
     let own = to_linear(vec3<f32>(b.rgb) / 255.0);

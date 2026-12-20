@@ -1778,7 +1778,7 @@ fn main() -> ExitCode {
         if options.headless {
             eprintln!("ctl: SB4_CTL needs the window: no commands are read with --headless");
         } else {
-            ctl::start(PathBuf::from(path), shown.clone());
+            ctl::start(PathBuf::from(path), shown.clone(), disc.clone());
         }
     }
 

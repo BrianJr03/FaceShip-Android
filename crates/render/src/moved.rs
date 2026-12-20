@@ -53,7 +53,7 @@ pub(crate) struct MovedPass {
 }
 
 impl MovedPass {
-    pub(crate) fn new(d: &ash::Device, format: vk::Format) -> Result<MovedPass, String> {
+    pub(crate) fn new(d: &ash::Device, cache: vk::PipelineCache, format: vk::Format) -> Result<MovedPass, String> {
         let mut pass = MovedPass {
             set_layout: vk::DescriptorSetLayout::null(),
             layout: vk::PipelineLayout::null(),
@@ -62,14 +62,14 @@ impl MovedPass {
             pipeline: vk::Pipeline::null(),
             format,
         };
-        let made = pass.make(d);
+        let made = pass.make(d, cache);
         if made.is_err() {
             pass.destroy(d);
         }
         made.map(|()| pass)
     }
 
-    fn make(&mut self, d: &ash::Device) -> Result<(), String> {
+    fn make(&mut self, d: &ash::Device, cache: vk::PipelineCache) -> Result<(), String> {
         let fragment = vk::ShaderStageFlags::FRAGMENT;
         let binding = |n: u32, kind| vk::DescriptorSetLayoutBinding::default().binding(n).descriptor_type(kind).descriptor_count(1).stage_flags(fragment);
         let bindings = [0, 1, 2, 3, 4, 5, 6, 7, 8].map(|n| binding(n, if n == 4 { vk::DescriptorType::SAMPLER } else { vk::DescriptorType::SAMPLED_IMAGE }));
@@ -117,7 +117,7 @@ impl MovedPass {
             .layout(self.layout)
             .push_next(&mut rendering);
         self.pipeline =
-            unsafe { d.create_graphics_pipelines(vk::PipelineCache::null(), &[info], None) }.map_err(|(_, e)| format!("create the moved picture's pipeline: {e}"))?[0];
+            unsafe { d.create_graphics_pipelines(cache, &[info], None) }.map_err(|(_, e)| format!("create the moved picture's pipeline: {e}"))?[0];
         Ok(())
     }
 

@@ -101,7 +101,9 @@ pub fn textures(root: &Path) -> Vec<(GameTexture, bool)> {
                 })
             })
             .collect();
-        handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
+        // (A thread that stopped stops the scan: taken for an empty list, its share of the game's
+        // files went missing from the pack with nothing said, and the pack was told whole.)
+        handles.into_iter().flat_map(|h| h.join().unwrap_or_else(|stopped| std::panic::resume_unwind(stopped))).collect()
     });
     per_file.into_iter().flatten().collect()
 }

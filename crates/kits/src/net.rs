@@ -59,7 +59,8 @@ fn explain(url: &str, error: &ureq::Error) -> String {
 
 /// What a failed write of `path` says: a full drive in plain words, with what to do.
 pub fn file_error(path: &Path, error: &std::io::Error) -> String {
-    let full = error.kind() == std::io::ErrorKind::StorageFull || matches!(error.raw_os_error(), Some(112 | 28));
+    // (112 is a full drive on Windows, 28 on Linux and macOS: each is another error on the other.)
+    let full = error.kind() == std::io::ErrorKind::StorageFull || error.raw_os_error() == Some(if cfg!(windows) { 112 } else { 28 });
     // (30 is a read-only drive on Linux and macOS; on Windows it is another error.)
     let read_only = cfg!(unix) && error.raw_os_error() == Some(30);
     if full {
@@ -175,8 +176,12 @@ mod tests {
 
     #[test]
     fn what_fails_is_told_with_what_to_do() {
-        let full = file_error(Path::new("hd/kits/a.part"), &std::io::Error::from_raw_os_error(112));
+        // (A full drive by this system's own number for it; the other system's is another error
+        // here, a host that is down on Linux, and is not told as a full drive.)
+        let (here, elsewhere) = if cfg!(windows) { (112, 28) } else { (28, 112) };
+        let full = file_error(Path::new("hd/kits/a.part"), &std::io::Error::from_raw_os_error(here));
         assert!(full.contains("no room left on the drive") && full.contains("free some space"), "{full}");
+        assert!(!file_error(Path::new("hd/kits/a.part"), &std::io::Error::from_raw_os_error(elsewhere)).contains("no room left"));
         assert_eq!(file_error(Path::new("x"), &std::io::Error::from(std::io::ErrorKind::NotFound)).starts_with("x: "), true);
         let denied = file_error(Path::new("/usr/x"), &std::io::Error::from(std::io::ErrorKind::PermissionDenied));
         assert!(denied.contains("not allowed to write") && denied.contains("home folder"), "{denied}");

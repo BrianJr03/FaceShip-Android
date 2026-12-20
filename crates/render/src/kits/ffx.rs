@@ -637,6 +637,11 @@ impl Ffx {
         let mut context: *mut c_void = std::ptr::null_mut();
         let code = unsafe { (self.create)(&mut context, &mut create.header, std::ptr::null()) };
         if code != RETURN_OK || context.is_null() || swapchain == vk::SwapchainKHR::null() {
+            // (A context made with no swapchain to it is let go of: each try anew, at a resize or
+            // a change of VSync, would have kept another, with its threads.)
+            if code == RETURN_OK && !context.is_null() {
+                self.destroy(Context { context: context as usize });
+            }
             return Err(format!("FSR frame generation's swapchain could not be made (FidelityFX code {code})"));
         }
         let mut context = Context { context: context as usize };

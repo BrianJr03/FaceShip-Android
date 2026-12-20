@@ -37,24 +37,32 @@ const MENU: [(PadButton, Nav); 6] = [
 #[derive(Default)]
 #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 pub struct Watch {
-    /// The gamepads as they were the frame before, by name.
-    before: Vec<(String, Pad)>,
+    /// The gamepads as they were the frame before: each by its name and which of that name it
+    /// is (two pads of one make have one name, and are two pads), with its axes that have been
+    /// at rest since the last binding came from them.
+    before: Vec<Was>,
     /// And as they are now.
     now: Vec<Connected>,
     /// The name of the one in use.
     active: Option<String>,
     /// Something bindable the player just did, waiting to be taken by a capture prompt.
     pressed: Option<GamepadBind>,
-    /// Axes that have been at rest since the last binding came from them.
-    rested: [bool; 6],
     /// Menu moves since the interface last asked.
     nav: Vec<Nav>,
+}
+
+/// A gamepad as it was the frame before (see [`Watch::before`]).
+struct Was {
+    name: String,
+    nth: usize,
+    pad: Pad,
+    rested: [bool; 6],
 }
 
 #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 impl Watch {
     pub fn new() -> Watch {
-        Watch { rested: [true; 6], ..Watch::default() }
+        Watch::default()
     }
 
     /// Takes the gamepads as they are this frame.
@@ -63,8 +71,15 @@ impl Watch {
         if self.active.as_ref().is_some_and(|name| !list.iter().any(|pad| &pad.name == name)) {
             self.active = None;
         }
-        for connected in &list {
-            let before = self.before.iter().find(|(name, _)| *name == connected.name).map(|(_, pad)| *pad).unwrap_or_default();
+        let mut next = Vec::with_capacity(list.len());
+        for (at, connected) in list.iter().enumerate() {
+            let nth = list[..at].iter().filter(|pad| pad.name == connected.name).count();
+            let was = self.before.iter().find(|was| was.name == connected.name && was.nth == nth);
+            // (A pad's first frame is where it starts from: a button held or a stick pushed as
+            // it is plugged in is no press. And each pad is told from its own frame before: two
+            // of one name, told from one, pressed again at every frame where one held a button.)
+            let before = was.map_or(connected.pad, |was| was.pad);
+            let mut rested = was.map_or([false; 6], |was| was.rested);
             let mut touched = false;
             for (button, nav) in MENU {
                 if connected.pad.button(button) && !before.button(button) {
@@ -72,7 +87,7 @@ impl Watch {
                     touched = true;
                 }
             }
-            if let Some(bind) = connected.pad.newly_pressed(&before, &mut self.rested, AXIS_REST_THRESHOLD, AXIS_BIND_THRESHOLD) {
+            if let Some(bind) = connected.pad.newly_pressed(&before, &mut rested, AXIS_REST_THRESHOLD, AXIS_BIND_THRESHOLD) {
                 self.pressed = Some(bind);
                 touched = true;
             }
@@ -80,8 +95,9 @@ impl Watch {
             if touched {
                 self.active = Some(connected.name.clone());
             }
+            next.push(Was { name: connected.name.clone(), nth, pad: connected.pad, rested });
         }
-        self.before = list.iter().map(|pad| (pad.name.clone(), pad.pad)).collect();
+        self.before = next;
         self.now = list;
         if self.active.is_none() {
             self.active = self.now.first().map(|pad| pad.name.clone());
@@ -316,6 +332,29 @@ mod tests {
         watch.update(vec![pushed(0.4)]);
         assert_eq!(watch.take_pressed(), None);
         assert_eq!(watch.stick(true), (0.4, 0.0));
+    }
+
+    #[test]
+    fn two_pads_of_one_name_are_two_pads_and_a_pad_plugged_in_held_is_no_press() {
+        let mut watch = Watch::new();
+        let (idle, held) = (|| pad("Pad", |_| {}), || pad("Pad", |p| p.set_button(PadButton::South, true)));
+        watch.update(vec![idle(), idle()]);
+        // The first holds A: pressed once, not again at every frame the second does not.
+        watch.update(vec![held(), idle()]);
+        assert_eq!(watch.take_nav(), [Nav::Select]);
+        assert_eq!(watch.take_pressed(), Some(GamepadBind::Button(PadButton::South)));
+        for _ in 0..3 {
+            watch.update(vec![held(), idle()]);
+        }
+        assert!(watch.take_nav().is_empty());
+        // A third plugged in with a button held and a stick pushed: where it starts from.
+        let third = || pad("Other", |p| {
+            p.set_button(PadButton::East, true);
+            p.set_axis(PadAxis::LeftStickX, 1.0);
+        });
+        watch.update(vec![held(), idle(), third()]);
+        watch.update(vec![held(), idle(), third()]);
+        assert!(watch.take_nav().is_empty() && watch.take_pressed().is_none());
     }
 
     #[test]

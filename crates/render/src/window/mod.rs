@@ -527,6 +527,12 @@ impl Menu {
     fn refresh(&mut self, vr: Option<&Vr>, renderer: &Renderer) {
         if let Some(read) = self.file.as_deref().and_then(|f| Settings::load_from(f).ok()) {
             self.settings = read;
+            // (With what is changed here and not written yet, a write that failed or waits its
+            // turn, laid over the file's: the menu opened on the file's alone showed the old
+            // value of a setting already in effect, and the next change dropped it for good.)
+            if let Some((before, after)) = &self.unsaved {
+                let _ = self.settings.apply_changes(before, after);
+            }
         }
         if let Some(vr) = vr {
             self.settings.vr = vr.settings.clone();
@@ -1362,6 +1368,10 @@ fn shutdown(code: i32) -> ! {
         // done is (see `Renderer::settle_for_exit`), beside the wait for a save the game is
         // writing, and the system takes the rest with the process.
         Some(mut app) if app.vr.is_none() && app.renderer.can_leave_to_exit() => {
+            // (A setting changed in the menu and not written yet, in the tenth of a second
+            // before its write or after one that failed, is written now: the menu's own end
+            // would have done it, and this way out never comes to it.)
+            app.menu.save(None);
             // The end the game sends its frames to goes, so the game does not wait for a frame to
             // be taken while it finishes what must not be cut off.
             app.frames = sync_channel(1).1;

@@ -10,6 +10,8 @@
 //! - `press FRAMES BUTTONS [HELD]`: FRAMES frames from now, BUTTONS (`A`, `A+B`, names as
 //!   `--press` takes them, `SPIN` only pressed once) pressed once, or held for HELD frames; a
 //!   hold ends without letting go of what a `--hold` still holds.
+//! - `stick X Y` and `point X Y` (from the first of them on, the player's own stick and pointer
+//!   are not read any more, as with `--stick` and `--point`):
 //! - `stick X Y`: the Nunchuk stick at X, Y (each from -1 to 1, y up) from the next frame on,
 //!   as `--stick` puts it; `stick 0 0` lets it go.
 //! - `point X Y`: the remote points at X, Y (each from -1 to 1, x right, y down), as `--point`.
@@ -83,6 +85,11 @@ fn parse(line: &str) -> Result<Command, String> {
                 [n] => number(n).and_then(|n| u32::try_from(n).ok()).filter(|&n| n > 0).ok_or_else(bad)?,
                 _ => return Err(bad()),
             };
+            // (A galaxy's name is letters, digits and underlines, and short: it goes on to the
+            // game as it is, which copies it onto its stack.)
+            if name.is_empty() || name.len() > 48 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                return Err(bad());
+            }
             Command::Stage(name.to_string(), scenario)
         }
         ("exit", []) => Command::Exit,
@@ -129,21 +136,34 @@ fn run(line: &str, shown: &Arc<AtomicU64>) {
                 }
             });
         }
+        // (From the first of these on, the stick and the pointer are the commands' alone, as
+        // with `--stick` and `--point`: with the window in front, the player's own devices
+        // were read in their place, and the commands did nothing but say they had.)
         Ok(Command::Stick(at)) => {
+            sb4_input::scripted_only();
             sb4_input::stick(at);
-            eprintln!("ctl: stick at {},{} from frame {now}", at[0], at[1]);
+            eprintln!("ctl: stick at {},{} from frame {now} (the stick and the pointer are the commands' from now on)", at[0], at[1]);
         }
         Ok(Command::Point(at)) => {
+            sb4_input::scripted_only();
             sb4_input::point(Some(at));
-            eprintln!("ctl: pointing at {},{} from frame {now}", at[0], at[1]);
+            eprintln!("ctl: pointing at {},{} from frame {now} (the stick and the pointer are the commands' from now on)", at[0], at[1]);
         }
         Ok(Command::Place(at)) => {
             crate::warp::place(now + 1, at);
             eprintln!("ctl: Mario to be put at {},{},{} at frame {}", at[0], at[1], at[2], now + 1);
         }
         Ok(Command::Stage(name, scenario)) => {
+            // (Checked against the disc as `--stage` is: asked for a galaxy or a scenario it
+            // does not have, the game stops.)
+            if let Some(Err(e)) = DISC.get().map(|disc| crate::warp::check_stage(disc, &name, scenario)) {
+                eprintln!("ctl: {e}");
+                return;
+            }
             crate::warp::request(&name, scenario, 0);
-            eprintln!("ctl: {name} scenario {scenario} asked for at frame {now}");
+            // (Said, as nothing else tells why nothing happens: `place` commands wait with it.)
+            let waits = if std::env::var_os("SB4_WARP_ANYWHERE").is_some() || std::env::var_os("SB4_STAGE_ANYWHERE").is_some() { "" } else { " (it waits for Mario to stand on Starship Mario, and `place` commands wait with it: SB4_WARP_ANYWHERE goes from any level)" };
+            eprintln!("ctl: {name} scenario {scenario} asked for at frame {now}{waits}");
         }
         Ok(Command::Exit) => {
             eprintln!("ctl: exit at frame {now}");
@@ -164,8 +184,13 @@ fn text_of(bytes: &[u8]) -> String {
     }
 }
 
-/// Reads commands from `path` on a thread of its own for as long as the game runs.
-pub fn start(path: PathBuf, shown: Arc<AtomicU64>) {
+/// The game's files, which a `stage` command's galaxy is looked for in.
+static DISC: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Reads commands from `path` on a thread of its own for as long as the game runs. `disc`: the
+/// game's files.
+pub fn start(path: PathBuf, shown: Arc<AtomicU64>, disc: PathBuf) {
+    let _ = DISC.set(disc);
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;

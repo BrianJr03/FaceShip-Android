@@ -107,6 +107,13 @@ impl Mem {
                 let rw = libc::PROT_READ | libc::PROT_WRITE;
                 let status = libc::mprotect(base.add(start as usize).cast(), size as usize, rw);
                 assert!(status == 0, "could not commit guest memory");
+                // Linux: large pages for it, where the system gives them to who asks (most do,
+                // and only to who asks). Every load and store of the game's code goes into these
+                // 88 MB, far more than a processor's table of small pages reaches. (Asked for,
+                // not needed: what the system answers is not looked at. Not measured on a PC of
+                // ours: the Linux here has no such pages.)
+                #[cfg(target_os = "linux")]
+                libc::madvise(base.add(start as usize).cast(), size as usize, libc::MADV_HUGEPAGE);
             }
             base
         };

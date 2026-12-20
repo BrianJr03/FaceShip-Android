@@ -804,10 +804,23 @@ impl Display {
     }
 }
 
+/// The window thread's sleeps end as exactly as the system's timers allow (by default a sleep
+/// may end 50 millionths of a second late, so that wakes can be gathered): it sleeps the last
+/// part of a millisecond before each frame is due.
+#[cfg(target_os = "linux")]
+fn exact_sleeps() {
+    // SAFETY: the call only sets how exactly the calling thread's sleeps end, in nanoseconds.
+    unsafe {
+        libc::prctl(libc::PR_SET_TIMERSLACK, 1 as libc::c_ulong);
+    }
+}
+
 fn run(vr: bool) -> ! {
     let api = api();
     let user = user_event();
     let mut event = Event::new();
+    #[cfg(target_os = "linux")]
+    exact_sleeps();
     if vr {
         run_vr(user);
     }
@@ -847,8 +860,11 @@ fn run(vr: bool) -> ! {
             None => unsafe { (api.wait_event_timeout)(&mut event, 1000) },
             // Whole milliseconds are waited for SDL's events; the rest by the loop itself.
             Some(wait) if wait >= Duration::from_millis(1) => unsafe { (api.wait_event_timeout)(&mut event, wait.as_millis().min(1000) as i32) },
+            // (Slept, not turned round the loop at full speed: each turn is a whole step of the
+            // menu and the window's state, for up to a millisecond before every frame. The
+            // thread's sleeps are as exact as the system's timers: see `exact_sleeps`.)
             Some(wait) if !wait.is_zero() => {
-                std::thread::yield_now();
+                std::thread::sleep(wait);
                 false
             }
             Some(_) => false,

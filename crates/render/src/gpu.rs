@@ -167,6 +167,13 @@ impl Allocator {
     }
 }
 
+impl Gpu {
+    /// The renderer's pipeline cache, or none (see `window_cache`).
+    pub(crate) fn pipeline_cache(&self) -> vk::PipelineCache {
+        vk::Handle::from_raw(self.window_cache.load(std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
 /// `VK_EXT_metal_objects`, which ash names no module for.
 const METAL_OBJECTS: &CStr = c"VK_EXT_metal_objects";
 
@@ -332,10 +339,15 @@ impl StagingAhead {
             return;
         }
         // One being made that is too small gives way to this one, which does for both frames.
-        let smaller = made.making.take();
+        // (Shared with the thread, not given to it: where no thread is to be had, the smaller
+        // one stays the one in the making, to be taken or given back as ever. Dropped with the
+        // thread's work, its buffer would never have been given back.)
+        let smaller = std::sync::Arc::new(std::sync::Mutex::new(made.making.take()));
+        let theirs = smaller.clone();
         let maker = self.maker.clone();
         let size = (bytes + self.extra.load(std::sync::atomic::Ordering::Relaxed)).next_power_of_two();
         let make = move || {
+            let smaller = theirs.lock().unwrap().take();
             if let Some((_, handle)) = smaller
                 && let Ok(Ok(mut buffer)) = handle.join()
             {
@@ -343,7 +355,10 @@ impl StagingAhead {
             }
             maker.create(size, vk::BufferUsageFlags::TRANSFER_SRC)
         };
-        made.making = std::thread::Builder::new().name("staging".into()).spawn(make).ok().map(|handle| (size, handle));
+        made.making = match std::thread::Builder::new().name("staging".into()).spawn(make) {
+            Ok(handle) => Some((size, handle)),
+            Err(_) => smaller.lock().unwrap().take(),
+        };
     }
 
     /// The buffer made ahead, once it is made, if it holds `bytes`.
@@ -1013,6 +1028,13 @@ pub struct Gpu {
     /// On a Mac, MoltenVK hands over the Metal objects behind Vulkan's (`VK_EXT_metal_objects`),
     /// and timeline semaphores are on: what MetalFX is run with ([`crate::metalfx`]).
     pub metal_objects: bool,
+    /// The renderer's pipeline cache (the one `pipelines.bin` keeps), as a raw handle, 0 before
+    /// there is one and once it is gone: what the upscaler's own passes are made with, so that
+    /// they are kept from one run to the next like the game's own pipelines. (Made with no
+    /// cache, the eight passes of the game's own FSR were compiled anew at every start and
+    /// every change of the picture's format: on a Mac, where the cache is all that keeps a
+    /// shader's translation to Metal, a wait each time.)
+    pub(crate) window_cache: std::sync::atomic::AtomicU64,
     pub memory: vk::PhysicalDeviceMemoryProperties,
     pub limits: vk::PhysicalDeviceLimits,
     /// Bits of a timestamp the graphics queue writes (0: it cannot).
@@ -1929,6 +1951,7 @@ impl Gpu {
             push_fn,
             present_wait,
             metal_objects,
+            window_cache: std::sync::atomic::AtomicU64::new(0),
             memory,
             limits: props.limits,
             timestamp_bits,

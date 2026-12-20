@@ -100,9 +100,13 @@ fn info_plist(version: &str, minimum: (u32, u32)) -> String {
         ("CFBundlePackageType", "<string>APPL</string>".to_string()),
         ("CFBundleShortVersionString", format!("<string>{version}</string>")),
         ("CFBundleVersion", format!("<string>{version}</string>")),
+        // (Game Mode asked for by name too, as macOS 14 names it; macOS 15's name is below. A
+        // key a system does not know is passed over.)
+        ("GCSupportsGameMode", "<true/>".to_string()),
         // The category is what makes macOS turn Game Mode on when the game is full screen.
         ("LSApplicationCategoryType", "<string>public.app-category.games</string>".to_string()),
         ("LSMinimumSystemVersion", format!("<string>{}.{}</string>", minimum.0, minimum.1)),
+        ("LSSupportsGameMode", "<true/>".to_string()),
         // Why the game uses Bluetooth, which macOS shows when it asks the player: without it,
         // macOS ends the program at its first Bluetooth call (a real Wii Remote is found and
         // talked to with those calls, `crates/input/src/wiimote/darwin.rs`).
@@ -325,6 +329,8 @@ mod tests {
             "<key>CFBundleVersion</key>\n\t<string>0.1.0</string>",
             "<key>LSApplicationCategoryType</key>\n\t<string>public.app-category.games</string>",
             "<key>LSMinimumSystemVersion</key>\n\t<string>14.2</string>",
+            "<key>LSSupportsGameMode</key>\n\t<true/>",
+            "<key>GCSupportsGameMode</key>\n\t<true/>",
             "<key>NSHighResolutionCapable</key>\n\t<true/>",
             "<key>NSBluetoothAlwaysUsageDescription</key>\n\t<string>FaceShip uses Bluetooth",
             "<key>NSSupportsAutomaticGraphicsSwitching</key>\n\t<true/>",

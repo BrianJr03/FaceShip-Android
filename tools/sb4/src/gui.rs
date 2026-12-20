@@ -686,6 +686,10 @@ impl Setup {
         self.header(ui, &format!("Setup {}: builds the game from your own copy", env!("CARGO_PKG_VERSION")));
 
         card(ui, "Your game", |ui| {
+            // (A file that is no copy of the game, dropped on the window where the folder has the
+            // game's files already, is let go of again: Install stayed off, with nothing to
+            // press that put it back.)
+            let mut use_folders = false;
             if self.game.is_none() && self.have_game {
                 let names: Vec<&str> = self.here.iter().map(|region| region.name()).collect();
                 status(ui, "✔", GOOD, &format!("Your game's files are in this folder already: {}.", names.join(" and ")));
@@ -710,8 +714,17 @@ impl Setup {
                             }
                         }
                     }
-                    GameState::Bad(e) => status(ui, "✖", BAD, e),
+                    GameState::Bad(e) => {
+                        status(ui, "✖", BAD, e);
+                        if self.have_game && ui.button("Use the files in this folder").clicked() {
+                            use_folders = true;
+                        }
+                    }
                 }
+            }
+            if use_folders {
+                (self.game, self.game_region) = (None, None);
+                (self.game_state, self.key) = (GameState::NotChosen, KeyState::NotNeeded);
             }
             if self.games.len() > 1 || (self.have_game && !self.games.is_empty()) {
                 let shown = match self.game.as_ref() {

@@ -687,7 +687,7 @@ impl Upscale {
                 let _ = unsafe { gpu.device.device_wait_idle() };
                 old.destroy(&gpu.device);
             }
-            self.between = Some(MovedPass::new(&gpu.device, output.format)?);
+            self.between = Some(MovedPass::new(&gpu.device, gpu.pipeline_cache(), output.format)?);
         }
         self.fit_moved(gpu, alloc, garbage)
     }
@@ -820,7 +820,15 @@ impl Upscale {
         let kit = self.uses_kit();
         let all = self.dumps_motion || kit && (src.offset != vk::Offset2D::default() || matches!(self.backend, Backend::MetalFx));
         let mask = all || kit && self.backend.mask_format() != REACTIVE_FORMAT;
-        [all || kit && kit_format(color_format) != color_format, all, all, mask]
+        [all || self.in_format(color_format) != color_format, all, all, mask]
+    }
+
+    /// The format an upscaler takes the picture drawn in: a kit's own (see [`kit_format`]), but
+    /// the render target's as it is for the game's own FSR passes, which read any format a
+    /// shader reads. (Given 16-bit floats like the kits, they had a copy of every HDR picture
+    /// made for them, the size it is drawn at, that told them nothing new.)
+    fn in_format(&self, color_format: vk::Format) -> vk::Format {
+        if self.uses_kit() && !matches!(self.backend, Backend::OwnFsr) { kit_format(color_format) } else { color_format }
     }
 
     /// A picture was stretched as the window's size was too new for a kit to be made for it: the
@@ -862,12 +870,12 @@ impl Upscale {
         let kit = self.uses_kit();
         if job.guides.is_some() && self.sky_albedo.is_none() {
             // (Without it, the sky is given as before: white, all of its colour light.)
-            match SkyAlbedoPass::new(&gpu.device) {
+            match SkyAlbedoPass::new(&gpu.device, gpu.pipeline_cache()) {
                 Ok(pass) => self.sky_albedo = Some(pass),
                 Err(e) => eprintln!("[render] DLSS Ray Reconstruction's sky albedo: {e}"),
             }
         }
-        let in_format = if kit { kit_format(color_format) } else { color_format };
+        let in_format = self.in_format(color_format);
         let mask_format = if kit { self.backend.mask_format() } else { REACTIVE_FORMAT };
         let mut remade = false;
         let copied = self.copied(color_format, job.src);
@@ -1020,7 +1028,7 @@ impl Upscale {
                     gpu.wait_idle().map_err(|e| format!("wait for the GPU: {e}"))?;
                 }
                 let Some(Engine::Xess(context)) = &mut self.engine else { unreachable!("an XeSS upscaler") };
-                xess.fit(context, input, output)
+                xess.fit(context, input, output, gpu.pipeline_cache())
             }
             #[cfg(target_os = "macos")]
             Backend::MetalFx => {

@@ -256,6 +256,8 @@ fn pane_share(frame: &Frame, draw: &Draw) -> f32 {
 
 /// Which cells of an 8 by 8 grid over its viewport a flat draw of a single quad or triangle
 /// covers the middles of, a bit each (row by row from bit 0); none for any other draw.
+// (What follows is the headset's and the path tracer's: a Mac has neither.)
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn pane_cells(frame: &Frame, draw: &Draw) -> u64 {
     let edge = |p: [f32; 2], q: [f32; 2], r: [f32; 2]| (q[0] - p[0]) * (r[1] - p[1]) - (r[0] - p[0]) * (q[1] - p[1]);
     let mut cells = 0;
@@ -277,6 +279,8 @@ fn pane_cells(frame: &Frame, draw: &Draw) -> u64 {
 }
 
 /// The most single quads in a row that a cover is looked for among ([`cover_draws`]).
+// (What follows is the headset's and the path tracer's: a Mac has neither.)
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 const COVER_RUN: usize = 8;
 
 /// VR's immersive view: the interface draws, by the kinds of [`Renderer::interface_kinds`], that
@@ -288,6 +292,8 @@ const COVER_RUN: usize = 8;
 /// A cover is single quads ([`pane_cells`]) over viewports that show at least half the picture,
 /// at most [`COVER_RUN`] of them drawn in a row, each needed for all of it to be covered: not the
 /// interface drawn before or after, such as the cursor over the wipe.
+// (What follows is the headset's and the path tracer's: a Mac has neither.)
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn cover_draws(frame: &Frame, kinds: &[u8]) -> Vec<usize> {
     let mut covers = Vec::new();
     let mut quads: Vec<(usize, u64)> = Vec::new();
@@ -1226,7 +1232,9 @@ pub(crate) enum Traced {
     /// (`made_of`: the tracer gives it its highlights too, by what it is made of: see
     /// `crate::materials`. The console's own, from a specular channel, are left out.)
     Lit { made_of: bool },
-    Relit { made_of: bool },
+    /// (`flows`: its textures move over it, as lava's do. Only such a surface is told to glow
+    /// by its colour, pixel by pixel: see uber.wgsl's `glows_by_color`.)
+    Relit { made_of: bool, flows: bool },
     /// Seen through (lit by the light traced for it, and given what it reflects), or, `reflects`,
     /// showing a copy of the screen (water, ice), given what it reflects alone.
     SeeThrough { lit: bool, reflects: bool },
@@ -1553,6 +1561,10 @@ const FROM_BELOW: f32 = 0.5;
 /// below the camera.
 const GLOW: u32 = 1 << 12;
 
+/// In what [`told_lights`] tells: where the number of the brightest light from afar that is no
+/// glow from below the camera starts (four bits, 8 for none).
+const OVER_SHIFT: u32 = 13;
+
 /// The lights of a draw's first colour channel that has lights, as pathtrace.wgsl's
 /// `direct_light` takes them, worked out here once for every ray that meets the draw: the
 /// brightest of those that light from afar (the one that casts shadows: its number, 8 for none)
@@ -1568,11 +1580,19 @@ const GLOW: u32 = 1 << 12;
 /// over for the brightest of the other lights, which then cast the shadows, the airship's hull
 /// lost the highlights of the planet's glow and came out a quarter darker than the game draws
 /// it: nothing stands under a ship to shade that light, and it is the one the hull is lit by.)
+///
+/// And, above [`GLOW`] ([`OVER_SHIFT`]), the brightest of the lights from afar that is no such
+/// glow (8 for none): the one that casts the shadows on what the game does not light, where the
+/// brightest of all is a glow (see pathtrace.wgsl's `direct_light`). A level's own surfaces have
+/// their light in their colours, and nothing of the glow's: with it as the only light to cast
+/// shadows, from under the floors, nothing that stood on a deck over a planet cast a shadow on
+/// it (the airships' decks, where the light from the side is the dimmer of the two).
 fn told_lights(blocks: &Blocks, consts: &[u32], blended: Option<&dyn Blend>, with_camera: &FastSet<[u32; 3]>) -> u32 {
     let channel = [0x0E, 0x0F].into_iter().filter_map(|at| xf_word(blocks, consts, blended, at)).find(|c| c & 2 != 0 && (c >> 2 & 15 | c >> 11 & 15) != 0);
-    let Some(c) = channel else { return 8 };
+    let Some(c) = channel else { return 8 | 8 << OVER_SHIFT };
     let mask = c >> 2 & 15 | (c >> 11 & 15) << 4;
     let (mut key, mut brightest, mut afar, mut glow) = (8u32, 0.0f32, 0u32, false);
+    let (mut over, mut brightest_over) = (8u32, 0.0f32);
     for i in 0..8 {
         let at = |k: u32| word_at(consts, blended, blocks.lights + i * 16 + k).unwrap_or(0);
         let f = |k: u32| f32::from_bits(at(k));
@@ -1580,14 +1600,19 @@ fn told_lights(blocks: &Blocks, consts: &[u32], blended: Option<&dyn Blend>, wit
         afar |= u32::from(far) << i;
         let colour = at(3);
         let y = ((colour >> 24) as f32 * 0.2126 + (colour >> 16 & 255) as f32 * 0.7152 + (colour >> 8 & 255) as f32 * 0.0722) / 255.0;
-        if mask & 1 << i != 0 && far && y > brightest {
-            (key, brightest) = (i, y);
+        if mask & 1 << i != 0 && far {
             let place = [at(10), at(11), at(12)];
             let [x, up, z] = place.map(f32::from_bits);
-            glow = with_camera.contains(&place) && up < -FROM_BELOW * (x * x + up * up + z * z).sqrt();
+            let from_below = with_camera.contains(&place) && up < -FROM_BELOW * (x * x + up * up + z * z).sqrt();
+            if y > brightest {
+                (key, brightest, glow) = (i, y, from_below);
+            }
+            if !from_below && y > brightest_over {
+                (over, brightest_over) = (i, y);
+            }
         }
     }
-    key | afar << 4 | if glow { GLOW } else { 0 }
+    key | afar << 4 | if glow { GLOW } else { 0 } | over << OVER_SHIFT
 }
 
 /// Whether an alpha test (its register, BP 0xF3) can drop a pixel: any but one that always
@@ -2811,6 +2836,9 @@ pub struct Renderer {
     /// With `timing`: the draws of a material since the last line, and those of them drawn with
     /// the generic pipeline, their own not yet made.
     material_draws: [u32; 2],
+    /// The game frame until which no picture has its interface left to be drawn over the upscaled
+    /// one (see `plan_split`): set where the upscaler then gave none.
+    split_held_off: u64,
     overlay: Overlay,
 }
 
@@ -3653,6 +3681,15 @@ impl Renderer {
         let gpu = Gpu::new(window, validation, host, &settings.gpu, backend.as_ref().and_then(upscale::Backend::needs), framegen.is_some())?;
         sb4_perf::milestone("Vulkan device made");
         let backend = backend.filter(|b| b.needs().is_none() || gpu.kit_ready);
+        // MetalFX where MoltenVK does not hand over its Metal objects (a setting saved on another
+        // Mac): drawn at the window's own size, not smaller and stretched for good.
+        let backend = backend.filter(|b| {
+            let without = matches!(b, upscale::Backend::MetalFx) && !gpu.metal_objects;
+            if without {
+                eprintln!("[render] MetalFX: this MoltenVK does not hand over its Metal objects: drawn without it");
+            }
+            !without
+        });
         // The port's own FSR on a card that cannot run it: drawn at the window's own size, as with a
         // kit that did not start (not smaller, and stretched).
         let backend = backend.filter(|b| match (b, crate::fsr3::runs_here(&gpu)) {
@@ -3891,6 +3928,7 @@ impl Renderer {
                 .map_err(vk_err("create pipeline cache"))
         };
         let cache = new_cache()?;
+        gpu.window_cache.store(vk::Handle::as_raw(cache), Ordering::Relaxed);
         sb4_perf::milestone("pipelines.bin read");
         let spec = match std::env::var("SB4_PIPELINES").as_deref() {
             Ok("wait") => SpecMode::Wait,
@@ -4172,6 +4210,7 @@ impl Renderer {
             picture_size: None,
             timing: std::env::var_os("SB4_GX_TIMING").map(|_| (std::time::Duration::ZERO, 0)),
             material_draws: [0; 2],
+            split_held_off: 0,
             overlay,
             log,
             query_rows: [None; FRAMES_IN_FLIGHT],
@@ -4455,7 +4494,7 @@ impl Renderer {
     /// picture shown.
     /// `shown`: where the frame's commands show its picture (its first `Present`).
     fn plan_split(&mut self, f: usize, frame: &Frame, hud: &[u8], show: bool, peeks: &[Peek], shown: Option<usize>) -> Option<Split> {
-        if !show || hud.is_empty() || !self.split_wanted() {
+        if !show || hud.is_empty() || !self.split_wanted() || frame.number < self.split_held_off {
             return None;
         }
         let shown = shown?;
@@ -5635,6 +5674,11 @@ impl Renderer {
         }
         for (id, texture, original, fallback) in &hd_now {
             let id = *id;
+            // (A copy of what the texture held before this frame's upload under the same number
+            // is not put over the new one: it would stay, where the new one asks for no copy.)
+            if frame.uploads.iter().any(|up| up.id == id) {
+                continue;
+            }
             use sb4_hd::community::Format;
             let format = match texture.format {
                 Format::Bc1 => vk::Format::BC1_RGBA_UNORM_BLOCK,
@@ -6960,6 +7004,12 @@ impl Renderer {
             }
             if peeks.first().is_some_and(|peek| peek.at as usize <= i) {
                 let (due, later) = peeks.split_at(peeks.partition_point(|peek| peek.at as usize <= i));
+                // (A peek ends the render pass and begins it again: it needs one open, also where
+                // the command it is due at is a picture shown right after another.)
+                if !open {
+                    self.begin_efb(cmd, false);
+                    open = true;
+                }
                 self.peek(cmd, f, due, frame.peeks.len() - peeks.len());
                 peeks = later;
                 bound = Bound::default();
@@ -7196,7 +7246,16 @@ impl Renderer {
                                 self.draw_on_efb(cmd, f, frame, split, &hud, blocks, blended, &traced, motion_before.as_deref())?;
                                 cover.tag = self.cover_tag;
                             }
-                            None => {}
+                            // (The upscaler gave no picture, and what is shown is not the render
+                            // target itself, anti-aliased or filtered: there is nothing left to
+                            // draw the interface on for this picture. The next ones have theirs
+                            // drawn with the scene, for a while.)
+                            None => {
+                                if self.split_held_off <= frame.number {
+                                    eprintln!("[render] the upscaler gave no picture to draw the interface over: it is drawn with the scene for the next two seconds");
+                                }
+                                self.split_held_off = frame.number + 120;
+                            }
                         }
                     }
                     // (The interface marks pixels of the render target: the lines above and below
@@ -7723,6 +7782,7 @@ impl Renderer {
         }
     }
 
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn render_immersive_eye(&mut self, frame: &Frame, eye: usize, out: vk::Image, words: [f32; EYE_WORDS], screen: Option<vk::Image>, vignette: Option<(f32, [f32; 2])>) -> Result<()> {
         let Some(mut target) = self.eyes.get_mut(eye).and_then(Option::take) else {
             return Err(format!("no render target for eye {eye}"));
@@ -7774,6 +7834,7 @@ impl Renderer {
     /// VR's immersive view: swaps eye `eye`'s copies of the picture with the ones in use (the
     /// window's, or after its frame the eye's own back again). A copy the eye has not made yet
     /// is not there while its frame is drawn, until it makes it.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     fn swap_copies(&mut self, eye: usize) {
         let ids: Vec<u64> = self.copies.iter().copied().collect();
         let (kept, kept_spares) = &mut self.eye_copies[eye];
@@ -7795,6 +7856,7 @@ impl Renderer {
     /// its copies of the picture (glows, blurs, what is seen through water) line up as in the
     /// window. With `None`, lets them go. Waits for the GPU; the old ones stay if the new ones
     /// cannot be made.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn set_game_eyes(&mut self, size: Option<(u32, u32)>) -> Result<()> {
         self.wait_idle()?;
         let mut made: Vec<Target> = Vec::with_capacity(2);
@@ -9642,7 +9704,13 @@ impl Renderer {
             if let Some(was) = before.and_then(|b| b.get(i)) {
                 record_blocks.prev_matrices = was.matrices;
                 record_blocks.prev_xf_regs = was.xf_regs;
-                flags |= trace::KNOWN_BEFORE;
+                // (Not one that is on its own in this picture, new or come from elsewhere: it was
+                // not where these say, as the drawn picture knows too (see `Blocks::motion`).
+                // Taken as known, its light of the picture before was looked for where another
+                // surface had been, and a faint shape of that place stayed on it for a second.)
+                if was.motion & 1 == 0 {
+                    flags |= trace::KNOWN_BEFORE;
+                }
             }
             // (Its corners' vertex work, made once a frame for the tracer: its colours, normal, the
             // texture coordinates it makes, transform register 0x3F, and last where it was in the picture
@@ -9666,7 +9734,7 @@ impl Renderer {
                 _ if part == trace::SKY || part == trace::GLOWS => Traced::No,
                 _ if part == trace::SEE_THROUGH => Traced::SeeThrough { lit, reflects },
                 _ if lit => Traced::Lit { made_of: material[1] & crate::materials::word::TOLD != 0 },
-                _ => Traced::Relit { made_of: material[1] & crate::materials::word::TOLD != 0 },
+                _ => Traced::Relit { made_of: material[1] & crate::materials::word::TOLD != 0, flows: flags & trace::MOVING != 0 },
             };
         }
         // (What has not been seen for some hundreds of scenes is forgotten, and the maps no
@@ -10300,15 +10368,20 @@ impl Renderer {
                 | blended_by_alpha(&draw.state, draw.six_bits) << 17
                 | u32::from(matches!(traced, Traced::SeeThrough { .. })) << 20
                 | u32::from(matches!(traced, Traced::SeeThrough { reflects: true, .. })) << 22
-                | u32::from(matches!(traced, Traced::Lit { made_of: true } | Traced::Relit { made_of: true }) && self.traced_views.is_some()) << 23
+                | u32::from(matches!(traced, Traced::Lit { made_of: true } | Traced::Relit { made_of: true, .. }) && self.traced_views.is_some()) << 23
                 // (A sky with painted mip levels: they are picked as if its dome were round.)
                 | u32::from(bound.native_lod & 0xFFFF != 0 && centred_on_eye(&blocks, consts, blended)) << 21
                 | self.upscale_take_back() << 24,
             native_x: native_x.max(1.0).to_bits(),
             native_y: down.max(1.0).to_bits(),
             // (Bit 9: a world map, where the far fade of the traced light is left out, see
-            // `traced_light`. `native_lod` has no bit left for it.)
-            samples: self.samples.as_raw() | u32::from(soft) << 8 | u32::from(crate::on_world_map()) << 9,
+            // `traced_light`. `native_lod` has no bit left for it. Bit 10: what may glow by its
+            // colour, see `glows_by_color`: a surface the game does not light whose textures move
+            // over it, or one seen through.)
+            samples: self.samples.as_raw()
+                | u32::from(soft) << 8
+                | u32::from(crate::on_world_map()) << 9
+                | u32::from(matches!(traced, Traced::Relit { flows: true, .. } | Traced::SeeThrough { lit: false, .. })) << 10,
             pixel_x: (native_x / across).to_bits(),
             out_scale,
             hdr_units: bound.hdr_units,
@@ -10575,6 +10648,7 @@ impl Drop for Renderer {
             kit.shut_down();
             self.gpu.kit_shut_down();
         }
+        self.gpu.window_cache.store(0, Ordering::Relaxed);
         unsafe {
             for &cache in self.compiler_caches.iter().chain([&self.cache]) {
                 d.destroy_pipeline_cache(cache, None);
@@ -10923,16 +10997,17 @@ mod tests {
             c
         };
         let told = |mask, attenuation| told_lights(&Blocks { lights: 32, ..Blocks::default() }, &consts(mask, attenuation), None, &FastSet::default());
-        // (Lights 0, 1 and 3 to 7 light from afar; the brightest of those in the mask is 1.)
-        assert_eq!(told(0b111, 3), 1 | 0b1111_1011 << 4);
+        // (Lights 0, 1 and 3 to 7 light from afar; the brightest of those in the mask is 1. None
+        // is a glow from below the camera, so the brightest that is none is the same one.)
+        assert_eq!(told(0b111, 3), 1 | 0b1111_1011 << 4 | 1 << OVER_SHIFT);
         // (Without the bright one in the mask, the dim one.)
         assert_eq!(told(0b101, 3), 0b1111_1011 << 4);
         // (With no fall-off worked out at all, the lamp lights from afar too, and is the brightest.)
-        assert_eq!(told(0b111, 2), 2 | 0xFF << 4);
+        assert_eq!(told(0b111, 2), 2 | 0xFF << 4 | 2 << OVER_SHIFT);
         // (The mask's upper half is lights 4 to 7: none there is brighter than black.)
-        assert_eq!(told(0b1000_0000, 3), 8 | 0b1111_1011 << 4);
+        assert_eq!(told(0b1000_0000, 3), 8 | 0b1111_1011 << 4 | 8 << OVER_SHIFT);
         // (A channel no light lights: none.)
-        assert_eq!(told(0, 3), 8);
+        assert_eq!(told(0, 3), 8 | 8 << OVER_SHIFT);
     }
 
     /// The lights the game sets while Mario stands on a warp pad (its light data's "on top of
@@ -10958,8 +11033,15 @@ mod tests {
             assert_eq!(told >> 4 & 0xFF, 0xFF);
             (told & 15, told & GLOW != 0)
         };
+        let over = |places, known: &FastSet<[u32; 3]>| told_lights(&Blocks { lights: 32, ..Blocks::default() }, &lights(places), None, known) >> OVER_SHIFT & 15;
         // The yellow light from below is the brightest, as ever, and told as a glow.
         assert_eq!(told([above, below], &known), (1, true));
+        // What the game does not light is shaded by the blue one from above: the brightest
+        // that is no glow. With no glow, the brightest of all; with glows alone, none.
+        assert_eq!(over([above, below], &known), 0);
+        assert_eq!(over([above, below], &FastSet::default()), 1);
+        assert_eq!(over([below, above], &known), 1);
+        assert_eq!(over([below, below], &known), 8);
         // (Not where the light data is not known, nor for a light it does not have: a sun that
         // stands still is below the camera's level whenever the camera's top is turned from it,
         // as seen from above, and what shades it shades all of it.)

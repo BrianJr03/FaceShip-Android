@@ -211,7 +211,10 @@ EOT
     mv .cargo/config.new .cargo/config.toml
 }
 
-if grep -q '>>> faceship toolchain' .cargo/config.toml 2>/dev/null && [ -x "toolchain/zig-$ZIG_VERSION/zig" ]; then
+# (Set up for this folder: the block and the scripts name its files by their whole paths, so a
+# checkout that was moved is set up anew.)
+here_esc=$(printf '%s' "$(pwd)/toolchain" | sed 's/\\/\\\\/g; s/"/\\"/g')
+if grep -q '>>> faceship toolchain' .cargo/config.toml 2>/dev/null && [ -x "toolchain/zig-$ZIG_VERSION/zig" ] && grep -qF "$here_esc/bin/faceship-cc" .cargo/config.toml; then
     : # set up already, by this script or by `sb4`
 elif [ "$(uname -s)" != Linux ]; then
     # On a Mac the compiler is Apple's: its installer opens (and `cc` itself would open it, so it

@@ -123,9 +123,15 @@ impl Metal {
         let values = [wait];
         let info = vk::SemaphoreWaitInfo::default().semaphores(&semaphores).values(&values);
         // SAFETY: a timeline semaphore of the device's; its earlier value was submitted to be
-        // signalled, so the wait ends (within a second, else the signal goes ahead anyway).
+        // signalled, so the wait ends. (Ten seconds are waited at the most, not for ever: a
+        // card busy for more than one, with a long pipeline or a heavy picture, had the later
+        // value signalled before the earlier was reached, which a timeline may not be, and the
+        // commands after let go before those before were done. A device that is lost is not
+        // signalled at all.)
         unsafe {
-            let _ = d.wait_semaphores(&info, 1_000_000_000);
+            if matches!(d.wait_semaphores(&info, 10_000_000_000), Err(vk::Result::ERROR_DEVICE_LOST)) {
+                return;
+            }
             let _ = d.signal_semaphore(&vk::SemaphoreSignalInfo::default().semaphore(self.semaphore).value(signal));
         }
     }
@@ -198,7 +204,9 @@ impl Scaler {
             let _: () = msg_send![&*descriptor, setOutputHeight: output.height as usize];
             // (The picture's exposure is the game's own: 1, as with the other upscalers.)
             let _: () = msg_send![&*descriptor, setAutoExposureEnabled: Bool::NO];
-            let reactive: bool = msg_send![&*descriptor, respondsToSelector: objc2::sel!(setReactiveMaskTextureEnabled:)];
+            // (Objective-C's own yes or no, which on an Intel Mac is not Rust's `bool`.)
+            let responds: Bool = msg_send![&*descriptor, respondsToSelector: objc2::sel!(setReactiveMaskTextureEnabled:)];
+            let reactive = responds.as_bool();
             if reactive {
                 let _: () = msg_send![&*descriptor, setReactiveMaskTextureEnabled: Bool::YES];
                 let _: () = msg_send![&*descriptor, setReactiveMaskTextureFormat: format(images.reactive)];

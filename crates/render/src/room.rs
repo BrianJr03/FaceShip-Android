@@ -184,6 +184,9 @@ pub struct Room {
     /// wanted one is read next if it changed meanwhile).
     wanted: VrTheme,
     loading: Option<(VrTheme, Receiver<Result<Scene, String>>)>,
+    /// When the wanted theme could not be read (a file locked for a moment, a thread that
+    /// ended): choosing it again reads it again, a few seconds on at the soonest.
+    failed: Option<Instant>,
     half: usize,
     started: Instant,
     commands: Vec<u8>,
@@ -223,6 +226,7 @@ impl Room {
             posed: None,
             wanted: theme,
             loading: None,
+            failed: None,
             half: 0,
             started: Instant::now(),
             commands: Vec::new(),
@@ -239,6 +243,7 @@ impl Room {
     }
 
     /// Starship Mario seen from its helm (`true`) or its deck's seat, from now on.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn set_helm(&mut self, helm: bool) {
         self.helm = helm;
     }
@@ -246,8 +251,11 @@ impl Room {
     /// Shows `theme` from now on (once it has been read; the room before stays until then).
     #[cfg_attr(not(windows), allow(dead_code))]
     pub fn set_theme(&mut self, theme: VrTheme) {
-        if theme != self.wanted {
+        // (The same theme again, where it could not be read: once more, not at every call.)
+        let again = self.loading.is_none() && self.failed.is_some_and(|at| at.elapsed() >= std::time::Duration::from_secs(3));
+        if theme != self.wanted || again {
             self.wanted = theme;
+            self.failed = None;
             // Flicking through the themes reads only the one stopped at, after the one being read.
             if self.loading.is_none() {
                 self.load(theme);
@@ -283,9 +291,13 @@ impl Room {
             Some(Ok(scene)) => scene,
             Some(Err(e)) => {
                 eprintln!("[vr] the room could not be read: {e}");
+                self.failed = Some(Instant::now());
                 return;
             }
-            None => return,
+            None => {
+                self.failed = Some(Instant::now());
+                return;
+            }
         };
         debug_assert_eq!(scene.theme, theme);
         // (The half the room shows is not written in: the other is, and is the room's once all of

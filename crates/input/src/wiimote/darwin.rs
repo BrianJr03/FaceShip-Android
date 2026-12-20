@@ -258,6 +258,10 @@ impl Bluetooth {
             return Err(String::from("its Bluetooth connection has closed"));
         };
         let heard = remote.heard.take().ok_or_else(|| String::from("it is read already"))?;
+        // (None more is wanted until the reader says so at its next look: left as it was for the
+        // seconds a look lasts, another paired remote was connected, or a search begun, for a
+        // remote already taken.)
+        let _ = self.orders.send(Order::Look { want: 0 });
         Ok(Device { id: remote.id, orders: self.orders.clone(), heard })
     }
 }
@@ -572,7 +576,11 @@ fn serve(orders: &Receiver<Order>, listed: Arc<Mutex<Vec<Listed>>>) {
             hub.calls(Instant::now());
             if ran == RUN_FINISHED {
                 // Nothing of IOBluetooth's is under way: wait for the reader thread instead.
-                match orders.recv_timeout(IDLE) {
+                // (An order ends the wait at once. With no look under way there is nothing to do
+                // until one comes: a quarter of a second at a time, not fifty wakes a second for
+                // as long as the game runs with no remote.)
+                let wait = if hub.looking.is_some_and(|until| Instant::now() < until) { IDLE } else { Duration::from_millis(250) };
+                match orders.recv_timeout(wait) {
                     Ok(order) => return !hub.order(order, Instant::now()),
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => return true,
@@ -645,6 +653,11 @@ impl Hub {
         if !(paired_due || search_due) || !self.powered() {
             if paired_due {
                 self.paired = Some(now);
+            }
+            // (With Bluetooth off, the search is due again a gap on, like the paired remotes:
+            // left due, the controller was asked whether it is on at every slice.)
+            if search_due {
+                self.searched = Some(now);
             }
             return;
         }
@@ -808,7 +821,13 @@ impl Hub {
     fn connected(&mut self, device: &AnyObject, status: i32, now: Instant) {
         // (The system's object for the device may not be the one it was asked with: they are
         // told apart as the system tells them apart.)
-        let Some(index) = self.remotes.iter().position(|remote| !remote.ready() && unsafe { msg_send![&*remote.device, isEqual: device] }) else { return };
+        // (Objective-C's own yes or no, which on an Intel Mac is not Rust's `bool`.)
+        let same = |remote: &Remote| -> bool {
+            // SAFETY: both are objects of IOBluetooth's, alive for this call.
+            let equal: Bool = unsafe { msg_send![&*remote.device, isEqual: device] };
+            equal.as_bool()
+        };
+        let Some(index) = self.remotes.iter().position(|remote| !remote.ready() && same(remote)) else { return };
         if status != 0 {
             return self.failed(index, format!("the connection could not be opened, {}", words(status)), now);
         }

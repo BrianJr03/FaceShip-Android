@@ -506,6 +506,8 @@ impl Hid {
 
 /// How often the thread reads the gamepads.
 const POLL: Duration = Duration::from_millis(4);
+/// And between looks with none open (a gamepad plugged in is looked for every [`LOOK`]).
+const POLL_IDLE: Duration = Duration::from_millis(250);
 /// How often SDL is asked which gamepads there are.
 const LOOK: Duration = Duration::from_secs(1);
 /// How long one rumble order lasts (SDL's orders always have an end), and how often a running
@@ -622,7 +624,9 @@ impl Sdl {
                         let _ = writeln!(std::io::stderr(), "[input] SDL {}.{}.{} reads {reads}", v / 1_000_000, v / 1000 % 1000, v % 1000);
                         loop {
                             reader.poll(&theirs);
-                            std::thread::sleep(POLL);
+                            // (With no gamepad open there is only one to look for, about once a
+                            // second: not 250 wakes a second for as long as the program runs.)
+                            std::thread::sleep(if reader.open.is_empty() { POLL_IDLE } else { POLL });
                         }
                     }
                     Err(why) => lock(&theirs).failed = Some(why),

@@ -2105,7 +2105,34 @@ struct Direct {
     diffuse: vec3<f32>,
     // The diffuse light there would be with nothing in the way.
     open: vec3<f32>,
+    // Of a surface the game does not light (see `shares`), what the scene's main light from afar
+    // does: whether there is one (`keyed`), its colour, its parts of `diffuse` and of `open`, how
+    // much of it comes through what is in its way, and how far the surface is turned to it
+    // (0 turned from it, 1 to it: see `TURNED_FROM`).
+    keyed: bool,
+    key_color: vec3<f32>,
+    key: vec3<f32>,
+    key_open: vec3<f32>,
+    key_through: vec3<f32>,
+    key_turn: f32,
 }
+
+// A surface the game does not light has its light in its colours, with no shade on the sides
+// turned from the light and, where its makers painted none, no shadows: a machine's deck in one
+// flat colour came out exactly as the game draws it, whichever way its sides faced, and Mario's
+// shadow on it took a fifth of its light at most (the game's main light stands low beside the
+// camera, and falls on a floor at a shallow angle, so next to none of the floor's light counted
+// as its). So of such a surface's light in the open, the main light's part is at least
+// `KEY_LEAST` (as far as `least_around` leaves room: less under a roof), which what is in the
+// light's way takes, and so does the surface's own turn from the light, as far as `TURNED_KEEPS`
+// leaves: from `TURNED_FROM` (the cosine of the angle of its normal to the light, all of it
+// taken) to `TURNED_TO` (none). A floor the light skims stays lit. (The turn takes about half of
+// what a shadow does, over a wide angle: a level's own walls have coarse normals, and with all
+// of it taken over a narrow one, one triangle of a cave's wall stood out lighter than the next.)
+const KEY_LEAST: f32 = 0.35;
+const TURNED_FROM: f32 = -0.5;
+const TURNED_TO: f32 = 0.2;
+const TURNED_KEEPS: f32 = 0.45;
 
 // What picks the point of each light its shadow ray goes to (`cone_dir`).
 var<private> light_point: vec2<f32>;
@@ -2181,6 +2208,12 @@ fn direct_light(s: Surface, view: vec3<f32>) -> Direct {
     var out: Direct;
     out.diffuse = vec3<f32>(0.0);
     out.open = vec3<f32>(0.0);
+    out.keyed = false;
+    out.key_color = vec3<f32>(0.0);
+    out.key = vec3<f32>(0.0);
+    out.key_open = vec3<f32>(0.0);
+    out.key_through = vec3<f32>(1.0);
+    out.key_turn = 1.0;
     var ctrl = sp_chan(0u);
     if (!chan_has_lights(ctrl)) {
         ctrl = sp_chan(1u);
@@ -2200,13 +2233,21 @@ fn direct_light(s: Surface, view: vec3<f32>) -> Direct {
     // every ray that meets it: found here each time, from every light's words, it took a tenth
     // of the pass.)
     let told = rec.flags >> 12u;
-    let key = told & 15u;
+    var key = told & 15u;
     // (Mario's shadow on what is not Mario, as far as it has gone over to the game's: see `PLAYER`.
     // By the surface's own record: `rec` may be the scene's light record here.)
     let past_player = player_fade();
     let looks_past = past_player > 0.0 && !s.player;
     // (And whether that light is a glow from below the camera: see `GLOW_KEEPS`.)
-    let glow = (told & 4096u) != 0u;
+    var glow = (told & 4096u) != 0u;
+    // What the game does not light is shaded by the brightest light from afar that is no such
+    // glow, where there is one (told in the four bits above: see `told_lights`): its light is in
+    // its colours, the glow's is not, and a glow from under a floor casts no shadow on it.
+    let over = (told >> 13u) & 15u;
+    if (far_lights_only && glow && over < 8u) {
+        key = over;
+        glow = false;
+    }
     // Casting a shadow ray shades what it meets (the alpha test): the draw's blocks are put back.
     let own = pc;
     for (var i = 0u; i < 8u; i++) {
@@ -2223,6 +2264,18 @@ fn direct_light(s: Surface, view: vec3<f32>) -> Direct {
         // (A thin surface is lit on the side the light is: see below.)
         let behind = s.thin && dot(to_light, s.face) < 0.0;
         let f = light_factor(i, diffuse, attn_fn, s.position, select(s.normal, -s.normal, behind));
+        // (The scene's main light on a surface the game does not light: see `KEY_LEAST`. Not a
+        // glow from below the camera, which the ground gives, not a light it is turned from.)
+        let scene_key = far_lights_only && afar && i == key && !glow;
+        if (scene_key) {
+            let away = length(to_light);
+            if (away > 0.0 && away <= 1e30) {
+                let held = normalize(turned_by(trace.sun_turn, to_light / away));
+                out.keyed = true;
+                out.key_color = to_linear(rgba(word(b + 3u)).rgb) * trace.light_gain;
+                out.key_turn = smoothstep(TURNED_FROM, TURNED_TO, dot(select(s.normal, -s.normal, behind), held));
+            }
+        }
         if (!(f > 0.0)) {
             continue;
         }
@@ -2232,6 +2285,11 @@ fn direct_light(s: Surface, view: vec3<f32>) -> Direct {
         }
         let color = to_linear(rgba(word(b + 3u)).rgb) * trace.light_gain;
         out.open += color * f;
+        if (scene_key) {
+            // (None comes through, until the ray below says how much does.)
+            out.key_open = color * f;
+            out.key_through = vec3<f32>(0.0);
+        }
         // (The shadows of the light from afar that casts them come from where it is held still:
         // see `Trace::sun_turn`. How much light it gives is the game's.)
         let toward = select(to_light / dist, normalize(turned_by(trace.sun_turn, to_light / dist)), afar && i == key);
@@ -2290,6 +2348,10 @@ fn direct_light(s: Surface, view: vec3<f32>) -> Direct {
         }
         pc = own;
         out.diffuse += color * f * through;
+        if (scene_key) {
+            out.key = color * f * through;
+            out.key_through = through;
+        }
         if (relief.wanted) {
             // By the relief: as much more or less than by the game's normal as light falling on
             // the one and on the other is (as on a matt surface, whatever the game's own way of
@@ -2365,13 +2427,18 @@ struct Shares {
     around: vec3<f32>,
     open: vec3<f32>,
     ambient: vec3<f32>,
+    // How far a surface the game does not light is turned to the scene's main light (1 for any
+    // other: see `KEY_LEAST`).
+    turned: f32,
 }
 
 fn shares(s: Surface, view: vec3<f32>, r: u32) -> Shares {
     var direct: Direct;
     direct.diffuse = vec3<f32>(0.0);
     direct.open = vec3<f32>(0.0);
+    direct.keyed = false;
     var out: Shares;
+    out.turned = 1.0;
     out.ambient = s.ambient;
     // (What the game does not light is lit by the scene's main lights, as said above.)
     let scene = !s.lit;
@@ -2397,6 +2464,14 @@ fn shares(s: Surface, view: vec3<f32>, r: u32) -> Shares {
     if (max(out.open.r, max(out.open.g, out.open.b)) < 1e-3) {
         out.direct = vec3<f32>(0.0);
         out.around = vec3<f32>(1.0);
+        if (scene && direct.keyed) {
+            // (Lit by nothing as the game has it, and turned from the main light: shaded by that
+            // turn alone, see `KEY_LEAST`.)
+            let part = min(KEY_LEAST, 1.0 - luminance(least_around()));
+            out.turned = direct.key_turn;
+            out.around = vec3<f32>(1.0 - part);
+            out.direct = vec3<f32>(part * mix(TURNED_KEEPS, 1.0, direct.key_turn));
+        }
         return out;
     }
     let o = max(out.open, vec3<f32>(1e-3));
@@ -2407,13 +2482,44 @@ fn shares(s: Surface, view: vec3<f32>, r: u32) -> Shares {
     out.around = max(mix(vec3<f32>(luminance(around)), around, 0.5), least_around());
     let scale = min((1.0 - out.around) / max(1.0 - around, vec3<f32>(1e-3)), vec3<f32>(2.0)) / o;
     out.direct = direct.diffuse * scale;
+    // The parts as they were found, for the light from around's relief below.
+    let around_found = out.around;
+    // What the game does not light: its main light's part, at least `KEY_LEAST` (see there).
+    var key_part = 0.0;
+    var rest = 1.0;
+    let keyed = scene && direct.keyed;
+    if (keyed) {
+        let now = direct.key_open * scale;
+        // (Of the light's own colour, half way to white: as the light from around is.)
+        let hue = direct.key_color / max(luminance(direct.key_color), 1e-3);
+        let least = min(KEY_LEAST, 1.0 - luminance(least_around())) * min(mix(vec3<f32>(1.0), hue, 0.5), vec3<f32>(1.5));
+        let part = clamp(max(now, least), vec3<f32>(0.0), vec3<f32>(0.9));
+        // (The other lights' parts and the light from around make room for it.)
+        let room = (1.0 - part) / max(1.0 - now, vec3<f32>(1e-3));
+        let turn = mix(TURNED_KEEPS, 1.0, direct.key_turn);
+        out.turned = direct.key_turn;
+        out.around = out.around * room;
+        out.direct = max(out.direct - direct.key * scale, vec3<f32>(0.0)) * room + part * direct.key_through * turn;
+        key_part = luminance(part) * turn;
+        rest = luminance(room);
+    }
     if (relief.wanted) {
         // What the surface's relief makes of its light (see `Relieved`), as parts of its light
         // in the open, as `out.direct` is.
-        let casting = luminance(relieved.casting * scale);
-        let fill = luminance(relieved.fill * scale);
-        let casting_relief = luminance(relieved.casting_relief * scale);
-        let fill_relief = luminance(relieved.fill_relief * scale);
+        var casting = luminance(relieved.casting * scale);
+        var fill = luminance(relieved.fill * scale);
+        var casting_relief = luminance(relieved.casting_relief * scale);
+        var fill_relief = luminance(relieved.fill_relief * scale);
+        if (keyed) {
+            // (As the parts are now: the main light's is the only one that casts shadows on such
+            // a surface, and its relief is as it was found, none where the game's light does not
+            // reach the surface.)
+            let by = select(1.0, casting_relief / casting, casting > 1e-4);
+            casting = key_part;
+            casting_relief = key_part * by;
+            fill *= rest;
+            fill_relief *= rest;
+        }
         let by_cast = select(1.0, casting_relief / casting, casting > 1e-4);
         let by_all = select(1.0, (casting_relief + fill_relief) / (casting + fill), casting + fill > 1e-4);
         relieved.shade = vec4<f32>(by_cast, fill_relief - by_cast * fill, select(0.0, fill, casting > LEAST_CASTING), select(0.0, 1.0 / casting, casting > LEAST_CASTING));
@@ -2422,7 +2528,7 @@ fn shares(s: Surface, view: vec3<f32>, r: u32) -> Shares {
         // give from where they stand, found here as coming from around, since what is in their
         // way does not hide it all). Its relief is theirs. (Without it, a wall in a room, three
         // quarters of whose light is from around, showed a quarter of its relief.)
-        let moved = clamp(luminance(out.around - around) / max(luminance(out.around), 1e-3), 0.0, 1.0);
+        let moved = clamp(luminance(around_found - around) / max(luminance(around_found), 1e-3), 0.0, 1.0);
         relieved.around = 1.0 + moved * (by_all - 1.0);
     }
     return out;
@@ -2862,8 +2968,9 @@ fn cs_direct(@builtin(global_invocation_id) id: vec3<u32>) {
     // gives light of its own, which no ray was sent for.)
     if ((id.x & 7u) == 3u && (id.y & 7u) == 3u && emit < 0.999) {
         let may = luminance(vec3<f32>(1.0) - here.around);
-        // (Not what is turned from them all.)
-        if (may > 0.05) {
+        // (Not what is turned from them all, nor what is shaded by its own turn from the main
+        // light: see `KEY_LEAST`.)
+        if (may > 0.05 && here.turned > 0.95) {
             atomicAdd(&openness.lit, u32(round(clamp(luminance(here.direct) / may, 0.0, 1.0) * 255.0)));
             atomicAdd(&openness.seen, 1u);
         }
@@ -3312,6 +3419,11 @@ fn cs_bounce(@builtin(global_invocation_id) id: vec3<u32>) {
             specular += glow;
         }
     }
+    // (Nothing that is no number, of a triangle with no area or a glow with none: what is kept
+    // of the light from one picture to the next would hold it, and spread it, for as long as the
+    // pixel keeps any.)
+    diffuse = select(vec3<f32>(0.0), diffuse, all(diffuse >= vec3<f32>(0.0)) && all(diffuse < vec3<f32>(1e4)));
+    specular = select(vec3<f32>(0.0), specular, all(specular >= vec3<f32>(0.0)) && all(specular < vec3<f32>(1e4)));
     textureStore(out_around, id.xy, vec4<f32>(diffuse, 1.0));
     textureStore(out_specular, id.xy, vec4<f32>(specular, 1.0));
 }

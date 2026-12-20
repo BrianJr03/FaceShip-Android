@@ -306,6 +306,14 @@ pub fn ensure(kit: &Kit, kits: &Path) -> Result<PathBuf, String> {
     // (The words are the ones kit folders were stamped with before this was a crate of its own:
     // a kit already fetched stays whole.)
     let text = format!("# {}, fetched by sb4-hd-pack kits.\nid = \"{}\"\nabout = \"{}\"\n", kit.id, kit.id, kit.about);
+    // The stamp says the folder is whole, as this kit: it is taken away before the files of
+    // another version are replaced one by one, and written last. (Left there, a fetch that
+    // stopped half way, the network gone, left a folder of two versions' files that its old
+    // stamp still vouched for.)
+    let mut stamped_so = stamped.as_deref() == Some(text.as_str());
+    if !stamped_so && stamped.is_some() {
+        let _ = std::fs::remove_file(&stamp);
+    }
     match &kit.source {
         Source::Files(files) => {
             for file in *files {
@@ -314,14 +322,17 @@ pub fn ensure(kit: &Kit, kits: &Path) -> Result<PathBuf, String> {
         }
         Source::Archive { archive, take } => {
             // Whole only as this kit (its stamp says so): files of another version are replaced.
-            let whole = stamped.as_deref() == Some(text.as_str()) && take.iter().all(|name| dir.join(saved_as(name)).is_file());
+            let whole = stamped_so && take.iter().all(|name| dir.join(saved_as(name)).is_file());
             if !whole {
+                if std::mem::take(&mut stamped_so) {
+                    let _ = std::fs::remove_file(&stamp);
+                }
                 let zip = ensure_file(archive, &kits.join("downloads"))?;
                 unpack(&zip, take, &dir)?;
             }
         }
     }
-    if stamped.as_deref() != Some(text.as_str()) {
+    if !stamped_so {
         std::fs::write(&stamp, text).map_err(|e| format!("{}: {e}", stamp.display()))?;
     }
     Ok(dir)

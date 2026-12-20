@@ -1015,15 +1015,32 @@ impl Pages<'_> {
     pub fn reset(&mut self, tab: Tab, host: &Host) {
         let defaults = Settings::default();
         match tab {
+            // (With its Frame rate rows, which are kept with the graphics settings: the cap, VSync,
+            // frame interpolation, low latency and the counter. Left out, Reset on this page did
+            // not touch them, and Reset on the Graphics page, which does not show them, did.)
             Tab::Display => {
                 self.settings.display = defaults.display;
                 use_desktop_resolution(&mut self.settings.display, host.monitors);
+                let (g, d) = (&mut self.settings.graphics, defaults.graphics);
+                (g.framerate_cap, g.framerate_custom, g.vsync) = (d.framerate_cap, d.framerate_custom, d.vsync);
+                (g.frame_interpolation, g.reflex, g.performance_overlay) = (d.frame_interpolation, d.reflex, d.performance_overlay);
             }
             // Everything but where the player's texture pack is: a folder chosen is not a
-            // preference, and the game's own menu could not choose it again.
+            // preference, and the game's own menu could not choose it again. And but the Display
+            // page's rows.
             Tab::Graphics => {
-                let texture_pack_folder = self.settings.graphics.texture_pack_folder.take();
-                self.settings.graphics = sb4_settings::GraphicsSettings { texture_pack_folder, ..defaults.graphics };
+                let g = &mut self.settings.graphics;
+                let texture_pack_folder = g.texture_pack_folder.take();
+                *g = sb4_settings::GraphicsSettings {
+                    texture_pack_folder,
+                    framerate_cap: g.framerate_cap,
+                    framerate_custom: g.framerate_custom,
+                    vsync: g.vsync,
+                    frame_interpolation: g.frame_interpolation,
+                    reflex: g.reflex,
+                    performance_overlay: g.performance_overlay,
+                    ..defaults.graphics
+                };
             }
             Tab::Audio => self.settings.audio = defaults.audio,
             Tab::Controls => {
@@ -2430,6 +2447,8 @@ impl Pages<'_> {
         let swap = Rect::from_min_size(pos2(column_x(2), swap_strip.top()), vec2(column * 2.0 + gap, swap_strip.height()));
         if widgets::button(ui, cx, swap, Id::new("swap_ab"), "Swap A and B", Kind::Quiet, true) || rows.keys().is_some_and(|k| k.select) {
             sb4_settings::swap_face_buttons(&mut self.settings.input.gamepad);
+            // (One input does one thing: fast forward gives way where a binding now has its.)
+            self.settings.input.keep_fast_forward_apart();
         }
         let strip = rows.row(ui, cx, ROW);
         let keys = rows.keys();
@@ -2452,6 +2471,7 @@ impl Pages<'_> {
         ) || (pressed && *self.bind_column < 2)
         {
             self.settings.input.keyboard = sb4_settings::Bindings::default();
+            self.settings.input.keep_fast_forward_apart();
         }
         let reset_pad =
             Rect::from_min_size(pos2(column_x(2), strip.top()), vec2(column * 2.0 + gap, strip.height()));
@@ -2466,6 +2486,7 @@ impl Pages<'_> {
         ) || (pressed && *self.bind_column >= 2)
         {
             self.settings.input.gamepad = sb4_settings::Bindings::default();
+            self.settings.input.keep_fast_forward_apart();
         }
 
         if !wide {
@@ -3478,6 +3499,10 @@ mod tests {
         settings.graphics.texture_pack = true;
         settings.graphics.texture_pack_folder = Some("packs/mine".into());
         settings.graphics.dump_textures = true;
+        // (The Display page's Frame rate rows, kept with the graphics settings.)
+        settings.graphics.framerate_cap = sb4_settings::FramerateCap::Custom;
+        settings.graphics.framerate_custom = 144;
+        settings.graphics.frame_interpolation = !Settings::default().graphics.frame_interpolation;
         settings.audio.master_volume = 0.2;
         settings.vr.enabled = true;
         settings.vr.screen_width = 7.0;
@@ -3508,6 +3533,12 @@ mod tests {
         };
         pages.reset(Tab::Graphics, &host);
         pages.reset(Tab::Vr, &host);
+        // The Graphics page's reset leaves the Display page's rows as they are.
+        assert_eq!(pages.settings.graphics.msaa, Settings::default().graphics.msaa);
+        assert_eq!((pages.settings.graphics.framerate_cap, pages.settings.graphics.framerate_custom), (sb4_settings::FramerateCap::Custom, 144));
+        assert_ne!(pages.settings.graphics.frame_interpolation, Settings::default().graphics.frame_interpolation);
+        // And the Display page's puts them back.
+        pages.reset(Tab::Display, &host);
         // The texture pack is switched off like everything else, but the folder chosen for it
         // stays: the game's own menu could not choose it again.
         assert_eq!(settings.graphics.texture_pack_folder.take(), Some("packs/mine".into()));

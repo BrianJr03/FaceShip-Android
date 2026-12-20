@@ -612,7 +612,9 @@ fn installed(layout: &Layout) -> bool {
     zig.is_file()
         && layout.tool().is_file()
         && tool_is_current(layout)
-        && KINDS.iter().all(|kind| layout.script(kind).is_file())
+        // (Each script as it would be written now: they name this folder's files by their whole
+        // paths, and a folder that was moved has scripts that start what is no longer there.)
+        && KINDS.iter().all(|kind| std::fs::read_to_string(layout.script(kind)).is_ok_and(|text| text == script_text(layout, kind)))
         && command(&zig).arg("version").output().is_ok_and(|out| out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == ZIG_VERSION)
 }
 

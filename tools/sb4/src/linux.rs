@@ -326,9 +326,12 @@ fn report_folder() -> Option<std::path::PathBuf> {
 /// was refused, there is no such package, no network).
 #[cfg(target_os = "linux")]
 pub fn run_packages(commands: &[(Want, Vec<String>)], elevate: Elevate) -> Vec<&'static str> {
-    use crate::build::{command, on_a_terminal};
+    use crate::build::{command, find_on_path, on_a_terminal};
     let mut failed = Vec::new();
-    if elevate == Elevate::Pkexec || (elevate == Elevate::Sudo && !on_a_terminal()) {
+    // (Sudo with no terminal is sudo that asks no password, the only way it is chosen then: where
+    // there is no pkexec, its commands go through sudo below, one by one, as on a terminal.)
+    let pkexec = || find_on_path("pkexec", std::env::var_os("PATH").as_deref()).is_some();
+    if elevate == Elevate::Pkexec || (elevate == Elevate::Sudo && !on_a_terminal() && pkexec()) {
         // No terminal for a password to be typed in (setup's window): the desktop asks in a
         // window of its own, once for all of them. Each command that fails writes its number to a
         // file of this program's, so that it is told which (the script's own status is its last's).

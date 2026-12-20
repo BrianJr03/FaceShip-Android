@@ -116,7 +116,11 @@ impl Xr {
             return Err("VR: the headset does not show one picture to each eye".into());
         }
         let blends = instance.enumerate_environment_blend_modes(system, VIEWS).map_err(fail("the headset's blend modes"))?;
-        let blend = if blends.contains(&xr::EnvironmentBlendMode::OPAQUE) { xr::EnvironmentBlendMode::OPAQUE } else { blends[0] };
+        let blend = match blends.first() {
+            _ if blends.contains(&xr::EnvironmentBlendMode::OPAQUE) => xr::EnvironmentBlendMode::OPAQUE,
+            Some(first) => *first,
+            None => return Err("VR: the headset names no way to show a picture (no blend mode)".into()),
+        };
         let requirements = instance.graphics_requirements::<xr::Vulkan>(system).map_err(fail("Vulkan requirements"))?;
         let min = requirements.min_api_version_supported;
         if min.major() > 1 || (min.major() == 1 && min.minor() > 3) {

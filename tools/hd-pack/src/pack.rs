@@ -780,6 +780,12 @@ fn carry_over_other_versions(next: &Path, stamp: &str) -> Result<(usize, Vec<Str
         if stem.len() != 16 || next.join(&file).exists() {
             continue;
         }
+        // (Nor one this build has decided the other way: a copy it left out, by a mark that says
+        // the original stays, gets no old copy beside the mark, and a copy it made no old mark.)
+        let other = if file.ends_with(".dds") { format!("{stem}.original") } else { format!("{stem}.dds") };
+        if next.join(&other).exists() {
+            continue;
+        }
         std::fs::copy(entry.path(), next.join(format!("{file}.tmp"))).and_then(|_| std::fs::rename(next.join(format!("{file}.tmp")), next.join(&file))).map_err(|e| format!("{file}: {e} ({} -> {})", entry.path().display(), next.display()))?;
         copied += 1;
         if file.ends_with(".dds") && (made_old.contains_key(&key) || made_old.is_empty()) {

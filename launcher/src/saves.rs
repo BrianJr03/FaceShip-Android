@@ -1568,7 +1568,8 @@ impl State {
         }
         if let Some(name) = self.saves.open_list.take() {
             // As if the menu item had been chosen: the cursor is on it.
-            *self.cursor() = if name == "import" { 4 } else { 5 };
+            // (Import Save and Save Options, after Extract Disc and Reload Look.)
+            *self.cursor() = if name == "import" { 5 } else { 6 };
             match name.as_str() {
                 "import" => self.open_import_list(now),
                 "options" => self.open_options_list(now),

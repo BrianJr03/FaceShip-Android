@@ -264,7 +264,10 @@ impl Worker {
                     Some((frame::PING, json)) => {
                         let _ = link.send(&frame::encode(frame::PONG, &json), IO_TIME);
                     }
-                    Some((frame::CLOSE, _)) | None => break,
+                    // (A connection closed, or nonsense in the place of a frame, comes back at once
+                    // every time it is read: passed over, this loop turned without rest for its
+                    // two seconds.)
+                    Some((frame::CLOSE, _)) | Some((u32::MAX, _)) | None => break,
                     Some(_) => {}
                 }
             }

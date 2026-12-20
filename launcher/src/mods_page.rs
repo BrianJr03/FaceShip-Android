@@ -243,7 +243,9 @@ struct Open {
 enum Shown {
     Asked,
     Ready(TextureHandle),
-    Failed,
+    /// (When: it is asked for again once it is wanted some seconds on. A network gone for a
+    /// second left its pictures at "No picture" until the launcher was started anew.)
+    Failed(std::time::Instant),
 }
 
 /// GameBanana's pictures, fetched on a few threads and kept as textures.
@@ -258,10 +260,13 @@ impl Pictures {
     const THREADS: usize = 4;
     /// The longest side a picture is kept at.
     const MOST: u32 = 1280;
+    /// How long after it could not be had a picture is asked for again, if still wanted.
+    const AGAIN: std::time::Duration = std::time::Duration::from_secs(10);
 
     /// The picture at `url`, once it is in; asked for the first time it is wanted.
     fn get(&mut self, url: &str, source: Source) -> Option<&TextureHandle> {
-        if !self.shown.contains_key(url) {
+        let again = matches!(self.shown.get(url), Some(Shown::Failed(at)) if at.elapsed() >= Self::AGAIN);
+        if !self.shown.contains_key(url) || again {
             self.start(source);
             if let Some(ask) = &self.ask {
                 let _ = ask.send(url.to_string());
@@ -276,7 +281,7 @@ impl Pictures {
 
     /// Whether the picture at `url` could not be had.
     fn failed(&self, url: &str) -> bool {
-        matches!(self.shown.get(url), Some(Shown::Failed))
+        matches!(self.shown.get(url), Some(Shown::Failed(_)))
     }
 
     fn start(&mut self, source: Source) {
@@ -310,7 +315,7 @@ impl Pictures {
                 Ok(image) => Shown::Ready(ctx.load_texture(format!("gamebanana {url}"), image, TextureOptions::LINEAR)),
                 Err(e) => {
                     eprintln!("[mods] {url}: {e}");
-                    Shown::Failed
+                    Shown::Failed(std::time::Instant::now())
                 }
             };
             self.shown.insert(url, shown);

@@ -167,6 +167,19 @@ pub fn give_back() {
     unsafe {
         libc::malloc_trim(0);
     }
+    *LAST_GIVEN_BACK.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+}
+
+/// When memory was last given back (see [`give_back`]).
+static LAST_GIVEN_BACK: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+/// Whether memory a compiling thread owes back is given back while it has more to compile: every
+/// twenty seconds. Giving it back holds the C library's own locks for its 10 to 20 ms, in which
+/// no thread takes or frees memory, the drawing thread among them: after each of the dozens of
+/// pipelines a new place brings, it was a stall each time. It is given back once the thread has
+/// nothing left to make, and now and then until then.
+fn give_back_due() -> bool {
+    LAST_GIVEN_BACK.lock().unwrap_or_else(|e| e.into_inner()).is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(20))
 }
 
 struct Shared {
@@ -181,6 +194,10 @@ pub struct Pool {
     /// Linux: the threads as the system numbers them, each once it runs (0 before).
     #[cfg(target_os = "linux")]
     ids: Vec<Arc<std::sync::atomic::AtomicI32>>,
+    /// macOS: what lifts the threads while the drawing thread waits for one of them (see
+    /// `hurry`), to be given back: one for each thread, none while they are not hurried.
+    #[cfg(target_os = "macos")]
+    lifted: Mutex<Vec<usize>>,
     pub done: Receiver<Done>,
 }
 
@@ -226,6 +243,8 @@ impl Pool {
             threads,
             #[cfg(target_os = "linux")]
             ids,
+            #[cfg(target_os = "macos")]
+            lifted: Mutex::new(Vec::new()),
             done,
         }
     }
@@ -258,13 +277,48 @@ impl Pool {
         for id in self.ids.iter().map(|id| id.load(Ordering::Acquire)).filter(|&id| id > 0) {
             priority::step_back(id, !on);
         }
-        #[cfg(not(any(windows, target_os = "linux")))]
+        // macOS: the threads run in the utility class (see `lower_priority`), which the system
+        // may keep on its slow processors and hold back while others are busy. While the drawing
+        // thread waits for one of them, each is lifted to the class of work a person waits for,
+        // and let down again after. (Never lifted, a Mac waited for its one pipeline at the
+        // utility class's pace, as a PC did a step below everything else.)
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::thread::JoinHandleExt;
+            const QOS_CLASS_USER_INITIATED: u32 = 0x19;
+            unsafe extern "C" {
+                fn pthread_override_qos_class_start_np(thread: libc_pthread_t, qos_class: u32, relative_priority: i32) -> *mut std::ffi::c_void;
+                fn pthread_override_qos_class_end_np(lift: *mut std::ffi::c_void) -> i32;
+            }
+            #[allow(non_camel_case_types)]
+            type libc_pthread_t = std::os::unix::thread::RawPthread;
+            let mut lifted = self.lifted.lock().unwrap_or_else(|e| e.into_inner());
+            if on && lifted.is_empty() {
+                for thread in &self.threads {
+                    // SAFETY: the thread is one of this pool's, joined only in `stop`, which lets
+                    // the lift go first; what is returned is kept to be given back once.
+                    let lift = unsafe { pthread_override_qos_class_start_np(thread.as_pthread_t(), QOS_CLASS_USER_INITIATED, 0) };
+                    if !lift.is_null() {
+                        lifted.push(lift as usize);
+                    }
+                }
+            } else if !on {
+                for lift in lifted.drain(..) {
+                    // SAFETY: each was returned by the call above and is given back once.
+                    unsafe { pthread_override_qos_class_end_np(lift as *mut std::ffi::c_void) };
+                }
+            }
+        }
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         let _ = on;
     }
 
     /// Drops the jobs not yet started and waits for those under way.
     pub fn stop(&mut self) {
         self.drop_jobs();
+        // (macOS: what lifted the threads is given back while they are still there.)
+        #[cfg(target_os = "macos")]
+        self.hurry(false);
         for t in self.threads.drain(..) {
             let _ = t.join();
         }
@@ -280,6 +334,8 @@ impl Pool {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         // (What they are at goes with the program.)
+        #[cfg(target_os = "macos")]
+        self.hurry(false);
         self.threads.clear();
     }
 
@@ -294,6 +350,8 @@ impl Pool {
 
 fn work(shared: &Shared, send: &Sender<Done>, build: &dyn Fn(&Job) -> Result<vk::Pipeline, String>) {
     lower_priority();
+    // (Whether a compilation of this thread's took memory not yet given back.)
+    let mut owed = false;
     let mut queue = shared.queue.lock().unwrap();
     loop {
         if queue.stop {
@@ -311,9 +369,7 @@ fn work(shared: &Shared, send: &Sender<Done>, build: &dyn Fn(&Job) -> Result<vk:
             let began = std::time::Instant::now();
             let pipeline = build(&job);
             // (One the cache had took no memory to speak of.)
-            if began.elapsed() > std::time::Duration::from_millis(100) {
-                give_back();
-            }
+            owed |= began.elapsed() > std::time::Duration::from_millis(100);
             sb4_perf::slow(if special > 0 { "pipeline for a material made" } else { "generic pipeline made" }, building);
             let sent = send.send(Done { key: job.key, pipeline });
             queue = shared.queue.lock().unwrap();
@@ -324,6 +380,12 @@ fn work(shared: &Shared, send: &Sender<Done>, build: &dyn Fn(&Job) -> Result<vk:
             if special > 0 && !queue.jobs.is_empty() {
                 // A thread may be waiting for there to be room for another.
                 shared.wake.notify_one();
+            }
+            if owed && (queue.jobs.is_empty() || give_back_due()) {
+                drop(queue);
+                give_back();
+                owed = false;
+                queue = shared.queue.lock().unwrap();
             }
             continue;
         }

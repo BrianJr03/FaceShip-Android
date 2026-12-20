@@ -275,7 +275,7 @@ impl Passes {
             }
             let stage = vk::PipelineShaderStageCreateInfo::default().stage(compute).module(self.shader).name(spec.entry);
             let info = vk::ComputePipelineCreateInfo::default().stage(stage).layout(pass.layout);
-            let made = unsafe { d.create_compute_pipelines(vk::PipelineCache::null(), &[info], None) };
+            let made = unsafe { d.create_compute_pipelines(gpu.pipeline_cache(), &[info], None) };
             match made {
                 Ok(pipelines) => pass.pipeline = pipelines[0],
                 Err((_, e)) => {
