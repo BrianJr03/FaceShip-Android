@@ -3599,6 +3599,13 @@ whenever the game is not in front; and the overlay's GPU load from the system's 
 These were checked with the examples (`display_modes`, `hdr_probe`) and the tests, not yet with
 the full game on a Mac.
 
+**The window's loop.** The system's own event loop runs for as long as the game does, and frames
+are drawn from inside it (`Handler::about_to_wait` in `crates/render/src/window/mac.rs`), which
+says when to wake next. It was left and entered again with winit's `pump_app_events`, up to three
+times a frame: on an M6 Mac mini with macOS 27.3 and a 50 Hz main screen, a call that waits for
+nothing took 19.7 ms (the median), and the title screen ran at 37 frames a second. It runs at 60
+now, as does the game up to the start of the first level.
+
 **What was tried.** By that commit, the game, the launcher and the tools were built and run on
 an Apple Silicon Mac with a stand-in for the generated code only, there being no disc on that
 Mac; `crates/render/examples` (`gpu_probe`, `window_smoke`), `crates/audio/examples/sound_probe`
