@@ -1712,8 +1712,12 @@ mod tests {
         assert_eq!(rust_version("rustc 1.75"), None);
         assert_eq!(rust_version(""), None);
         // The point release is what counts: 1.99.0 has the bug 1.99.1 fixes.
-        assert!((1, 95, 0, true) < OLDEST_RUST && (1, 99, 0, true) < OLDEST_RUST && (1, 99, 1, false) < OLDEST_RUST);
-        assert!((1, 99, 1, true) >= OLDEST_RUST && (1, 100, 0, true) >= OLDEST_RUST && (1, 101, 0, false) >= OLDEST_RUST && (2, 0, 0, true) >= OLDEST_RUST);
+        for older in [(1, 95, 0, true), (1, 99, 0, true), (1, 99, 1, false)] {
+            assert!(older < OLDEST_RUST, "{older:?} is older than the oldest Rust asked for");
+        }
+        for new_enough in [(1, 99, 1, true), (1, 100, 0, true), (1, 101, 0, false), (2, 0, 0, true)] {
+            assert!(new_enough >= OLDEST_RUST, "{new_enough:?} is new enough");
+        }
         assert_eq!(oldest_rust_text(), "1.99.1");
     }
 
