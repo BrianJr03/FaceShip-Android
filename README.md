@@ -546,8 +546,9 @@ out as the root of an SD card for Riivolution (`riivolution/*.xml` and the files
 the launcher, Home, Mods lists the mods in the `mods` folder beside the settings file, each
 switched on or off for the game's next start (where two replace the same file, the one turned on
 first wins), and browses GameBanana's mods for the game, with their pictures, descriptions and
-credits. Install takes one with a click: only a file GameBanana's own scan calls clean (zip, 7z
-or rar), from GameBanana's hosts, with its checksum checked. The disc's files are never changed:
+credits. Install takes one with a click: only a file GameBanana's own scan calls clean, from
+GameBanana's hosts, with its checksum checked; a zip is unpacked by the launcher, a 7z or rar by
+a program of your system's (bsdtar, 7-Zip, unrar or unar), which must be there. The disc's files are never changed:
 the game reads a mod's files in their place. A mod can replace the disc's files and add new
 ones, change the game's code (its `<memory>` patches, run by a small interpreter) and keep a
 save of its own; parts of a file, a whole `main.dol` and Ocarina hooks are not applied, and the
@@ -596,11 +597,17 @@ Only what was checked is written here; [PLAN.md](PLAN.md), "Is it safe? The audi
   (Khronos' GitHub, macOS); Zig, a C compiler, on a Linux that has none (ziglang.org); the
   upscaling models for the HD pack, from their authors' GitHub pages; the Rust libraries
   (crates.io, locked to exact versions by `Cargo.lock`). The launcher's updates go through your own
-  `git` to GitHub. On Linux and macOS setup asks before installing system packages (your system's
+  `git` to GitHub. The launcher's Mods screen, while you use it, reads GameBanana's list of the
+  game's mods and their pictures (gamebanana.com's API and image host), and Install downloads a
+  mod's file from GameBanana's hosts only (after a redirect too), only when GameBanana's own scan
+  calls it clean, and keeps it only when its MD5 is the one GameBanana gives: that catches a
+  damaged download, but as the checksum comes from the same site as the file, it is no proof of
+  who made it. On Linux and macOS setup asks before installing system packages (your system's
   package manager, Homebrew); on Windows, before installing Microsoft's build tools (winget).
 - **What it sends.** Nothing but those requests, which carry no account, name or identifier of
-  yours. The game and the launcher have no network code of their own (the only HTTP client is the
-  one in setup and the build tools that fetches the files above). The Discord status is on until
+  yours (the Mods screen's say they come from FaceShip's launcher, with this repository's
+  address). The game has no network code of its own; the launcher's is the Mods screen's alone,
+  and setup and the build tools fetch the files above. The Discord status is on until
   you switch "Discord status" off on the Game page. While it is on and the Discord app is open on
   the same computer, the game tells that app (over a local pipe or socket, not the internet) the
   level you are in, your stars and your lives, when you began playing, the game's name and the
@@ -641,7 +648,8 @@ Meta Quest 3 through WiVRn; several of this release's Linux changes are checked 
 tests only. On a Mac a contributor has run the game up to the start of the first level (an M6 Mac
 mini). Not yet tried: a real Wii Remote (written to its published protocol and tested against a
 simulated one), Discord status with a real Discord, Add to Steam with a real Steam client or in
-the Steam Deck's Game Mode, the VR servers Virtual Desktop, Meta Link and Monado, the switch to
+the Steam Deck's Game Mode, the VR servers Virtual Desktop, Meta Link, Monado and ALVR, and
+SteamVR on Linux, the switch to
 Rust for Microsoft's tools on a PC whose default Rust is the GNU one, and the game's own FSR
 passes on a Mac.
 

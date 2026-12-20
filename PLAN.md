@@ -6272,8 +6272,9 @@ twoxy's port of Dolphin's `RiivolutionParser.cpp`) and `crates/hw/src/mods.rs` (
   first file of that name anywhere, as Dolphin's `ApplyFilePatchToFST` does), or add ones it
   does not have (`create`, for a path from the disc's root, as Dolphin does: a new file gets an
   entry of its own in the table); `<memory>` patches, written into the game's memory before it
-  starts (code they change runs in `crates/hw/src/mods.rs`'s interpreter, the game's program
-  being native code here, not the disc's); and `<savegame>`, a save of the mod's own in its
+  starts (`write_mod_memory` in `game/app/src/main.rs`; code they change runs from memory in
+  the interpreter of `crates/interp`, the game's program being native code here, not the
+  disc's); and `<savegame>`, a save of the mod's own in its
   folder (a later mod with one of its own is skipped). **What is not, said in the log as
   `[mods] not applied: …`:** parts of a file (`offset`, `fileoffset`, `length`), a whole
   `main.dol` and Ocarina hooks; also a file missing from the mod, a disc path the disc lacks, a
