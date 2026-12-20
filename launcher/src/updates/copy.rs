@@ -119,28 +119,48 @@ pub fn parse_latest(json: &str) -> Result<Latest, UpdateError> {
 
 /// A release's notes as plain lines for the screen: its page is written in Markdown, whose marks
 /// (headings' `#`, `**`, backticks, links) are taken out; the title, which names the release
-/// again, is left out, and blank lines are kept single.
+/// again, is left out, and blank lines are kept single. A paragraph or a list item is one line,
+/// however its page was wrapped as it was typed: the screen wraps for itself.
 pub fn notes_from_markdown(body: &str) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
+    // Whether the last line taken can be gone on with: a paragraph or a list item, not a heading.
+    let mut open = false;
     for (number, line) in body.lines().enumerate() {
         let line = line.trim_end();
-        let (heading, text) = match line.trim_start() {
-            marked if marked.starts_with('#') => (true, marked.trim_start_matches('#').trim_start()),
-            _ => (false, line),
-        };
+        let marked = line.trim_start();
+        let heading = marked.starts_with('#');
         if number == 0 && heading {
             continue;
         }
+        let text = if heading { marked.trim_start_matches('#').trim_start() } else { line };
         let plain = without_links(text).replace("**", "").replace('`', "");
-        if plain.is_empty() && lines.last().is_none_or(|last| last.is_empty()) {
+        if plain.trim().is_empty() {
+            if lines.last().is_some_and(|last| !last.is_empty()) {
+                lines.push(String::new());
+            }
+            open = false;
             continue;
         }
-        lines.push(plain);
+        match lines.last_mut() {
+            Some(last) if open && !heading && !starts_an_item(marked) => {
+                last.push(' ');
+                last.push_str(plain.trim_start());
+            }
+            _ => lines.push(plain),
+        }
+        open = !heading;
     }
     while lines.last().is_some_and(|l| l.is_empty()) {
         lines.pop();
     }
     lines
+}
+
+/// Whether a line of Markdown, its indent taken off, begins an item of a list: `- `, `* `, `+ `,
+/// or a number and `. `.
+fn starts_an_item(marked: &str) -> bool {
+    let numbered = marked.split_once(". ").is_some_and(|(number, _)| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()));
+    marked.starts_with("- ") || marked.starts_with("* ") || marked.starts_with("+ ") || numbered
 }
 
 /// `[words](address)` as its words.
@@ -932,6 +952,10 @@ mod tests {
         assert_eq!(without_links("[[x](y)"), "[x");
         assert_eq!(without_links("[open"), "[open");
         assert_eq!(notes_from_markdown("no title\n\n\n### A heading\ntext\n\n"), ["no title", "", "A heading", "text"]);
+        // A paragraph or an item wrapped over lines is one line, and each item its own.
+        let wrapped = "a line\nwrapped here\n\n- a bullet\n  goes on\n  - nested\n    too\n- another\n1. first\n   more\n## Head\nafter\nmore\n\n  under it\n  still";
+        assert_eq!(notes_from_markdown(wrapped), ["a line wrapped here", "", "- a bullet goes on", "  - nested too", "- another", "1. first more", "Head", "after more", "", "  under it still"]);
+        assert!(starts_an_item("- a") && starts_an_item("12. a") && !starts_an_item("-a") && !starts_an_item("a. b") && !starts_an_item("1.5 of them"));
         assert!(notes_from_markdown("").is_empty() && notes_from_markdown("# Only a title\n").is_empty());
     }
 
