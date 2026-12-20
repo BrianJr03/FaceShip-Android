@@ -243,6 +243,29 @@ as [Building](#building) says. In a checkout, `target/release/sb4 setup` does al
 but the unpacking, with the checkout's own source. The launcher's updates need a git checkout:
 they fetch the new source and build it from your game files (see [Updates](#updates)).
 
+### With RecompLauncher
+
+FaceShip can also be installed with [RecompLauncher](https://recomplauncher.com). A release has a
+file for it for each system, `FaceShip-<version>-windows-x64.zip`,
+`FaceShip-<version>-linux-x64.tar.gz` and `FaceShip-<version>-macos-arm64.zip`: the setup
+program, as `FaceShip`, with [`recomplauncher.json`](recomplauncher.json) beside it, the file that
+tells RecompLauncher how to set FaceShip up and start it.
+
+On RecompLauncher's setup screen, pick your copy of the game (and the Wii's common key for an
+ISO, WBFS or CISO image), and tick Rust's licence and, on Windows, Microsoft's for its C++ build
+tools, with the HD texture pack if you want it and, on Windows, any of the upscaler kits (each
+with its maker's licence). It then builds FaceShip in the game's folder with `FaceShip prepare`,
+its setup step: setup itself, with no window and no questions. What setup installs first where it
+is missing (Rust; on Windows, Microsoft's C++ build tools) is installed only with its licence
+ticked: where one is missing and not ticked, the step says which. Play starts the game itself
+(`FaceShip play`), without FaceShip's launcher. Its settings, its saves and its log are in the
+game's folder (`recompdata`), where RecompLauncher backs the saves up; RecompLauncher installs
+each new release and builds it again, and the launcher's own updates are off there.
+
+The two steps are as RecompLauncher's guide for developers describes them, and were tried as it
+runs them, on Windows (a wrong file, a whole build, the same again, and a start), but not yet in
+RecompLauncher itself, nor on Linux or macOS.
+
 ## Building
 
 Windows (or macOS: see [macOS](#macos); or x86-64 Linux: see
@@ -583,7 +606,7 @@ game's log says so (`[mods] not applied: …`). [PLAN.md](PLAN.md), "Mods", has 
 ## Updates
 
 A copy made by the setup program is updated by running a newer setup program (its Updates screen
-says so). In a git checkout, the launcher looks for a new version as it starts (Settings, Updates). It
+says so); one RecompLauncher installed, by RecompLauncher. In a git checkout, the launcher looks for a new version as it starts (Settings, Updates). It
 follows releases (`vMAJOR.MINOR.PATCH` tags on `main`, whose notes it shows), or every new commit
 of `main` if you choose nightly. An update fetches the new source into the checkout and builds it
 with `sb4 build` from your own game files, keeping your choices of the optional parts. The
