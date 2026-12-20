@@ -6,12 +6,13 @@ disc: the North American, European, Japanese or Asian version (see
 translated ahead of time into Rust and runs natively against a Rust reimplementation of the
 console: no emulator core, no interpreter, no JIT.
 
-**Version 1.0.1.** Windows is the main platform, and the one the game has been played on. The
-Linux and macOS ports are experimental: on Linux a contributor has run the title screen and the
-intro on an AMD card, and no more is known; the game has not yet been run on a Mac. 1.0.1 repairs
-the setup programs of 1.0.0 on all three systems, works around a crash of one graphics driver on
-Linux, and brings the name FaceShip to the programs (see [Status](#status)); the game plays the
-same.
+**Version 1.1.0.** Windows is the main platform: the whole game has been played on it. The Linux
+and macOS ports are experimental: contributors have played on Linux, on the monitor and in a VR
+headset, and on a Mac the game has been run up to the start of the first level. 1.1.0
+is the first update with new features since 1.0: all four versions of the game, mods, a real Wii
+Remote, two new ways to play in a VR headset (Immersive, and First person through Mario's eyes),
+path tracing that lights surfaces by what they are made of and runs much faster, AMD FSR on every
+system, and many fixes (see [Status](#status)).
 
 ## What it does
 
@@ -43,12 +44,20 @@ same.
   pad, the mouse or a VR headset's controllers (Co-Star Mode). A real Wii Remote paired with the
   computer can be played as on the console, with its Nunchuk, its pointer by a sensor bar, its
   own shakes and tilts and its vibration (off until switched on; written to the remote's known
-  protocol and tested against a simulated remote, not yet with a real one in hand).
+  protocol and tested against a simulated remote, not yet with a real one in hand). While the game
+  waits in a menu, the mouse's left button is A and its right one B.
 - **In the game.** A settings menu (F2) with every option, a real pause, fast-forward, text speed,
   saves kept with backups, and crash reports that are kept. An optional Discord status shows the level,
   stars and lives you have (Game page; off with one switch; see PLAN.md for what it needs); it and
   the button prompts follow the game's language, in all seven of them.
-- **VR.** A theater mode through OpenXR: the game on a big screen in a room of its own.
+- **VR.** Through OpenXR, three views: a theater mode (the game on a big screen in a room of its
+  own), Immersive (the game's world all around you, from the game's own camera) and First person
+  (you are Mario: you look round with your head, your hands hold his gloves, and you aim into the
+  world in 3D), with snap or smooth turning, a comfort vignette and a World size. In First person
+  a second player can play at the monitor, in third person.
+- **Mods.** Mods made for Riivolution, as GameBanana's for the game are, replace the game's files
+  without the disc's being changed. The launcher's Mods screen switches them on and off, and
+  browses and installs GameBanana's with a click (see [Mods](#mods)).
 - **The launcher.** Dressed in the game's own graphics, music and sounds (read from your files
   at run time), with every setting, the controls, the game files, the saves and updates.
 
@@ -59,7 +68,7 @@ has no use for.
 
 | | Windows 10 and 11, x64 | Linux, x86-64 (experimental) | macOS, Apple Silicon (experimental) |
 |---|---|---|---|
-| Where it stands | played through | builds and passes its tests; the game runs headless; run with a window by a contributor, on one AMD card, to the title screen and the intro | the tools build; built and run with a stand-in for the game's code; the full game not yet run on a Mac |
+| Where it stands | played through | builds and passes its tests; played by contributors on an AMD card (the title screen and the intro) and an NVIDIA card (levels, on the monitor and in a headset) | the tools build; the game run by a contributor up to the start of the first level |
 | Setup program | run from a disc's files to a built launcher | run up to the build, under WSL | built on GitHub; not yet run |
 | Path tracing | yes | with the port's own denoiser; not yet seen on a Linux GPU | no (MoltenVK has no ray tracing) |
 | FSR 3.1 upscaler | AMD's program, or the game's own passes | the game's own passes (not yet run on Linux) | the game's own passes (not yet run on a Mac) |
@@ -67,7 +76,7 @@ has no use for.
 | NVIDIA Reflex | yes | where NVIDIA's driver offers it | a Low latency mode in its place |
 | HDR | yes | KDE Plasma 6 on Wayland, or gamescope | through EDR, on screens that have it |
 | HD texture pack builder | yes | not yet tried (`sb4 build --no-hd` leaves it out) | through Metal; not yet tried |
-| VR | yes | not tried with a headset | no |
+| VR | yes | played in a Meta Quest 3 through WiVRn by a contributor | no |
 
 The game needs a GPU with Vulkan 1.3: on macOS through MoltenVK. The launcher draws with Vulkan
 on Windows and Linux, and with Metal on macOS.
@@ -136,9 +145,9 @@ archive is not read (unpack it first, then give setup the disc image or folder t
 The simplest way is the setup program, one file that does everything. From the repository's
 Releases page, download the one for your system:
 
-- Windows 10 and 11: `FaceShip-Setup-v1.0.1-windows-x64.exe`
-- Linux, x86-64 (experimental): `FaceShip-Setup-v1.0.1-linux-x86_64`
-- macOS, Apple Silicon (experimental): `FaceShip-Setup-v1.0.1-macos-arm64.zip`
+- Windows 10 and 11: `FaceShip-Setup-v1.1.0-windows-x64.exe`
+- Linux, x86-64 (experimental): `FaceShip-Setup-v1.1.0-linux-x86_64`
+- macOS, Apple Silicon (experimental): `FaceShip-Setup-v1.1.0-macos-arm64.zip`
 
 Put your disc image (or extracted game folder) beside it, or leave it in your Downloads, Desktop
 or Documents folder, and start it:
@@ -146,7 +155,7 @@ or Documents folder, and start it:
 - **Windows:** double-click it. It is not signed, so Windows may say "Windows protected your
   PC": choose More info, then Run anyway.
 - **Linux:** allow it to run as a program (in the file manager's Properties, or
-  `chmod +x FaceShip-Setup-v1.0.1-linux-x86_64` in a terminal), then double-click it or start it
+  `chmod +x FaceShip-Setup-v1.1.0-linux-x86_64` in a terminal), then double-click it or start it
   from a terminal. Its window needs Vulkan; where none can open, it asks in a terminal instead.
   On a Steam Deck, do this in Desktop Mode (Steam button, Power, Switch to Desktop). Playing in
   Game Mode has not been tried.
@@ -223,7 +232,7 @@ files, your choices and the HD pack. (Version 1.0.0 was called
 Starship: a copy in a folder named Starship is updated where it is.) To add or leave out an optional part, run it again and
 change them. `SHA256SUMS.txt` on the release lists the programs' checksums. The setup program is
 `sb4` with the release's source in it, so it takes `sb4`'s commands too, from a terminal:
-`FaceShip-Setup-v1.0.1-windows-x64.exe setup <disc image> --out <folder>` asks its questions
+`FaceShip-Setup-v1.1.0-windows-x64.exe setup <disc image> --out <folder>` asks its questions
 there instead (`--common-key <file>`, `--no-shortcuts`, `--no-steam`, `--no-start`, `--yes` to agree to the
 installs beforehand, and `sb4 build`'s options also work). On Windows it is a windowed program,
 so start it with `start /wait` in cmd, or `Start-Process -Wait -NoNewWindow` in PowerShell, for
@@ -474,7 +483,9 @@ What is different from Windows:
   Flatpak's too, by its own runtime. Then the runtime the system names as active:
   `active_runtime.x86_64.json` or `active_runtime.json` in `~/.config/openxr/1/`, then in
   `/etc/xdg/openxr/1/`. The VR page's VR server row puts one first; `XR_RUNTIME_JSON` names one
-  alone. It has not been tried with a headset.
+  alone. A contributor has played with WiVRn from Flathub and a Meta Quest 3 (Wayland, an NVIDIA
+  GTX 1650 Ti): the theater, Immersive through the title, the file select and levels, and First
+  person in levels. Monado and SteamVR on Linux have not been tried.
 
 ## Playing
 
@@ -527,6 +538,20 @@ version dumped already is not dumped again), or write them all at once with
 `sb4-hd-pack export <game-folder> <out-folder>`; [PLAN.md](PLAN.md), "Texture packs and texture
 dumping", says what is read and what is not. Dumped pictures are game data: keep them out of the
 repository.
+
+## Mods
+
+Mods made for Riivolution can be played, as GameBanana's mods for the game come: a folder laid
+out as the root of an SD card for Riivolution (`riivolution/*.xml` and the files they name). In
+the launcher, Home, Mods lists the mods in the `mods` folder beside the settings file, each
+switched on or off for the game's next start (where two replace the same file, the one turned on
+first wins), and browses GameBanana's mods for the game, with their pictures, descriptions and
+credits. Install takes one with a click: only a file GameBanana's own scan calls clean (zip, 7z
+or rar), from GameBanana's hosts, with its checksum checked. The disc's files are never changed:
+the game reads a mod's files in their place. A mod can replace the disc's files and add new
+ones, change the game's code (its `<memory>` patches, run by a small interpreter) and keep a
+save of its own; parts of a file, a whole `main.dol` and Ocarina hooks are not applied, and the
+game's log says so (`[mods] not applied: …`). [PLAN.md](PLAN.md), "Mods", has the details.
 
 ## Updates
 
@@ -588,113 +613,51 @@ Only what was checked is written here; [PLAN.md](PLAN.md), "Is it safe? The audi
 
 ## Status
 
-1.0.0 is the first release. On Windows the whole game plays: every mission and world map has
-been visited, and each option above was tried in the game ([PLAN.md](PLAN.md) has the
-measurements). The Linux port builds and passes its tests, and the game runs headless (no window,
-built and run under WSL). With a window and a GPU it has been run by a contributor, to the title
-screen and the intro on an AMD card (KDE Plasma 6, and inside gamescope); its sound and its pads
-there have not been reported on. The macOS
-port was built and run on a Mac with a stand-in for the game's code, but the game itself has not
-yet run on a Mac. Expect rough edges on both. The Windows setup program was run from a disc's
-files to a built launcher; the Linux one was run under WSL up to the build; the macOS one is
-built by GitHub Actions and has not yet been run.
+1.0.0 was the first release. 1.0.1 repaired its setup programs on all three systems, worked around
+a crash of one graphics driver on Linux and gave the programs the name FaceShip;
+[its release notes](https://github.com/tangerineturtle1/Faceship/releases/tag/v1.0.1) say how far
+those repairs were tried.
 
-1.0.1 is a repair of the setup programs, and the first release under the name FaceShip in the
-programs themselves (the window, the launcher, the folder and the shortcuts say FaceShip; a
-copy that 1.0.0 set up is found and updated where it is):
+1.1.0 is the first update with new features since 1.0
+([its release notes](https://github.com/tangerineturtle1/Faceship/releases/tag/v1.1.0) list them
+all):
 
-- **Windows.** A PC with a Visual Studio and no C++ tools was told the tools "were not added"
-  and sent to a page of Microsoft's that no longer exists. Setup now waits until Microsoft's
-  installer is really done before it looks for the tools, falls back on Microsoft's own
-  installer of the Build Tools (downloaded from Microsoft, run only with Microsoft's signature
-  on it) where winget is missing or does not do it, and names an address that is there.
-- **Linux.** On a Steam Deck the system's packages cannot be installed, and the build stopped
-  with "linker `cc` not found". Setup no longer needs them: where no C compiler works it
-  downloads one of its own (Zig) into FaceShip's folder, with no password, and the launcher
-  reads gamepads through SDL, so that libudev's development files and pkg-config are not needed.
-- **macOS.** The setup program was a bare file that a double-click could not start. It is now
-  an app in a zip, `FaceShip Setup`, and it no longer needs Homebrew.
-- **Setup's window.** On a system that has much to say before Install (a Linux with read-only
-  system files and no C compiler), the window's last lines were drawn over the box above them.
-  Each page now gives its buttons their room first, and the rest scrolls where the window is too
-  short for it; the window is made taller where the screen has the room, and can be resized. What
-  setup installs first has a box of its own, and the notes are shorter and say each thing once.
-- **Linux, AMD cards.** With Mesa 26.3.0 or 26.3.1 the game crashed at the title screen, about
-  two seconds after its window opened (seen on a Radeon 660M): a crash in the driver (RADV),
-  which Mesa 26.3.2 mended. The game works around it on those two versions (adriadam10's
-  work). Its log now names the graphics card and its driver at every start, and the launcher's
-  box after a crash gives the crash report's path once, without the log's last lines, which
-  said nothing of the crash.
+- all four versions of the game, each in its own languages, and Language: Automatic;
+- mods, GameBanana's among them, installed from the launcher;
+- a real Wii Remote, and mouse clicks in the game's menus;
+- the Immersive and First person views in a VR headset, with comfort settings, and two players
+  with one headset;
+- path tracing that lights surfaces by what they are made of and runs much faster, with Mario's
+  shadow falling straight under him while he is in the air;
+- AMD FSR 3.1 on every system, a steadier picture with DLSS and Ray Reconstruction (the stars stay
+  in the sky), and many fixes;
+- Discord status, and Add to Steam on Windows and Linux.
 
-How far these repairs were tried. The three paragraphs that follow are of the setup programs as
-they stood before the last changes (the window's layout, the name written FaceShip, the shorter
-notes, the driver workaround and what is shown after a crash); the paragraph after them is of
-those. (The setup programs that were run to their end last are builds of the commit two before
-the last, made as the release's are. The two after it give setup's window its own look on a
-system set to light, which is said below, and change this README and PLAN.md.)
-
-On Windows, on one PC (Windows 11), for real: with no Visual Studio at all setup installed
-Microsoft's build tools through winget, and with winget taken away through Microsoft's own
-installer; where the Build Tools were there without their C++ part it added it. Each time it
-went on to build the launcher and the game from the game's files, in a new folder, and both
-started. That PC has Windows' permission prompts switched off, so one thing was not met for
-real there: the Visual Studio Installer handing its work to a second process and coming back
-first, which is the likely cause of the report's message (on that PC the 1.0.0 setup did not
-fail either). That, a cancelled install, an installer already open, a restart asked for and a
-download Windows does not confirm were tried against stand-ins for Microsoft's programs: the
-1.0.0 setup gives the report's message there, and this one waits and goes on. Not tried: a PC
-with the permission prompts on, and Windows 10.
-
-On Linux, in a bare Ubuntu 24.04 on GitHub's runner, with no compiler, no C headers and no
-Rust: `sb4.sh` and the setup tool each fetched the toolchain from nothing and built with it,
-the launcher and the setup program were compiled and linked by it and need nothing of the
-system but its C library, SDL 3 was fetched, and the tests passed (but for one about memory,
-left out there, which fails on Linux whatever compiles it). The setup program itself has not
-yet been run through to a built game on Linux: its one run on a system without a compiler was
-under WSL 1, where the toolchain it fetched cannot run, and it stopped there and said so. The
-game was not built with the toolchain (it is made from your own files), and nothing has run
-on a Steam Deck yet.
-
-On macOS, the app was built, unpacked and opened on GitHub's macOS 26 runner, where its window
-came up, and the setup tool's tests passed there; the question macOS asks at the first start
-of a download, and a whole setup, have not been tried on a Mac.
-
-The last changes. On the same Windows PC the setup program was run twice to its end: into a new
-folder (built in 3 min 15 s), and over a copy that 1.0.0 had unpacked into a Starship folder,
-which it found and updated where it was. The launcher and the game started each time. The
-launcher of a git checkout of 1.0.0 found 1.0.1 on a local copy of the repository, installed
-it, and started as FaceShip Launcher. Setup's window is drawn by tests without a screen (its
-fullest first page at four sizes, a failed setup with a long message), on Windows and on Linux,
-and was looked at on Windows filled with the lines of the Linux report, at its full height and
-squeezed short. It has not been seen on a Linux desktop, where how far it may grow is the
-desktop's to grant.
-
-On GitHub's runners, on the commit two before the last: the Linux trial passed again (a bare
-Ubuntu 24.04 with no compiler: the toolchain fetched, the programs built with it, 1,118 tests),
-and the macOS app was built and opened, its window in the new layout, and the setup tool's 93
-tests passed on the Mac. That window's picture showed one more fault, which 1.0.0 had too: on a
-system set to a light look (the runner; Windows as it comes) the window took the toolkit's
-light look, grey buttons and dark words on its dark blue. It has its own look everywhere now,
-which a test draws under both; the macOS app of the release itself is built and opened on a
-runner once more before it is published.
-
-The driver workaround was tried by its author on a Radeon 660M: with Mesa 26.3.1 the game
-crashed at the title in seven runs of seven, and with the workaround it ran on, the title and
-the intro drawn. Whether the report that led to it (a crash two seconds after the window
-opened, on Bazzite, the card not known) was that crash is not known: neither the game's log nor
-its crash report named the card or its driver then.
+How far it was tried. On Windows the whole game plays: every mission and world map has been
+visited, and each option above was tried in the game ([PLAN.md](PLAN.md) has the measurements).
+On Linux, contributors have played with a GPU: on an AMD card to the title screen and the intro
+(KDE Plasma 6, and inside gamescope), and on an NVIDIA card in levels, on the monitor and in a
+Meta Quest 3 through WiVRn; several of this release's Linux changes are checked by builds and
+tests only. On a Mac a contributor has run the game up to the start of the first level (an M6 Mac
+mini). Not yet tried: a real Wii Remote (written to its published protocol and tested against a
+simulated one), Discord status with a real Discord, Add to Steam with a real Steam client or in
+the Steam Deck's Game Mode, the VR servers Virtual Desktop, Meta Link and Monado, the switch to
+Rust for Microsoft's tools on a PC whose default Rust is the GNU one, and the game's own FSR
+passes on a Mac.
 
 Known gaps:
 
 - In the HD pack, the textures whose smaller mip levels are painted to change with distance
   (cloud layers, lava, some grass) still show their originals.
-- On Linux, the game has been seen on one PC with a GPU, to the title screen and the intro; its
-  sound and pads have not been reported on; the HD texture pack builder has not been tried
-  (build with `sb4 build --no-hd`); VR has not been tried with a headset; and HDR needs KDE
-  Plasma 6 on Wayland or gamescope.
-- On macOS there is no path tracing, upscaler or VR; a Low latency mode stands in for Reflex, and
-  HDR goes through EDR. `sb4 build` makes `FaceShip.app`, which has not yet been tried on another
-  Mac.
+- In the Immersive and First person views, some of the game's screen effects are not yet right
+  in the headset: wipes the game draws in 3D, and effects it places by where they are on the
+  screen.
+- On Linux, the game's sound and pads have not been reported on; the HD texture pack builder has
+  not been tried (build with `sb4 build --no-hd`); and HDR needs KDE Plasma 6 on Wayland or
+  gamescope.
+- On macOS there is no path tracing, DLSS, XeSS or VR: the upscaler is the game's own FSR passes,
+  a Low latency mode stands in for Reflex, and HDR goes through EDR. `sb4 build` makes
+  `FaceShip.app`, which has not yet been tried on another Mac.
 
 [PLAN.md](PLAN.md) has the design, the measurements and what is open.
 

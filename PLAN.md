@@ -3973,6 +3973,11 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   theme to dark for good, and a test draws the window under both (8d895f5, the commit after).
   Not tried: the window on a Linux or macOS desktop with such
   notes; the workaround on a card of ours (its author's Radeon 660M is the only one).
+  1.1.0 (20 December) is the first release with new features since 1.0: `main` takes rc-test's
+  work (pull requests 8–12, 14, 18, 19, 26–29, 35–43, 46 and 49 merged, and the passes recorded
+  above), published in 1.0.1's order. Its setup programs are built as 1.0.1's were (scripts in
+  `C:\dev\sb4-test\release\v1.1.0`), but from crates vendored anew from this PC's cache, as the
+  release has crates 1.0.0's did not, and the Linux one is built under WSL in that folder.
   What an update builds is chosen on the same screen (*HD Texture Pack*, *NVIDIA DLSS*) and kept in
   the checkout's `hd/choices.txt`, not in the settings (see "Build choices and build speed").
   Tried end to end on 15 Dec with a copy one commit behind a local copy of the repository
@@ -6264,12 +6269,16 @@ twoxy's port of Dolphin's `RiivolutionParser.cpp`) and `crates/hw/src/mods.rs` (
   folder. The names and the tree stay as they are.
 - **What is applied:** `<file>` and `<folder>` patches that replace whole files the disc has
   (paths compared without case, as Riivolution does; a `disc` without a leading `/` names the
-  first file of that name anywhere, as Dolphin's `ApplyFilePatchToFST` does). **What is not, said in the log as
-  `[mods] not applied: …`:** parts of a file (`offset`, `fileoffset`, `length`), files the disc
-  does not have (`create`), patches to memory (`<memory>`: the game's program is native code
-  here, not the disc's), `main.dol` and saves (`<savegame>`); also a file missing from the mod,
-  a disc path the disc lacks, a patch whose `root` leaves the mod (skipped) and a file past the
-  disc's 16 GiB (skipped). A path that would leave the mod's folder is refused.
+  first file of that name anywhere, as Dolphin's `ApplyFilePatchToFST` does), or add ones it
+  does not have (`create`, for a path from the disc's root, as Dolphin does: a new file gets an
+  entry of its own in the table); `<memory>` patches, written into the game's memory before it
+  starts (code they change runs in `crates/hw/src/mods.rs`'s interpreter, the game's program
+  being native code here, not the disc's); and `<savegame>`, a save of the mod's own in its
+  folder (a later mod with one of its own is skipped). **What is not, said in the log as
+  `[mods] not applied: …`:** parts of a file (`offset`, `fileoffset`, `length`), a whole
+  `main.dol` and Ocarina hooks; also a file missing from the mod, a disc path the disc lacks, a
+  patch whose `root` leaves the mod (skipped) and a file past the disc's 16 GiB (skipped). A path
+  that would leave the mod's folder is refused.
 - **Faceship's own readers of the game's files** (texts, title bar, the headset's room,
   `--stage`) ask `sb4_disc::replaced`, so they read what the game reads.
 - **The launcher's Mods screen** (`launcher/src/mods_page.rs`, Home's fifth line, `--page
