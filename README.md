@@ -635,7 +635,7 @@ Only what was checked is written here; [PLAN.md](PLAN.md), "Is it safe? The audi
   the programmer promises it by hand. It is not a label for dangerous software, and not another
   version of Rust: it is part of the stable language, and every program that talks to a graphics
   card, a window system or a C library (Vulkan, SDL, Windows) has such blocks, as the libraries it
-  uses do. This project has 871 by hand, and about a quarter say in a comment why they are sound.
+  uses do. This project has about 1,100 by hand, and three in ten say in a comment why they are sound.
   They are in the graphics, window, audio, gamepad and system-call code and in the memory the
   recompiled game runs in, and the code that translates the game has about 50,000 more
   (calls between its parts, written by `sb4 recompile`). The crates that read your game's disc

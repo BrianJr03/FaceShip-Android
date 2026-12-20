@@ -4111,10 +4111,13 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   Not tried: the window on a Linux or macOS desktop with such
   notes; the workaround on a card of ours (its author's Radeon 660M is the only one).
   1.1.0 (20 December) is the first release with new features since 1.0: `main` takes rc-test's
-  work (pull requests 8–12, 14, 18, 19, 26–29, 35–43, 46 and 49 merged, and the passes recorded
-  above), published in 1.0.1's order. Its setup programs are built as 1.0.1's were (scripts in
+  work (pull requests 8–12, 14, 18, 19, 26–29, 35–43, 46 and 49 merged, the Mac's twelve
+  commits of pull request 48's branch, and the passes recorded above), published in 1.0.1's
+  order. Its setup programs are built as 1.0.1's were (scripts in
   `C:\dev\sb4-test\release\v1.1.0`), but from crates vendored anew from this PC's cache, as the
-  release has crates 1.0.0's did not, and the Linux one is built under WSL in that folder.
+  release has crates 1.0.0's did not, and the Linux one is built under WSL in that folder. With
+  them go the archives RecompLauncher installs (see the fifteenth pass): the same programs as
+  `FaceShip`, each with `recomplauncher.json` beside it.
   What an update builds is chosen on the same screen (*HD Texture Pack*, *NVIDIA DLSS*) and kept in
   the checkout's `hd/choices.txt`, not in the settings (see "Build choices and build speed").
   Tried end to end on 15 Dec with a copy one commit behind a local copy of the repository
@@ -4899,7 +4902,10 @@ No crate with a fixed version is in a build, so there was nothing to update with
 **`unsafe` in the project** (blocks written by hand, outside the code the recompiler generates, its examples and its
 tests): 871 `unsafe { }` blocks in these crates, counted again by a script on 17 December (a first
 count of 16 December said 713, and had left out files), with what they are for. The last column
-counts the `unsafe fn`, `unsafe impl` and `unsafe extern` declarations.
+counts the `unsafe fn`, `unsafe impl` and `unsafe extern` declarations. (Counted again on 20
+December for 1.1.0, with the Mac's Metal and Bluetooth code and the work since: 1,100 blocks,
+331 of them with a comment within four lines that says why they are sound. The table below is
+17 December's.)
 
 | Crate | Blocks | Declarations | For |
 |---|---|---|---|
