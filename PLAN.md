@@ -2139,6 +2139,18 @@ the monitor the fireballs of Bowser's lava level still flickered.
   (`Room::settled` counts it as there, empty, with the screen in it); and all round the picture
   could come back with the old view's last frame and go black again at the new view's first, so
   it waits for a frame drawn since the change, or `FADE_WAIT` where the game is held still.
+  A second reading before the release (four readers: what goes public, the fades as they stood,
+  what is written here against the code, the layouts shared with the shaders and the path
+  without a headset) found two more in the theater. Another room chosen is read on a thread
+  while the one before stays, and that one counted as settled: the picture came back with the
+  old room and the new one took its place at full brightness. `Room::settled` is now the room
+  *wanted* being the one shown, with none being read. And a room whose thread could not be
+  started, or whose models do not fit, left nothing to wait for and nothing settled, black for
+  good: both count as failed now, and in the theater the picture comes back after
+  `FADE_GIVE_UP` (5 s) of black with whatever there is (`comes_back`). Left as it is: with
+  the VR options open the theater's screen does not dim with the room (the options are drawn
+  on it after the fade's copy, and dimming them needs an image more; not to be tried without a
+  headset), so over a change made from the options the panel stays lit while the room goes.
 - **Pictures between two of an upscaler's** (`moved.wgsl`). Round the lava tower the camera goes
   fast by what is near, and nearly all the picture between two upscaled ones was the one drawn.
   (1) What the camera has come nearer to, or gone further from, was taken for another thing: its
@@ -2148,7 +2160,7 @@ the monitor the fireballs of Bowser's lava level still flickered.
   the traced light before it is denoised, grainy and paler: the last picture is no longer held
   to its colours (`relit`; what changes without moving stays as it was until the game's next
   frame). (3) A particle's mark needs half its alpha (`PARTICLE_SHOWS` 0.5), and only a large
-  one (`PARTICLE_LARGE`: five of nine places 2% of the picture's height apart) is taken from
+  one (`PARTICLE_LARGE`: five of nine places some 2% of the picture's height across) is taken from
   the picture drawn: a spark stays with the last picture, where it had left a pale disc of the
   wall behind it in two pictures of three. Tried and dropped: adding what changed between the
   two pictures drawn (their grain, under Ray Reconstruction), putting the picture drawn in the
@@ -4210,6 +4222,14 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   release has crates 1.0.0's did not, and the Linux one is built under WSL in that folder. With
   them go the archives RecompLauncher installs (see the fifteenth pass): the same programs as
   `FaceShip`, each with `recomplauncher.json` beside it.
+  1.1.1 (the same day) is what is published. 1.1.0's tag was pushed with `main`, which already
+  offers it to git checkouts through the launcher, and the faults of the sixteenth pass were
+  found before its release was published. The launcher would have found a 1.1.0 made anew (it
+  goes by whether the newest release's commit is in the copy, and fetches the tag as GitHub has
+  it: `decide`, `check`), but a tag once pushed is not moved: plain git keeps the tag a checkout
+  has, and one name would have stood for two builds. So the mended build has a version of its
+  own, and 1.1.0's tag stays where it was, never a published release. Built with 1.1.0's
+  scripts and vendored crates, in its folders (`C:\dev\sb4-test\release\v1.1.1`).
   What an update builds is chosen on the same screen (*HD Texture Pack*, *NVIDIA DLSS*) and kept in
   the checkout's `hd/choices.txt`, not in the settings (see "Build choices and build speed").
   Tried end to end on 15 Dec with a copy one commit behind a local copy of the repository

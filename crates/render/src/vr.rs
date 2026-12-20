@@ -97,6 +97,9 @@ const BLINK_IN: Duration = Duration::from_millis(250);
 /// (the one before is the old view's, or the place it has just left), or after this long with
 /// none: the game is held still while the options are open, and draws nothing new.
 const FADE_WAIT: Duration = Duration::from_millis(600);
+/// In the theater the picture comes back after this long in black whatever there is to show
+/// (a room still being read, a game that has drawn nothing yet): black is never for good.
+const FADE_GIVE_UP: Duration = Duration::from_secs(5);
 /// A snap turn is a cut of the game's camera by its own angle, which the comfort vignette is
 /// for: no cut seen this long after one makes the picture black.
 const SNAP_CUT: Duration = Duration::from_millis(200);
@@ -134,6 +137,15 @@ impl Fade {
             other => other,
         }
     }
+}
+
+/// Whether the picture may come back from black, `dark_for` being how long it has been black
+/// (none while it is not): there is a picture to show (`ready`), all round one the game has
+/// drawn since the change (`fresh`) or [`FADE_WAIT`] of black with none; and in the theater
+/// after [`FADE_GIVE_UP`] in any case.
+fn comes_back(immersive: bool, ready: bool, fresh: bool, dark_for: Option<Duration>) -> bool {
+    let dark = |long: Duration| dark_for.is_some_and(|d| d >= long);
+    if immersive { ready && (fresh || dark(FADE_WAIT)) } else { ready || dark(FADE_GIVE_UP) }
 }
 
 /// Whether going from `old` to `new` changes what the headset shows for something else: another
@@ -417,8 +429,11 @@ impl Vr {
     pub fn fade_on(&mut self, renderer: &mut Renderer, ready: bool, number: u64) {
         let now = Instant::now();
         // (All round, a frame drawn since the change: see `FADE_WAIT`.)
-        let waited = matches!(self.fade, Fade::Dark(since) if now.saturating_duration_since(since) >= FADE_WAIT);
-        let ready = ready && (!self.immersive || number != self.seen_at_change || waited);
+        let dark_for = match self.fade {
+            Fade::Dark(since) => Some(now.saturating_duration_since(since)),
+            _ => None,
+        };
+        let ready = comes_back(self.immersive, ready, number != self.seen_at_change, dark_for);
         let waits = self.switch || self.map_wanted != self.world_map;
         self.fade = match self.fade {
             Fade::Shown if waits => Fade::Out(now, 1.0),
@@ -740,6 +755,23 @@ mod tests {
     }
 
     #[test]
+    fn black_waits_for_a_picture_of_the_new_view_but_not_for_good() {
+        let ms = Duration::from_millis;
+        // All round: a frame the game has drawn since the change, or a while of black with none
+        // (the game held still), and never without a picture at all.
+        assert!(comes_back(true, true, true, Some(ms(0))));
+        assert!(!comes_back(true, true, false, Some(ms(100))));
+        assert!(comes_back(true, true, false, Some(FADE_WAIT)));
+        assert!(!comes_back(true, false, true, Some(ms(60_000))));
+        // In the theater: once the room and a picture are there; and without them, after a
+        // few seconds, with what there is.
+        assert!(comes_back(false, true, false, Some(ms(0))));
+        assert!(!comes_back(false, false, false, Some(ms(1000))));
+        assert!(comes_back(false, false, false, Some(FADE_GIVE_UP)));
+        assert!(!comes_back(false, false, false, None));
+    }
+
+    #[test]
     fn only_another_view_room_or_eye_size_waits_for_black() {
         let theater = VrSettings { view: VrView::Theater, ..VrSettings::default() };
         let immersive = VrSettings { view: VrView::Immersive, ..VrSettings::default() };
@@ -749,11 +781,9 @@ mod tests {
         assert!(!switches(&theater, &VrSettings { screen_width: theater.screen_width + 0.5, ..theater.clone() }));
         assert!(!switches(&immersive, &VrSettings { world_size: 0.5, snap_turn: !immersive.snap_turn, panel_distance: 3.0, ..immersive.clone() }));
         // Another room shows in the theater only.
-        let other = [VrTheme::Starship, VrTheme::from("grass".to_string())].into_iter().find(|t| *t != theater.theme).unwrap_or(VrTheme::Starship);
-        if other != theater.theme {
-            assert!(switches(&theater, &VrSettings { theme: other, ..theater.clone() }));
-            assert!(!switches(&immersive, &VrSettings { theme: other, ..immersive.clone() }));
-        }
+        let other = if theater.theme == VrTheme::World1 { VrTheme::Starship } else { VrTheme::World1 };
+        assert!(switches(&theater, &VrSettings { theme: other, ..theater.clone() }));
+        assert!(!switches(&immersive, &VrSettings { theme: other, ..immersive.clone() }));
     }
 
     #[test]

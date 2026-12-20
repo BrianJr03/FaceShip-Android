@@ -171,6 +171,14 @@ impl Posed {
     }
 }
 
+/// [`Room::settled`], of what it goes by: the theme of the room `shown`, the one `wanted`,
+/// whether one is being read (`loading`) and whether the wanted one could not be had (`failed`).
+/// A room chosen and not yet there is still to come, though the one before is shown meanwhile:
+/// a picture that came back from black with that one would show the change.
+fn settled(shown: Option<VrTheme>, wanted: VrTheme, loading: bool, failed: bool) -> bool {
+    failed || (!loading && shown == Some(wanted))
+}
+
 /// The room.
 pub struct Room {
     files: PathBuf,
@@ -237,11 +245,11 @@ impl Room {
         room
     }
 
-    /// Whether there is nothing more to wait for: the room is there, or could not be read (it is
-    /// then empty, with the screen in it).
+    /// Whether there is nothing more to wait for: the room wanted is the one shown, or it could
+    /// not be read or placed (the room before stays then, or none, with the screen in it).
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn settled(&self) -> bool {
-        self.ready() || self.failed.is_some()
+        settled(self.placed.as_ref().map(|placed| placed.scene.theme), self.wanted, self.loading.is_some(), self.failed.is_some())
     }
 
     /// Whether a theme has been read and is shown.
@@ -277,6 +285,10 @@ impl Room {
             let _ = tx.send(read_scene(&files, theme));
         });
         self.loading = spawned.is_ok().then_some((theme, rx));
+        if self.loading.is_none() {
+            // (No thread to read it on: not read, as far as whoever waits for it goes.)
+            self.failed = Some(Instant::now());
+        }
     }
 
     /// Takes a scene that has finished being read, and puts its models in memory.
@@ -326,6 +338,7 @@ impl Room {
             let normals_at = (next + len).next_multiple_of(apart);
             if normals_at + posed > start + HALF_SIZE {
                 eprintln!("[vr] the room's models do not fit in its memory");
+                self.failed = Some(Instant::now());
                 return;
             }
             self.mem.write_bytes(next, &loaded.model.bytes);
@@ -1105,6 +1118,24 @@ fn read_lights(files: &Path, stage: &str) -> Lights {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_room_chosen_is_waited_for_and_one_that_cannot_be_had_is_not() {
+        let (grass, ship) = (VrTheme::World1, VrTheme::Starship);
+        // The first room: not until it is read; then it is.
+        assert!(!settled(None, ship, true, false));
+        assert!(settled(Some(ship), ship, false, false));
+        // Another one chosen: the one before is still shown, and is not what is waited for,
+        // neither while the new one is read nor in the moment before its reading starts.
+        assert!(!settled(Some(ship), grass, true, false));
+        assert!(!settled(Some(ship), grass, false, false));
+        assert!(settled(Some(grass), grass, false, false));
+        // Flicking on while one is read: the one stopped at is read next.
+        assert!(!settled(Some(grass), grass, true, false));
+        // What could not be read or placed is not waited for, with a room before or none.
+        assert!(settled(Some(ship), grass, false, true));
+        assert!(settled(None, ship, false, true));
+    }
 
     /// The game's files, where `sb4` extracts them in a checkout; the tests that need them
     /// pass without looking when they are not there.
