@@ -40,6 +40,9 @@ struct Copy {
     // away from, across and down the copied region (in 65535ths, packed 16 bits each).
     vignette: f32,
     vignette_middle: u32,
+    // How much of a display copy's picture is shown: 1, all of it; less as VR's picture goes to
+    // black and comes back (see `Fade` in `vr.rs`).
+    fade: f32,
 }
 
 var<immediate> copy: Copy;
@@ -290,7 +293,7 @@ fn fs_show(in: Varyings) -> @location(0) vec4<f32> {
     if (gamma != 1.0) {
         shown = vec4<f32>(pow(c.rgb, vec3<f32>(1.0 / gamma)), c.a);
     }
-    shown = vec4<f32>(shown.rgb * vignette_at(in.uv), shown.a);
+    shown = vec4<f32>(shown.rgb * vignette_at(in.uv) * copy.fade, shown.a);
     if (copy.in_scale == 0.0) {
         return shown;
     }

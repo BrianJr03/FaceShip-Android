@@ -68,6 +68,79 @@ pub(crate) struct Vr {
     /// Immersive or full dive while the game is on a world map: the theater is shown instead,
     /// from Starship Mario's helm (see [`Vr::see_world_map`]).
     world_map: bool,
+    /// And whether the game is on one now: put in effect once the picture is black.
+    map_wanted: bool,
+    /// The settings changed for another view, room or eye size: put in effect once it is black.
+    switch: bool,
+    /// How much of the picture is shown, see [`Vr::fade`].
+    fade: Fade,
+    /// The game frame last seen, whether its camera was Mario's own (full dive), and whether
+    /// the headset had the game: what a change of is covered by coming back from black.
+    seen: (u64, bool, bool),
+    /// When the last snap turn was made (see [`SNAP_CUT`]).
+    snap_at: Option<Instant>,
+    /// The game frame last seen when what is shown was last changed (see [`FADE_WAIT`]).
+    seen_at_change: u64,
+}
+
+/// What the headset shows goes to black before it is changed for something else (another view,
+/// another room, the helm at a world map: the eyes' pictures are made anew, which holds the game
+/// up a moment, and the game's camera goes elsewhere), and comes back after: how long it takes to
+/// go, how long it stays black at the least, and how long it takes to come back. And how long it
+/// takes to come back where it is black at once: at the session's start, after the game's camera
+/// cut to another place, when the view is put straight, and when the headset has the game back.
+const FADE_OUT: Duration = Duration::from_millis(180);
+const FADE_DARK: Duration = Duration::from_millis(120);
+const FADE_IN: Duration = Duration::from_millis(350);
+const BLINK_IN: Duration = Duration::from_millis(250);
+/// All round, the picture comes back from a change only with a frame the game has drawn since
+/// (the one before is the old view's, or the place it has just left), or after this long with
+/// none: the game is held still while the options are open, and draws nothing new.
+const FADE_WAIT: Duration = Duration::from_millis(600);
+/// A snap turn is a cut of the game's camera by its own angle, which the comfort vignette is
+/// for: no cut seen this long after one makes the picture black.
+const SNAP_CUT: Duration = Duration::from_millis(200);
+
+/// How much of the picture the headset shows, as it goes to black and comes back (see
+/// [`Vr::fade`]): all of it; going, since when and from how much; black, since when; coming
+/// back, since when and over how long.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Fade {
+    Shown,
+    Out(Instant, f32),
+    Dark(Instant),
+    In(Instant, Duration),
+}
+
+impl Fade {
+    /// How much of the picture is shown at `now`, 0 to 1: eased, slow at both ends.
+    fn level(&self, now: Instant) -> f32 {
+        let part = |since: Instant, over: Duration| (now.saturating_duration_since(since).as_secs_f32() / over.as_secs_f32().max(1e-3)).clamp(0.0, 1.0);
+        let eased = |t: f32| t * t * (3.0 - 2.0 * t);
+        match *self {
+            Fade::Shown => 1.0,
+            Fade::Out(since, from) => from * (1.0 - eased(part(since, FADE_OUT))),
+            Fade::Dark(_) => 0.0,
+            Fade::In(since, over) => eased(part(since, over)),
+        }
+    }
+
+    /// What it is at `now`, with nothing waiting to be changed: black stays so at least
+    /// [`FADE_DARK`] and until there is a picture to show (`ready`), then comes back.
+    fn gone_on(self, now: Instant, ready: bool) -> Fade {
+        match self {
+            Fade::Dark(since) if ready && now.saturating_duration_since(since) >= FADE_DARK => Fade::In(now, FADE_IN),
+            Fade::In(since, over) if now.saturating_duration_since(since) >= over => Fade::Shown,
+            other => other,
+        }
+    }
+}
+
+/// Whether going from `old` to `new` changes what the headset shows for something else: another
+/// view, eyes of another size, or in the theater another room. (The rest, a slider's worth, is
+/// in effect at once.)
+fn switches(old: &VrSettings, new: &VrSettings) -> bool {
+    old.view != new.view || old.eye_resolution != new.eye_resolution || (old.theme != new.theme && !new.view.all_round())
 }
 
 /// The screen at Starship Mario's helm, like a map projected over the wheel: its distance and
@@ -184,6 +257,14 @@ impl Vr {
             snapped: false,
             vignette: (0.0, Instant::now(), None),
             world_map: false,
+            map_wanted: false,
+            switch: false,
+            // (Black until there is a picture: the room is empty until its place is read, and
+            // all round there is none before the game's first frame.)
+            fade: Fade::Dark(Instant::now()),
+            seen: (0, false, true),
+            snap_at: None,
+            seen_at_change: 0,
         })
     }
 
@@ -272,6 +353,7 @@ impl Vr {
             self.snapped = true;
             sb4_input::vr_snap(turn.signum() * self.settings.snap_angle.to_radians());
             self.vignette.2 = Some(Instant::now() + VIGNETTE_SNAP);
+            self.snap_at = Some(Instant::now());
         }
     }
 
@@ -314,23 +396,84 @@ impl Vr {
 
     /// Puts `new` in effect now: the theme, the screen, and the eyes' resolution. (Whether VR is
     /// on at all is for the next start.)
+    /// A change to another view, room or eye size waits until the picture has gone to black
+    /// (see [`Vr::fade`]), and what else changed with it, or changes while it waits, waits too.
     pub fn apply(&mut self, new: VrSettings, renderer: &mut Renderer) {
         if new == self.settings {
             return;
         }
+        self.switch |= switches(&self.settings, &new);
         self.settings = new;
-        self.put(renderer);
+        if !self.switch {
+            self.put(renderer);
+        }
+    }
+
+    /// Each headset frame, before it is drawn: goes on with the picture's going to black and
+    /// coming back, and once it is black puts in effect what waited for that (another view, room
+    /// or eye size, and the helm at a world map), which makes the eyes' pictures anew. `ready`:
+    /// there is a picture to come back with (the room has been read, or cannot be; all round,
+    /// the game has drawn a frame, `number` being its last).
+    pub fn fade_on(&mut self, renderer: &mut Renderer, ready: bool, number: u64) {
+        let now = Instant::now();
+        // (All round, a frame drawn since the change: see `FADE_WAIT`.)
+        let waited = matches!(self.fade, Fade::Dark(since) if now.saturating_duration_since(since) >= FADE_WAIT);
+        let ready = ready && (!self.immersive || number != self.seen_at_change || waited);
+        let waits = self.switch || self.map_wanted != self.world_map;
+        self.fade = match self.fade {
+            Fade::Shown if waits => Fade::Out(now, 1.0),
+            Fade::In(..) if waits => Fade::Out(now, self.fade.level(now)),
+            Fade::Out(since, _) if now.saturating_duration_since(since) >= FADE_OUT => Fade::Dark(now),
+            other => other,
+        };
+        if matches!(self.fade, Fade::Dark(_)) && waits {
+            self.switch = false;
+            self.world_map = self.map_wanted;
+            self.put(renderer);
+            self.seen_at_change = number;
+            // (Black from now, however long that took.)
+            self.fade = Fade::Dark(Instant::now());
+        } else if !waits {
+            self.fade = self.fade.gone_on(now, ready);
+        }
+    }
+
+    /// How much of the picture the headset is shown now: 1, all of it; 0, black.
+    pub fn fade(&self) -> f32 {
+        self.fade.level(Instant::now())
+    }
+
+    /// The picture is black at once and comes back: over what changes it all in one frame (the
+    /// game's camera cut to another place, the view was put straight). Not while it is going to
+    /// black or is black already.
+    pub fn blink(&mut self) {
+        if matches!(self.fade, Fade::Shown | Fade::In(..)) {
+            self.fade = Fade::In(Instant::now(), BLINK_IN);
+        }
+    }
+
+    /// Tells what the frame about to be shown is: the game's frame `number` (0: none), whether
+    /// its camera `cut` to another place from the frame before, whether the camera is Mario's own
+    /// (`dived`: full dive, in play), and whether the headset has the game (`focused`, not its
+    /// own menu). All round, a cut and a change of whose camera it is are covered by coming back
+    /// from black, and so is the game's return to the headset in any view.
+    pub fn see_frame(&mut self, number: u64, cut: bool, dived: bool, focused: bool) {
+        let (seen, was_dived, was_focused) = self.seen;
+        let new = number != 0 && number != seen;
+        let cut = cut && self.snap_at.is_none_or(|at| at.elapsed() >= SNAP_CUT);
+        let jumped = self.immersive && new && (cut || (self.dive && dived != was_dived));
+        if jumped || (focused && !was_focused) {
+            self.blink();
+        }
+        self.seen = (if number != 0 { number } else { seen }, if new { dived } else { was_dived }, focused);
     }
 
     /// Immersive and full dive: while the game is on a world map (`on`), the theater is shown
     /// instead, from Starship Mario's helm, as if picking the galaxy from its deck; the view
     /// chosen comes back as the game leaves the map.
-    pub fn see_world_map(&mut self, on: bool, renderer: &mut Renderer) {
-        let forced = on && self.settings.view.all_round();
-        if forced != self.world_map {
-            self.world_map = forced;
-            self.put(renderer);
-        }
+    /// The change waits until the picture has gone to black (see [`Vr::fade_on`]).
+    pub fn see_world_map(&mut self, on: bool) {
+        self.map_wanted = on && self.settings.view.all_round();
     }
 
     /// The settings as shown now: the player's, or on a world map the theater on Starship Mario.
@@ -485,7 +628,7 @@ fn quat_turn(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
 }
 
 /// The view's code for the game (see `sb4_input::vr_view`).
-fn view_code(view: VrView) -> u8 {
+pub(crate) fn view_code(view: VrView) -> u8 {
     match view {
         VrView::Theater => sb4_input::VR_THEATER,
         VrView::Immersive => sb4_input::VR_IMMERSIVE,
@@ -537,7 +680,7 @@ fn eye_size(xr: &Xr, settings: &VrSettings) -> (u32, u32) {
 
 /// How many pixels the game's picture has: as many as the headset gives the screen across the
 /// part of the view it fills, a little more for sharpness, at 16:9.
-fn picture_size(settings: &VrSettings, eye: (u32, u32)) -> (u32, u32) {
+pub(crate) fn picture_size(settings: &VrSettings, eye: (u32, u32)) -> (u32, u32) {
     let share = (settings.degrees_wide() / HEADSET_FOV).min(1.0);
     let width = (eye.0 as f32 * share * OVERSAMPLE) as u32;
     let width = width.clamp(PICTURE_WIDTH.0, PICTURE_WIDTH.1).next_multiple_of(16);
@@ -568,6 +711,49 @@ mod tests {
     fn through(words: &[f32; EYE_WORDS], p: [f32; 3]) -> [f32; 3] {
         let row = |r: usize| words[r * 4] * p[0] + words[r * 4 + 1] * p[1] + words[r * 4 + 2] * p[2] + words[r * 4 + 3];
         [row(0), row(1), row(2)]
+    }
+
+    #[test]
+    fn the_picture_goes_to_black_and_comes_back_smoothly() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        assert_eq!(Fade::Shown.level(at(0)), 1.0);
+        assert_eq!(Fade::Dark(start).level(at(500)), 0.0);
+        // Going: from all of it (or from as much as there was) to none, never up on the way.
+        let out = Fade::Out(start, 1.0);
+        assert_eq!(out.level(at(0)), 1.0);
+        assert_eq!(out.level(start + FADE_OUT), 0.0);
+        assert!((out.level(start + FADE_OUT / 2) - 0.5).abs() < 1e-3);
+        assert_eq!(Fade::Out(start, 0.4).level(at(0)), 0.4);
+        // Coming back: from none to all, eased at both ends, never down on the way.
+        let back = Fade::In(start, FADE_IN);
+        let levels: Vec<f32> = (0..=20).map(|i| back.level(start + FADE_IN * i / 20)).collect();
+        assert_eq!((levels[0], levels[20]), (0.0, 1.0));
+        assert!(levels.windows(2).all(|w| w[1] >= w[0]), "{levels:?}");
+        assert!(levels[1] < 0.02 && levels[19] > 0.98, "slow at both ends: {levels:?}");
+        // Black stays black until there is a picture, and at least a moment; then comes back.
+        assert_eq!(Fade::Dark(start).gone_on(at(1000), false), Fade::Dark(start));
+        assert_eq!(Fade::Dark(start).gone_on(at(20), true), Fade::Dark(start));
+        assert_eq!(Fade::Dark(start).gone_on(at(1000), true), Fade::In(at(1000), FADE_IN));
+        assert_eq!(back.gone_on(start + FADE_IN, true), Fade::Shown);
+        assert_eq!(back.gone_on(at(10), true), back);
+    }
+
+    #[test]
+    fn only_another_view_room_or_eye_size_waits_for_black() {
+        let theater = VrSettings { view: VrView::Theater, ..VrSettings::default() };
+        let immersive = VrSettings { view: VrView::Immersive, ..VrSettings::default() };
+        assert!(switches(&theater, &immersive) && switches(&immersive, &VrSettings { view: VrView::FullDive, ..immersive.clone() }));
+        assert!(switches(&theater, &VrSettings { eye_resolution: EyeResolution::Fixed { width: 2000, height: 2000 }, ..theater.clone() }));
+        // A slider's worth is in effect at once.
+        assert!(!switches(&theater, &VrSettings { screen_width: theater.screen_width + 0.5, ..theater.clone() }));
+        assert!(!switches(&immersive, &VrSettings { world_size: 0.5, snap_turn: !immersive.snap_turn, panel_distance: 3.0, ..immersive.clone() }));
+        // Another room shows in the theater only.
+        let other = [VrTheme::Starship, VrTheme::from("grass".to_string())].into_iter().find(|t| *t != theater.theme).unwrap_or(VrTheme::Starship);
+        if other != theater.theme {
+            assert!(switches(&theater, &VrSettings { theme: other, ..theater.clone() }));
+            assert!(!switches(&immersive, &VrSettings { theme: other, ..immersive.clone() }));
+        }
     }
 
     #[test]

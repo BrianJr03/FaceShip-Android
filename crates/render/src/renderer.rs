@@ -45,6 +45,12 @@ pub const EYE_WORDS: usize = 30;
 /// bit for one put on the panel the game's whole view spans instead.
 const EYE_PANEL: u32 = 1 << 31;
 const EYE_VIEW: u32 = 1 << 30;
+/// And [`EYE_VIEW`]'s bit without the panel's: a cover ([`cover_draws`]: a fade, a wipe), drawn
+/// over all the eye sees, about where the eye looks straight ahead and as round as the game draws
+/// it (see `clip_position` in the shader).
+const EYE_COVER: u32 = EYE_VIEW;
+/// In `Renderer::immersive_hud`, in place of a draw's kind: it is a cover.
+const COVER_KIND: u8 = 0x80;
 /// With [`EYE_VIEW`]: the first player's cursor, drawn smaller about where it points (the eye's
 /// words 23 to 25: that place on the game's picture, -1 to 1 across and up, and how much smaller).
 const EYE_CURSOR: u32 = 1 << 29;
@@ -223,23 +229,64 @@ fn pane_triangles(frame: &Frame, draw: &Draw) -> [Option<[[f32; 2]; 3]>; 2] {
     if draw.geometry != 0 || draw.index_count > 6 || draw.topology != Topology::Triangles {
         return [None; 2];
     }
-    let float = |at: u32| frame.consts.get(at as usize).map(|&w| f32::from_bits(w));
-    let place = |index: u32| -> Option<[f32; 2]> {
-        let v = frame.vertices.get(index as usize * VERTEX_SIZE..)?.get(..VERTEX_SIZE)?;
-        let at = |i: usize| f32::from_le_bytes([v[i], v[i + 1], v[i + 2], v[i + 3]]);
-        let first = u32::from(v[std::mem::offset_of!(Vertex, matrix)]);
-        let mut place = [0.0; 2];
-        for (axis, out) in (0..).zip(&mut place) {
-            let row = draw.blocks.matrices + (first + axis).min(63) * 4;
-            let eye = float(row)? * at(0) + float(row + 1)? * at(4) + float(row + 2)? * at(8) + float(row + 3)?;
-            let projection = draw.blocks.xf_regs + 0x20 + 2 * axis;
-            *out = float(projection)? * eye + float(projection + 1)?;
-        }
-        Some(place)
-    };
     let indices = frame.indices.get(draw.first_index as usize..).and_then(|i| i.get(..draw.index_count as usize)).unwrap_or(&[]);
-    let mut triangles = indices.chunks_exact(3).map(|t| Some([place(t[0])?, place(t[1])?, place(t[2])?]));
+    let mut triangles = indices.chunks_exact(3).map(|t| Some([flat_corner(frame, draw, t[0])?, flat_corner(frame, draw, t[1])?, flat_corner(frame, draw, t[2])?]));
     [triangles.next().flatten(), triangles.next().flatten()]
+}
+
+/// Where vertex `index` of a flat draw is in the draw's viewport (see [`pane_triangles`]); none
+/// where it cannot be said.
+fn flat_corner(frame: &Frame, draw: &Draw, index: u32) -> Option<[f32; 2]> {
+    let float = |at: u32| frame.consts.get(at as usize).map(|&w| f32::from_bits(w));
+    let v = frame.vertices.get(index as usize * VERTEX_SIZE..)?.get(..VERTEX_SIZE)?;
+    let at = |i: usize| f32::from_le_bytes([v[i], v[i + 1], v[i + 2], v[i + 3]]);
+    let first = u32::from(v[std::mem::offset_of!(Vertex, matrix)]);
+    let mut place = [0.0; 2];
+    for (axis, out) in (0..).zip(&mut place) {
+        let row = draw.blocks.matrices + (first + axis).min(63) * 4;
+        let eye = float(row)? * at(0) + float(row + 1)? * at(4) + float(row + 2)? * at(8) + float(row + 3)?;
+        let projection = draw.blocks.xf_regs + 0x20 + 2 * axis;
+        *out = float(projection)? * eye + float(projection + 1)?;
+    }
+    Some(place)
+}
+
+/// The most quads that one draw of a cover's pieces holds ([`cover_draws`]): the game draws the
+/// four pieces round a wipe's hole as one draw.
+// (What follows is the headset's and the path tracer's: a Mac has neither.)
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+const COVER_QUADS: u32 = 16;
+
+/// The triangles of a flat draw of quads or triangles of its own (at most [`COVER_QUADS`] quads,
+/// not a kept shape), by where their corners are in its viewport, as [`pane_triangles`] has a
+/// single quad's. None for any other draw; a triangle with a corner that cannot be said, or of
+/// no area, is left out.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn flat_triangles(frame: &Frame, draw: &Draw) -> Vec<[[f32; 2]; 3]> {
+    if draw.geometry != 0 || draw.index_count > 6 * COVER_QUADS || draw.topology != Topology::Triangles {
+        return Vec::new();
+    }
+    let indices = frame.indices.get(draw.first_index as usize..).and_then(|i| i.get(..draw.index_count as usize)).unwrap_or(&[]);
+    indices
+        .chunks_exact(3)
+        .filter_map(|t| Some([flat_corner(frame, draw, t[0])?, flat_corner(frame, draw, t[1])?, flat_corner(frame, draw, t[2])?]))
+        .filter(|&[a, b, c]| side(a, b, c).abs() > 0.0)
+        .collect()
+}
+
+/// Which side of the line from `p` to `q` the point `r` is on (twice the triangle's area, signed).
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn side(p: [f32; 2], q: [f32; 2], r: [f32; 2]) -> f32 {
+    (q[0] - p[0]) * (r[1] - p[1]) - (r[0] - p[0]) * (q[1] - p[1])
+}
+
+/// Whether `point` is in one of `triangles` (its edges too).
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn in_triangles(triangles: &[[[f32; 2]; 3]], point: [f32; 2]) -> bool {
+    triangles.iter().any(|&[a, b, c]| {
+        let turn = side(a, b, c).signum();
+        [side(b, c, point), side(c, a, point), side(a, b, point)].iter().all(|&s| s * turn >= 0.0)
+    })
 }
 
 /// How much of its viewport (0 to 1) a flat draw of a single quad or triangle covers; 0 for any
@@ -254,63 +301,91 @@ fn pane_share(frame: &Frame, draw: &Draw) -> f32 {
     (area.sum::<f32>() / 4.0).max(0.0)
 }
 
-/// Which cells of an 8 by 8 grid over its viewport a flat draw of a single quad or triangle
-/// covers the middles of, a bit each (row by row from bit 0); none for any other draw.
+/// Which cells of an 8 by 8 grid over the viewport `triangles` (a flat draw's, see
+/// [`flat_triangles`]) cover the middles of, a bit each (row by row from bit 0).
 // (What follows is the headset's and the path tracer's: a Mac has neither.)
 #[cfg_attr(target_os = "macos", allow(dead_code))]
-fn pane_cells(frame: &Frame, draw: &Draw) -> u64 {
-    let edge = |p: [f32; 2], q: [f32; 2], r: [f32; 2]| (q[0] - p[0]) * (r[1] - p[1]) - (r[0] - p[0]) * (q[1] - p[1]);
+fn pane_cells(triangles: &[[[f32; 2]; 3]]) -> u64 {
     let mut cells = 0;
-    for [a, b, c] in pane_triangles(frame, draw).into_iter().flatten() {
-        let area = edge(a, b, c);
-        // (Nothing of one with no area, nor of one that is not a number.)
-        if !(area.abs() > 0.0) {
-            continue;
-        }
-        for cell in 0..64 {
-            let middle = [((cell % 8) as f32 + 0.5) / 4.0 - 1.0, ((cell / 8) as f32 + 0.5) / 4.0 - 1.0];
-            let sides = [edge(b, c, middle), edge(c, a, middle), edge(a, b, middle)];
-            if sides.iter().all(|&s| s * area.signum() >= 0.0) {
-                cells |= 1 << cell;
-            }
+    for cell in 0..64 {
+        let middle = [((cell % 8) as f32 + 0.5) / 4.0 - 1.0, ((cell / 8) as f32 + 0.5) / 4.0 - 1.0];
+        if in_triangles(triangles, middle) {
+            cells |= 1 << cell;
         }
     }
     cells
 }
 
-/// The most single quads in a row that a cover is looked for among ([`cover_draws`]).
+/// The most draws in a row that a cover is looked for among ([`cover_draws`]).
 // (What follows is the headset's and the path tracer's: a Mac has neither.)
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 const COVER_RUN: usize = 8;
+
+/// One of a picture's flat draws of the interface: where it is among the frame's commands, the
+/// cells it covers ([`pane_cells`]), and its triangles.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+type Piece = (usize, u64, Vec<[[f32; 2]; 3]>);
 
 /// VR's immersive view: the interface draws, by the kinds of [`Renderer::interface_kinds`], that
 /// together cover all of a picture that shows the world: a fade, or a wipe made of pieces. They
 /// are drawn over all the eye sees, as the game draws them over all its picture: on the
 /// interface's panel, the world was seen all round it. (At a death the game closes a wipe of
-/// Bowser's face: one quad with the face cut out, and four that fill the rest, out far past the
-/// picture's edges. Not one of them covers it whole, and none is a colour alone.)
-/// A cover is single quads ([`pane_cells`]) over viewports that show at least half the picture,
-/// at most [`COVER_RUN`] of them drawn in a row, each needed for all of it to be covered: not the
-/// interface drawn before or after, such as the cursor over the wipe.
+/// Bowser's face, and opens a round one as Mario comes back: one quad with the hole cut out, and
+/// four that fill the rest, out far past the picture's edges. Not one of them covers it whole,
+/// and none is a colour alone.)
+/// A cover is flat draws of quads ([`flat_triangles`]: the game draws the four round a wipe's
+/// hole as one draw; found only as four draws of a quad each, they were left on the panel, the
+/// hole as small as the panel and the world in sight past the pieces' far edges) over viewports
+/// that show at least half the picture, at most [`COVER_RUN`] of them drawn in a row, each needed
+/// for all of it to be covered: not the interface drawn before or after, such as the cursor over
+/// the wipe. And with them what is drawn among them, or just before or after, that belongs to
+/// them: in a place none of them covers, the quad with the hole in it, once the hole is smaller
+/// than a cell (left on the panel, the place it leaves open between the four showed the world, a
+/// square of it); or larger than the whole picture, the four while the hole's quad still covers
+/// it all, as a wipe begins and ends (left on the panel they were a dark frame round a square of
+/// the world, the hole's quad as small as the panel).
 // (What follows is the headset's and the path tracer's: a Mac has neither.)
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 fn cover_draws(frame: &Frame, kinds: &[u8]) -> Vec<usize> {
     let mut covers = Vec::new();
-    let mut quads: Vec<(usize, u64)> = Vec::new();
+    let mut pieces: Vec<Piece> = Vec::new();
     let mut world = false;
-    let mut find = |quads: &[(usize, u64)]| {
+    let mut find = |pieces: &[Piece]| {
+        // (Those that cover a cell at all, by their place among the pieces.)
+        let quads: Vec<usize> = (0..pieces.len()).filter(|&p| pieces[p].1 != 0).collect();
         for end in 0..quads.len() {
             let mut all = 0;
             for start in (end.saturating_sub(COVER_RUN - 1)..=end).rev() {
-                all |= quads[start].1;
+                all |= pieces[quads[start]].1;
                 if all != u64::MAX {
                     continue;
                 }
                 let run = &quads[start..=end];
-                for (m, &(i, _)) in run.iter().enumerate() {
-                    let others = run.iter().enumerate().filter(|&(n, _)| n != m).fold(0, |all, (_, q)| all | q.1);
-                    if others != u64::MAX && !covers.contains(&i) {
-                        covers.push(i);
+                let mut needed: Vec<usize> = Vec::new();
+                for (m, &p) in run.iter().enumerate() {
+                    let others = run.iter().enumerate().filter(|&(n, _)| n != m).fold(0, |all, (_, &q)| all | pieces[q].1);
+                    if others != u64::MAX {
+                        needed.push(p);
+                    }
+                }
+                // What is drawn among them, or next to them, where none of them is.
+                let (first, last) = (run[0], run[run.len() - 1]);
+                for p in first.saturating_sub(1)..=(last + 1).min(pieces.len() - 1) {
+                    if run.contains(&p) {
+                        continue;
+                    }
+                    let corners = || pieces[p].2.iter().flatten();
+                    let (low, high) = corners().fold(([f32::MAX; 2], [f32::MIN; 2]), |(low, high), c| ([low[0].min(c[0]), low[1].min(c[1])], [high[0].max(c[0]), high[1].max(c[1])]));
+                    let middle = [(low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0];
+                    // (The viewport is 2 by 2: twice a triangle's area summed, against 8.)
+                    let larger = pieces[p].2.iter().map(|&[a, b, c]| side(a, b, c).abs()).sum::<f32>() >= 8.0;
+                    if !pieces[p].2.is_empty() && (larger || !needed.iter().any(|&n| in_triangles(&pieces[n].2, middle))) {
+                        needed.push(p);
+                    }
+                }
+                for p in needed {
+                    if !covers.contains(&pieces[p].0) {
+                        covers.push(pieces[p].0);
                     }
                 }
                 break;
@@ -321,17 +396,17 @@ fn cover_draws(frame: &Frame, kinds: &[u8]) -> Vec<usize> {
         match command {
             Command::Present { .. } => {
                 if world {
-                    find(&quads);
+                    find(&pieces);
                 }
-                (quads, world) = (Vec::new(), false);
+                (pieces, world) = (Vec::new(), false);
             }
             Command::Draw(draw) if draw.state.blend >> 3 & 1 != 0 => {
                 if frame.consts.get(draw.blocks.xf_regs as usize + 0x26) == Some(&0) {
                     world = true;
                 } else if kinds.get(i).is_some_and(|&k| k != 0) && shows_half(draw) {
-                    let cells = pane_cells(frame, draw);
-                    if cells != 0 {
-                        quads.push((i, cells));
+                    let triangles = flat_triangles(frame, draw);
+                    if !triangles.is_empty() {
+                        pieces.push((i, pane_cells(&triangles), triangles));
                     }
                 }
             }
@@ -340,9 +415,81 @@ fn cover_draws(frame: &Frame, kinds: &[u8]) -> Vec<usize> {
     }
     // (A frame whose last picture is not shown in it.)
     if world {
-        find(&quads);
+        find(&pieces);
     }
     covers
+}
+
+/// Development aid, `SB4_VR_TRACE_COVERS=1`: each frame drawn for an eye in the immersive view
+/// lists its flat draws that write colour (what the interface's panel and the covers are chosen
+/// among), with what [`cover_draws`] made of them.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn trace_covers() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("SB4_VR_TRACE_COVERS").is_some())
+}
+
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn trace_cover_draws(frame: &Frame, kinds: &[u8], covers: &[usize]) {
+    let mut world = 0;
+    let mut lines = Vec::new();
+    for (i, command) in frame.commands.iter().enumerate() {
+        match command {
+            Command::Present { .. } => {
+                eprintln!("[covers] frame {} picture {}: a picture with {world} draws of the world and {} flat ones, kind {}", frame.number, frame.picture, lines.len(), kinds.get(i).copied().unwrap_or(0));
+                for line in lines.drain(..) {
+                    eprintln!("[covers]   {line}");
+                }
+                world = 0;
+            }
+            Command::CopyToTexture(copy) => lines.push(format!("{i}: copy into {:x}, {}x{}", copy.id, copy.width, copy.height)),
+            Command::Draw(draw) if draw.state.blend >> 3 & 1 != 0 => {
+                if frame.consts.get(draw.blocks.xf_regs as usize + 0x26) == Some(&0) {
+                    world += 1;
+                    continue;
+                }
+                let xf = |at: usize| frame.consts.get(draw.blocks.xf_regs as usize + at).copied().map_or(f32::NAN, f32::from_bits);
+                lines.push(format!(
+                    "{i}: kind {} {}{} indices {} {:?} blend {:x} depth {:x} viewport {:.0}x{:.0} at {:.0},{:.0} cells {} textures {:?}",
+                    kinds.get(i).copied().unwrap_or(0),
+                    if covers.contains(&i) { "COVER " } else { "" },
+                    if draw.geometry != 0 { "kept" } else { "own" },
+                    draw.index_count,
+                    draw.topology,
+                    draw.state.blend,
+                    draw.state.depth,
+                    xf(0x1A).abs() * 2.0,
+                    xf(0x1B).abs() * 2.0,
+                    xf(0x1D),
+                    xf(0x1E),
+                    pane_cells(&flat_triangles(frame, draw)).count_ones(),
+                    draw.textures.iter().filter(|t| t.id != 0).map(|t| format!("{:x}", t.id & 0xFFFF)).collect::<Vec<_>>(),
+                ));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// VR's immersive view: the copies of the picture that one of `frame`'s flat draws reads before
+/// the frame makes them: it shows the picture of the frame before (see `Renderer::copy_shown`).
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn read_before_copied(frame: &Frame) -> FastSet<u64> {
+    let mut made: FastSet<u64> = FastSet::default();
+    let mut later: FastSet<u64> = FastSet::default();
+    // From the end: what is copied after a command is known as it is come to.
+    for command in frame.commands.iter().rev() {
+        match command {
+            Command::CopyToTexture(copy) => {
+                made.insert(copy.id);
+            }
+            Command::Draw(draw) if frame.consts.get(draw.blocks.xf_regs as usize + 0x26).is_some_and(|&p| p != 0) => {
+                later.extend(draw.textures.iter().map(|t| t.id).filter(|id| *id != 0 && made.contains(id)));
+            }
+            _ => {}
+        }
+    }
+    later
 }
 
 /// The game's camera's lens in `frame`: the first four projection words (across: scale and
@@ -616,6 +763,10 @@ struct CopyParams {
     /// down the copied region, in 65535ths, 16 bits each.
     vignette: f32,
     vignette_middle: u32,
+    /// How much of a display copy's picture is shown (1: all; see `Renderer::eye_fade`), and
+    /// room to the size the shader's block has.
+    fade: f32,
+    unused: [f32; 3],
 }
 
 impl CopyParams {
@@ -634,6 +785,8 @@ impl CopyParams {
             texel: [0.0; 2],
             vignette: 0.0,
             vignette_middle: 0,
+            fade: 1.0,
+            unused: [0.0; 3],
         }
     }
 
@@ -2548,7 +2701,7 @@ pub struct Renderer {
     /// What each set of textures a draw binds shows (see [`Renderer::units`]): worked out once
     /// until something it goes by changes (a picture begins, a copy of the framebuffer is made,
     /// the textures' bias is not the one they were worked out with).
-    units_cache: FastMap<([TextureBinding; 8], u8), Units>,
+    units_cache: FastMap<([TextureBinding; 8], u8, bool), Units>,
     units_bias: u32,
     /// The last picture upscaled had the settings menu over it: frame generation made nothing
     /// from it (see `upscale_picture`).
@@ -2771,7 +2924,12 @@ pub struct Renderer {
     /// VR's comfort vignette on the eye being drawn: how strong, and its middle across and down
     /// the eye's picture (see [`Self::render_immersive_eye`]).
     eye_vignette: Option<(f32, [f32; 2])>,
+    /// VR: how much of the picture the eye being drawn is shown, and the headset's screen with
+    /// it: 1, all; less as the picture goes to black and comes back (see `Fade` in `vr.rs`).
+    eye_fade: f32,
     panel_now: bool,
+    /// …or a cover, drawn over all the eye sees ([`EYE_COVER`]).
+    cover_now: bool,
     /// The draw recorded now is the first player's cursor (see [`CURSOR_MARK`]); and while VR's
     /// pointer aims at the world, it is drawn where it points there in the eyes, and not at all
     /// in the window.
@@ -2798,6 +2956,15 @@ pub struct Renderer {
     /// while that eye's frame is drawn: a picture the game copies and shows again later (a
     /// frozen frame as a menu fades in) is then that eye's own, not the eye's drawn last.
     eye_copies: [(FastMap<u64, Image>, FastMap<u64, Image>); 2],
+    /// VR's immersive view: the eye whose frame is drawn now (while `eye_pass`), and for each
+    /// eye the game frame it drew last with the textures it has copied into of that frame: an
+    /// eye's own `copied_this_frame`, as each eye draws every game frame again for itself.
+    eye_now: usize,
+    eye_copied: [(u64, FastSet<u64>); 2],
+    /// And the copies of the frame drawn now that one of its flat draws reads before the frame
+    /// makes them, the picture of the frame before (an afterimage): only these keep a spare in
+    /// the eyes, each as large as an eye's picture.
+    eye_spared: FastSet<u64>,
     /// VR: the game's pictures shown are copied into `screen` as well…
     vr_screen: bool,
     /// …which the eyes' passes copy into the headset's image of the screen.
@@ -4193,7 +4360,9 @@ impl Renderer {
             eye_at: 0,
             immersive_hud: Vec::new(),
             eye_vignette: None,
+            eye_fade: 1.0,
             panel_now: false,
+            cover_now: false,
             cursor_now: false,
             cursor_in_world: false,
             third_person_window: false,
@@ -4204,6 +4373,9 @@ impl Renderer {
             immersive_marked: Vec::new(),
 
             eye_copies: Default::default(),
+            eye_now: 0,
+            eye_copied: Default::default(),
+            eye_spared: FastSet::default(),
             vr_screen: false,
             screen: None,
             menu_screen: None,
@@ -4584,7 +4756,8 @@ impl Renderer {
             }
             let was = self.motion_on.then(|| before.and_then(|b| b.get(i)).copied().unwrap_or(draw_blocks));
             self.hud_now = hud.get(i).copied().unwrap_or(0);
-            self.panel_now = self.immersive_hud.get(i).is_some_and(|&kind| kind != 0);
+            self.panel_now = self.immersive_hud.get(i).is_some_and(|&kind| kind != 0 && kind != COVER_KIND);
+            self.cover_now = self.immersive_hud.get(i) == Some(&COVER_KIND);
             self.cursor_now = matches!(mark, Some(MARKED_CURSOR | MARKED_IN_WORLD));
             self.depth_now = depth_marked;
             self.pointer_now = mark == Some(MARKED_CURSOR);
@@ -6354,6 +6527,9 @@ impl Renderer {
         // (Traced for DLSS Ray Reconstruction, with neutral guides till the tracer is ready: see
         // `trace_frame`.)
         let wants_denoise = self.settings.path_tracing.ray_reconstruction && self.tracing_wanted();
+        // (A picture between two of Ray Reconstruction's is drawn in another light than they show:
+        // see `relit` in `moved.wgsl`.)
+        let relit = self.reconstructs();
         let (Some(upscale), Some(motion), true) = (&mut self.upscale, &self.motion, self.motion_on) else { return Ok(None) };
         if output.width == 0 || output.height == 0 {
             return Ok(None);
@@ -6391,7 +6567,7 @@ impl Renderer {
             self.frames[f].garbage.extend(garbage);
             match fitted {
                 Ok(()) => {
-                    upscale.record_between(&self.gpu, cmd, drawn, depth, motion, src.extent, signal, self.camera.unwrap_or(upscale::SOME_CAMERA));
+                    upscale.record_between(&self.gpu, cmd, drawn, depth, motion, src.extent, signal, self.camera.unwrap_or(upscale::SOME_CAMERA), relit);
                     return Ok(upscale.moved().map(|o| (o.image, vk::Rect2D { offset: vk::Offset2D::default(), extent: output })));
                 }
                 Err(e) => eprintln!("[render] upscaler: {e}"),
@@ -6861,6 +7037,12 @@ impl Renderer {
                 let to_src = (vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_READ);
                 barrier(&d, cmd, menu, vk::ImageAspectFlags::COLOR, overlay::attachment(), to_src);
                 self.copy_out(cmd, menu, origin, out, extent, Self::headset_ready());
+            } else if self.eye_fade < 1.0 && self.color.format() == COLOR_FORMAT {
+                // (Going to black and coming back with the eyes' pictures: through the display
+                // copy's shader into the image the options are otherwise drawn on.)
+                let (dimmed, view) = self.menu_screen_for(f, extent)?;
+                self.show_faded(cmd, extent, (dimmed, view));
+                self.copy_out(cmd, dimmed, origin, out, extent, Self::headset_ready());
             } else {
                 self.copy_out(cmd, kept, origin, out, extent, Self::headset_ready());
             }
@@ -7035,7 +7217,8 @@ impl Renderer {
                     // surface takes from where it was then: see `traced_light` in uber.wgsl.)
                     let before = (self.motion_on || self.light_before).then(|| motion_before.as_ref().and_then(|b| b.get(i)).copied().unwrap_or(draw_blocks));
                     self.hud_now = hud.get(i).copied().unwrap_or(0);
-                    self.panel_now = self.immersive_hud.get(i).is_some_and(|&kind| kind != 0);
+                    self.panel_now = self.immersive_hud.get(i).is_some_and(|&kind| kind != 0 && kind != COVER_KIND);
+                    self.cover_now = self.immersive_hud.get(i) == Some(&COVER_KIND);
                     let mark = frame.consts.get((draw_blocks.bp + CURSOR_MARK) as usize).copied();
                     let depth_marked = mark.map_or(0, |m| m >> 2);
                     let mark = mark.map(|m| m & 3);
@@ -7160,7 +7343,7 @@ impl Renderer {
                     }
                     let to_src = (vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_READ);
                     let mixed = self.mix_shown_lines && filter.mixes();
-                    let plain = !mixed && filter.keeps_brightness() && *gamma == 1.0 && self.eye_vignette.is_none();
+                    let plain = !mixed && filter.keeps_brightness() && *gamma == 1.0 && self.eye_vignette.is_none() && self.eye_fade >= 1.0;
                     let read = if mixed { self.with_filter_lines(src) } else { src };
                     let picture = match self.resolve(cmd, vk::ImageAspectFlags::COLOR, read, to_src) {
                         Some(resolved) => resolved,
@@ -7721,6 +7904,8 @@ impl Renderer {
                     format!("shown-{:06}-f{}.png", count, frame.picture)
                 }
                 Pass::Game => format!("frame-{:06}{}.png", frame.picture, self.dump_as.as_deref().unwrap_or("")),
+                // (The game's frame as an eye sees it all round: see `render_immersive_preview`.)
+                _ if self.immersive_eye.is_some() => format!("eye-{:06}.png", frame.picture),
                 _ => format!("room-{:06}.png", frame.number & !crate::room::ROOM_IDS),
             };
             let path = dump.dir.join(name);
@@ -7750,15 +7935,18 @@ impl Renderer {
     /// picture into `out`, a headset image the size given to [`Self::set_eyes`].
     /// With `screen`, the headset's image of the screen, the last game picture is copied into
     /// that too (its size is [`Self::screen_size`]).
+    /// `fade`: how much of the picture is shown, the screen's too (1: all of it; 0: black).
     #[cfg_attr(not(windows), allow(dead_code))]
-    pub fn render_eye(&mut self, frame: &Frame, eye: usize, out: vk::Image, screen: Option<vk::Image>) -> Result<()> {
+    pub fn render_eye(&mut self, frame: &Frame, eye: usize, out: vk::Image, screen: Option<vk::Image>, fade: f32) -> Result<()> {
         let Some(mut target) = self.eyes.get_mut(eye).and_then(Option::take) else {
             return Err(format!("no render target for eye {eye}"));
         };
         // The game's render target is set aside while the room is drawn. (The frame log has a
         // row for the room's frame too: its number has `room::ROOM_IDS` in it.)
         self.swap_target(&mut target);
+        self.eye_fade = fade.clamp(0.0, 1.0);
         let result = self.render_pass(frame, None, true, Pass::Eye { image: out, screen });
+        self.eye_fade = 1.0;
         self.swap_target(&mut target);
         self.eyes[eye] = Some(target);
         result
@@ -7786,7 +7974,35 @@ impl Renderer {
     }
 
     #[cfg_attr(target_os = "macos", allow(dead_code))]
-    pub fn render_immersive_eye(&mut self, frame: &Frame, eye: usize, out: vk::Image, words: [f32; EYE_WORDS], screen: Option<vk::Image>, vignette: Option<(f32, [f32; 2])>) -> Result<()> {
+    pub fn render_immersive_eye(&mut self, frame: &Frame, eye: usize, out: vk::Image, words: [f32; EYE_WORDS], screen: Option<vk::Image>, vignette: Option<(f32, [f32; 2])>, fade: f32) -> Result<()> {
+        // (How much of the picture is shown, the panel's screen too: 1, all of it; 0, black.)
+        self.eye_fade = fade.clamp(0.0, 1.0);
+        let result = self.immersive_pass(frame, eye, words, vignette, Pass::Eye { image: out, screen });
+        self.eye_fade = 1.0;
+        result
+    }
+
+    /// Development aid: draws the game's frame as VR's immersive view shows it to an eye, seen
+    /// through `words`, with no headset, and writes the picture out beside the frame dumps as
+    /// `eye-NNNNNN.png` (with `--dump-frames`). The eyes' render targets are to be made
+    /// ([`Self::set_game_eyes`]), and the frame drawn already, as for a headset. `fade`: how much
+    /// of the picture is shown, as [`Self::render_immersive_eye`] takes it.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub fn render_immersive_preview(&mut self, frame: &Frame, words: [f32; EYE_WORDS], fade: f32) -> Result<()> {
+        self.eye_fade = fade.clamp(0.0, 1.0);
+        let result = self.immersive_pass(frame, 0, words, None, Pass::Preview);
+        self.eye_fade = 1.0;
+        result
+    }
+
+    /// Whether game frame `number` is one the frame dumps take (see [`Self::render_immersive_preview`]).
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub fn dumps_frame(&self, number: u64) -> bool {
+        self.dumps(number)
+    }
+
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    fn immersive_pass(&mut self, frame: &Frame, eye: usize, words: [f32; EYE_WORDS], vignette: Option<(f32, [f32; 2])>, pass: Pass) -> Result<()> {
         let Some(mut target) = self.eyes.get_mut(eye).and_then(Option::take) else {
             return Err(format!("no render target for eye {eye}"));
         };
@@ -7816,19 +8032,30 @@ impl Renderer {
         // A fade or a wipe is drawn over all the eye sees instead, as the game draws it over all
         // its picture.)
         self.immersive_hud = self.interface_kinds(frame, None, None);
-        for i in cover_draws(frame, &self.immersive_hud) {
-            self.immersive_hud[i] = 0;
+        let covers = cover_draws(frame, &self.immersive_hud);
+        if trace_covers() {
+            trace_cover_draws(frame, &self.immersive_hud, &covers);
         }
+        for i in covers {
+            self.immersive_hud[i] = COVER_KIND;
+        }
+        // The eye's own account of the copies it makes of this game frame (see `copy_shown`).
+        self.eye_now = eye;
+        if self.eye_copied[eye].0 != frame.number {
+            self.eye_copied[eye].0 = frame.number;
+            self.eye_copied[eye].1.clear();
+        }
+        self.eye_spared = read_before_copied(frame);
         self.swap_copies(eye);
         self.eye_vignette = vignette.filter(|(strength, _)| *strength > 0.0);
-        let result = self.render_pass(frame, None, true, Pass::Eye { image: out, screen });
+        let result = self.render_pass(frame, None, true, pass);
         self.eye_vignette = None;
         self.swap_copies(eye);
         self.immersive_eye = None;
         self.immersive_hud.clear();
         self.immersive_stale.clear();
         self.eye_pass = false;
-        (self.eye_at, self.panel_now, self.cursor_now) = (0, false, false);
+        (self.eye_at, self.panel_now, self.cover_now, self.cursor_now) = (0, false, false, false);
         self.swap_target(&mut target);
         self.eyes[eye] = Some(target);
         result
@@ -7994,7 +8221,8 @@ impl Renderer {
     fn screen_for(&mut self, f: usize, extent: vk::Extent2D) -> Result<Option<vk::Image>> {
         if self.screen.as_ref().is_none_or(|s| s.extent != extent) {
             use vk::ImageUsageFlags as U;
-            let image = self.gpu.create_image(&mut self.alloc, COLOR_FORMAT, extent, 1, U::TRANSFER_DST | U::TRANSFER_SRC, vk::ImageAspectFlags::COLOR)?;
+            // (Read by a shader too, as it goes to black and comes back: see `show_faded`.)
+            let image = self.gpu.create_image(&mut self.alloc, COLOR_FORMAT, extent, 1, U::TRANSFER_DST | U::TRANSFER_SRC | U::SAMPLED, vk::ImageAspectFlags::COLOR)?;
             if let Some(old) = self.screen.replace(image) {
                 self.frames[f].garbage.push(old);
             }
@@ -8013,6 +8241,49 @@ impl Renderer {
             }
         }
         Ok(self.menu_screen.as_ref().map(|s| (s.image, s.view)).expect("just made"))
+    }
+
+    /// VR: draws the game's last picture (`self.screen`, ready to be copied from, and left so)
+    /// into `target`, an image `extent` in size, as much of it as `self.eye_fade` says, and
+    /// leaves that ready to be copied from. Called outside a render pass.
+    fn show_faded(&self, cmd: vk::CommandBuffer, extent: vk::Extent2D, (target, target_view): (vk::Image, vk::ImageView)) {
+        let Some(kept) = &self.screen else { return };
+        let d = &self.gpu.device;
+        let to_src = (vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_READ);
+        let read = Self::shader_read();
+        let before = (vk::ImageLayout::UNDEFINED, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::NONE);
+        barrier(d, cmd, kept.image, vk::ImageAspectFlags::COLOR, to_src, read);
+        barrier(d, cmd, target, vk::ImageAspectFlags::COLOR, before, Self::efb_attachment());
+        let color = [vk::RenderingAttachmentInfo::default()
+            .image_view(target_view)
+            .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+            .load_op(vk::AttachmentLoadOp::DONT_CARE)
+            .store_op(vk::AttachmentStoreOp::STORE)];
+        let whole = vk::Rect2D { offset: vk::Offset2D::default(), extent };
+        let info = vk::RenderingInfo::default().render_area(whole).layer_count(1).color_attachments(&color);
+        // (All of the picture, a line of it one pixel high; its lines not mixed, as it is shown.)
+        let source = Rect { x: 0, y: 0, width: extent.width as i32, height: extent.height as i32 };
+        let mut params = CopyParams::new(source, [0.0, 0.0, 1.0, 1.0], 1.0 / extent.height.max(1) as f32, 0, 1 << 6, &CopyFilter::default(), [0.0; 2]);
+        params.fade = self.eye_fade;
+        let image_info = [vk::DescriptorImageInfo { sampler: vk::Sampler::null(), image_view: kept.view, image_layout: read.0 }];
+        let sampler_info =
+            [vk::DescriptorImageInfo { sampler: self.copy.sampler, image_view: vk::ImageView::null(), image_layout: vk::ImageLayout::UNDEFINED }];
+        let writes = [
+            vk::WriteDescriptorSet::default().dst_binding(0).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).image_info(&image_info),
+            vk::WriteDescriptorSet::default().dst_binding(2).descriptor_type(vk::DescriptorType::SAMPLER).image_info(&sampler_info),
+        ];
+        unsafe {
+            d.cmd_begin_rendering(cmd, &info);
+            d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, self.copy.show);
+            d.cmd_set_viewport(cmd, 0, &[vk::Viewport { x: 0.0, y: 0.0, width: extent.width as f32, height: extent.height as f32, min_depth: 0.0, max_depth: 1.0 }]);
+            d.cmd_set_scissor(cmd, 0, &[whole]);
+            self.gpu.push_fn.cmd_push_descriptor_set(cmd, vk::PipelineBindPoint::GRAPHICS, self.copy.layout, 0, &writes);
+            d.cmd_push_constants(cmd, self.copy.layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, params.bytes());
+            d.cmd_draw(cmd, 3, 1, 0, 0);
+            d.cmd_end_rendering(cmd);
+        }
+        barrier(d, cmd, target, vk::ImageAspectFlags::COLOR, Self::efb_attachment(), to_src);
+        barrier(d, cmd, kept.image, vk::ImageAspectFlags::COLOR, read, to_src);
     }
 
     /// How a headset image is handed back: ready to draw into, as the runtime gave it.
@@ -8240,7 +8511,14 @@ impl Renderer {
         // spare, for drawings of the frame again to read until they copy, and the copy goes into
         // the old spare.
         self.copies.insert(copy.id);
-        if self.copied_this_frame.insert(copy.id)
+        // (An eye's pass goes by the eye's own account, and keeps a spare only where a flat draw
+        // of the frame reads one: see `copy_shown`.)
+        let first = if self.eye_pass {
+            self.eye_copied[self.eye_now].1.insert(copy.id) && self.eye_spared.contains(&copy.id)
+        } else {
+            self.copied_this_frame.insert(copy.id)
+        };
+        if first
             && let Some(current) = self.textures.remove(&copy.id)
             && let Some(spare) = self.spares.insert(copy.id, current)
         {
@@ -8544,6 +8822,7 @@ impl Renderer {
             let part = |v: f32| (v.clamp(0.0, 1.0) * 65535.0).round() as u32;
             (params.vignette, params.vignette_middle) = (strength, part(x) | part(y) << 16);
         }
+        params.fade = self.eye_fade;
         let image_info = [vk::DescriptorImageInfo { sampler: vk::Sampler::null(), image_view: picture.view, image_layout: read.0 }];
         let sampler_info =
             [vk::DescriptorImageInfo { sampler: self.copy.sampler, image_view: vk::ImageView::null(), image_layout: vk::ImageLayout::UNDEFINED }];
@@ -9538,7 +9817,7 @@ impl Renderer {
             };
             let b = blocks.and_then(|b| b.get(i)).copied().unwrap_or(draw.blocks);
             let data = if self.settings.texture_filter == TextureFilter::Game { 0 } else { data_units(draw, &b, consts) };
-            let units = self.units(draw, data)?;
+            let units = self.units(draw, data, false)?;
             let slots = match slots_of.get(&(draw.textures, data)) {
                 Some(&slots) => slots,
                 None => {
@@ -9995,23 +10274,49 @@ impl Renderer {
     }
 
     /// What `draw`'s texture units show, with `data` the units it reads as data (see
-    /// [`data_units`]).
-    fn units(&mut self, draw: &Draw, data: u8) -> Result<Units> {
+    /// [`data_units`]). `world`: the draw is one of the world's (drawn through the game's
+    /// camera), which matters in a VR eye's pass, see [`Self::copy_shown`].
+    fn units(&mut self, draw: &Draw, data: u8, world: bool) -> Result<Units> {
         // (The samplers go by the upscaler's bias, which the interface's draws leave off.)
         let bias = self.upscale_now.bias.to_bits();
         if self.units_bias != bias {
             (self.units_bias, self.units_cache) = (bias, FastMap::default());
         }
-        if let Some(&units) = self.units_cache.get(&(draw.textures, data)) {
+        let world = world && self.eye_pass;
+        if let Some(&units) = self.units_cache.get(&(draw.textures, data, world)) {
             return Ok(units);
         }
-        let units = self.units_now(draw, data)?;
-        self.units_cache.insert((draw.textures, data), units);
+        let units = self.units_now(draw, data, world)?;
+        self.units_cache.insert((draw.textures, data, world), units);
         Ok(units)
     }
 
+    /// The image texture `id` shows to a draw recorded now: the texture, or for a copy of the
+    /// picture that this drawing of the game frame has not made yet, what it held before (its
+    /// spare: the game frame's first drawing read that).
+    ///
+    /// In a VR eye's pass (the immersive view), each eye has copies of its own, of its own
+    /// picture: a flat draw that lays a copy back over the picture (a glow, a blur) takes the
+    /// eye's. A draw of the world (`world`) takes the window's instead: it looks the copy up
+    /// where the game's own camera sees each point on the game's picture (what is seen through a
+    /// crystal or water), and the window's copy is that picture; an eye's is another lens's, from
+    /// another place. (Before, such a draw read the eye's spare, and an eye kept none: the
+    /// crystals that hold star bits, which show the picture of the frame before through them,
+    /// were plain white in a headset.) Either stands in where the other is not there yet.
+    fn copy_shown(&self, id: u64, world: bool) -> Option<&Image> {
+        let unmade = |copied: &FastSet<u64>| copied.contains(&id) && !self.copied_in_pass.contains(&id);
+        if !self.eye_pass {
+            return if unmade(&self.copied_this_frame) { self.spares.get(&id) } else { self.textures.get(&id) };
+        }
+        // (While an eye's copies are in place, the window's are kept where the eye's were.)
+        let (window, window_spares) = &self.eye_copies[self.eye_now];
+        let windows = if unmade(&self.copied_this_frame) { window_spares.get(&id) } else { window.get(&id) };
+        let own = if unmade(&self.eye_copied[self.eye_now].1) && self.eye_spared.contains(&id) { self.spares.get(&id) } else { self.textures.get(&id) };
+        if world && self.copies.contains(&id) { windows.or(own) } else { own.or(windows) }
+    }
+
     /// [`Renderer::units`], worked out afresh.
-    fn units_now(&mut self, draw: &Draw, data: u8) -> Result<Units> {
+    fn units_now(&mut self, draw: &Draw, data: u8, world: bool) -> Result<Units> {
         let mut u = Units { views: [self.white.view; 8], samplers: [vk::Sampler::null(); 8], native_lod: 0, hdr_units: 0, copy_units: 0 };
         for (i, t) in draw.textures.iter().enumerate() {
             // A unit with nothing bound (no texture or copy has id 0) shows the white
@@ -10022,8 +10327,7 @@ impl Renderer {
             }
             let copy = self.copies.contains(&t.id);
             u.copy_units |= u8::from(copy) << i;
-            let before_copy = self.copied_this_frame.contains(&t.id) && !self.copied_in_pass.contains(&t.id);
-            if let Some(image) = if before_copy { self.spares.get(&t.id) } else { self.textures.get(&t.id) } {
+            if let Some(image) = self.copy_shown(t.id, world) {
                 u.views[i] = image.view;
                 u.hdr_units |= u32::from(self.is_hdr_copy(image)) << i;
             }
@@ -10135,7 +10439,7 @@ impl Renderer {
         let data = if self.settings.texture_filter == TextureFilter::Game { 0 } else { data_units(draw, &blocks, consts) };
         let new_textures = bound.textures != Some(draw.textures) || bound.data != data;
         if new_textures {
-            let units = self.units(draw, data)?;
+            let units = self.units(draw, data, perspective)?;
             (views, samplers) = (units.views, units.samplers);
             bound.hdr_units = units.hdr_units;
             bound.native_lod = units.native_lod;
@@ -10399,6 +10703,7 @@ impl Renderer {
             view_y: motion.view_y,
             eye: self.eye_words_now()
                 | if self.eye_at != 0 && self.panel_now { EYE_PANEL } else { 0 }
+                | if self.eye_at != 0 && self.eye_pass && self.cover_now && !(self.cursor_now && self.cursor_in_world) { EYE_COVER } else { 0 }
                 | if self.eye_at != 0 && !self.eye_pass { EYE_OWN } else { 0 }
                 | if self.eye_pass && self.cursor_now && self.cursor_in_world { EYE_PANEL | EYE_VIEW } else { 0 }
                 | if self.eye_pass && self.cursor_now && self.cursor_in_world && self.pointer_now { EYE_CURSOR } else { 0 },
@@ -11556,9 +11861,23 @@ mod tests {
             frame.commands.push(Command::Draw(draw));
             frame.commands.len() - 1
         };
+        // Several quads as one draw, as the game draws the four round a wipe's hole.
+        let quads = |frame: &mut Frame, rects: &[[f32; 4]]| {
+            let first_index = frame.indices.len() as u32;
+            for &[left, top, right, bottom] in rects {
+                let first = (frame.vertices.len() / VERTEX_SIZE) as u32;
+                for (x, y) in [(left, top), (right, top), (right, bottom), (left, bottom)] {
+                    frame.vertices.extend_from_slice(Vertex { position: [x, y, 0.0], ..Vertex::default() }.as_bytes());
+                }
+                frame.indices.extend([0, 1, 2, 0, 2, 3].map(|i| first + i));
+            }
+            let draw = Draw { source: 0, topology: Topology::Triangles, first_index, index_count: 6 * rects.len() as u32, blocks: flat, state: picture.clone(), textures: Default::default(), geometry: 0, six_bits: false };
+            frame.commands.push(Command::Draw(draw));
+            frame.commands.len() - 1
+        };
         let present = Command::Present { source: Rect::default(), filter: CopyFilter::default(), gamma: 1.0 };
-        // The world, a letter of "Too bad!", a counter; the wipe as it closes, its face's quad
-        // and the four round it; the cursor over it.
+        // The world, a letter of the game's words at a death, a counter; the wipe as it closes,
+        // its face's quad and the four round it; the cursor over it.
         let world_draw = |frame: &mut Frame| {
             let i = quad(frame, [0.0, 0.0, 10.0, 10.0]);
             if let Command::Draw(d) = &mut frame.commands[i] {
@@ -11587,6 +11906,28 @@ mod tests {
         frame.commands.push(present.clone());
         world_draw(&mut frame);
         let half = [quad(&mut frame, [0.0, 0.0, 320.0, 456.0]), quad(&mut frame, [0.0, 0.0, 300.0, 456.0])];
+        frame.commands.push(present.clone());
+        // As the game draws a wipe: the four round the hole as one draw, after the hole's quad.
+        // A counter before them and the cursor after, each next to them, stay on the panel.
+        world_draw(&mut frame);
+        let counter_by = quad(&mut frame, [567.4, 397.0, 586.4, 421.0]);
+        let face_as_drawn = quad(&mut frame, [213.9, 93.4, 426.1, 362.6]);
+        let round_as_drawn = quads(&mut frame, &[[-1400.2, -1954.6, 426.1, 93.4], [426.1, -1954.6, 2040.2, 362.6], [213.9, 362.6, 2040.2, 2410.6], [-1400.2, 93.4, 213.9, 2410.6]]);
+        let cursor_by = quad(&mut frame, [466.8, 389.0, 493.2, 422.6]);
+        frame.commands.push(present.clone());
+        // Nearly closed: the hole's quad is smaller than a cell and has the middle of none in
+        // it, so the four alone cover every cell; it still goes with them, not on the panel.
+        world_draw(&mut frame);
+        let small_face = quad(&mut frame, [300.0, 214.0, 340.0, 242.0]);
+        let round_small = quads(&mut frame, &[[-1400.0, -1954.0, 340.0, 214.0], [340.0, -1954.0, 2040.0, 242.0], [300.0, 242.0, 2040.0, 2410.0], [-1400.0, 214.0, 300.0, 2410.0]]);
+        let cursor_small = quad(&mut frame, [466.8, 389.0, 493.2, 422.6]);
+        frame.commands.push(present.clone());
+        // Just begun (and as it ends): the hole's quad still covers all the picture, the four
+        // lie outside it, covering no cell; they go with it. The counter before does not.
+        world_draw(&mut frame);
+        let counter_wide = quad(&mut frame, [567.4, 397.0, 586.4, 421.0]);
+        let wide_face = quad(&mut frame, [-200.0, -150.0, 840.0, 606.0]);
+        let round_wide = quads(&mut frame, &[[-1800.0, -2300.0, 840.0, -150.0], [840.0, -2300.0, 2440.0, 606.0], [-200.0, 606.0, 2440.0, 2756.0], [-1800.0, -150.0, -200.0, 2756.0]]);
         frame.commands.push(present);
         // Every flat draw marked as interface (the world's own kind is 0).
         let kinds: Vec<u8> = frame.commands.iter().map(|c| match c {
@@ -11595,9 +11936,12 @@ mod tests {
         }).collect();
         let mut covers = cover_draws(&frame, &kinds);
         covers.sort_unstable();
-        let mut wanted = [vec![face], round.to_vec(), closed.to_vec(), vec![fade]].concat();
+        let mut wanted = [vec![face], round.to_vec(), closed.to_vec(), vec![fade, face_as_drawn, round_as_drawn, small_face, round_small, wide_face, round_wide]].concat();
         wanted.sort_unstable();
-        assert_eq!(covers, wanted, "the wipe's pieces and the fade, not the letter {letter}, the counters {counter} and {over_fade}, the cursor {cursor}, the closed face {closed_face}, the backdrop {backdrop} nor the halves {half:?}");
+        assert_eq!(
+            covers, wanted,
+            "the wipe's pieces and the fade, not the letter {letter}, the counters {counter}, {over_fade}, {counter_by} and {counter_wide}, the cursors {cursor}, {cursor_by} and {cursor_small}, the closed face {closed_face}, the backdrop {backdrop} nor the halves {half:?}"
+        );
         // Not in a viewport smaller than half the picture.
         for command in &mut frame.commands {
             if let Command::Draw(d) = command {

@@ -704,8 +704,10 @@ of the first level on an M6 Mac mini. Not yet tried: a real Wii Remote, on any s
 to its published protocol and tested against a simulated one), Discord status with a real
 Discord, Add to Steam with a real Steam client or in the Steam Deck's Game Mode, FaceShip
 inside RecompLauncher itself (its two steps were run as it runs them, on Windows), the VR
-servers Virtual Desktop, Meta Link, Monado and ALVR, and SteamVR on Linux, and the switch to
-Rust for Microsoft's tools on a PC whose default Rust is the GNU one.
+servers Virtual Desktop, Meta Link, Monado and ALVR, and SteamVR on Linux, the fades and the
+wipe over the whole view of the Immersive and First person views in a headset (they were
+checked in pictures of what an eye is shown, drawn without one), and the switch to Rust for
+Microsoft's tools on a PC whose default Rust is the GNU one.
 
 Known gaps:
 

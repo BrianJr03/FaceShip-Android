@@ -778,10 +778,10 @@ impl Upscale {
 
     /// Records a picture between two of the kit's: the last of those moved to where `motion` says
     /// things are in `picture` now, into [`Upscale::moved`], which is left ready to be copied from.
-    /// The images are taken and left as by [`Upscale::record`]; `signal`, see [`crate::moved`].
-    /// Called outside a render pass, after [`Upscale::fit_between`].
+    /// The images are taken and left as by [`Upscale::record`]; `signal` and `relit`, see
+    /// [`crate::moved`]. Called outside a render pass, after [`Upscale::fit_between`].
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn record_between(&self, gpu: &Gpu, cmd: vk::CommandBuffer, picture: &Image, depth: &Image, motion: &MotionTargets, drawn: vk::Extent2D, signal: f32, camera: Camera) {
+    pub(crate) fn record_between(&self, gpu: &Gpu, cmd: vk::CommandBuffer, picture: &Image, depth: &Image, motion: &MotionTargets, drawn: vk::Extent2D, signal: f32, camera: Camera, relit: bool) {
         let (Some(pass), Some(last), Some(moved), Some(last_depth), Some(last_picture), Some(last_mask)) =
             (&self.between, &self.output, &self.moved, &self.kept_depth, &self.kept_color, &self.kept_mask)
         else {
@@ -801,7 +801,7 @@ impl Upscale {
         ];
         let [a, b, c, e, g] = held.map(|(image, aspect, held)| (image.image, aspect, held, read));
         barriers(&gpu.device, cmd, &[a, b, c, e, g, (moved.image, color, before, written)]);
-        pass.record(gpu, cmd, &moved::Inputs { picture, depth, motion: &motion.motion, mask: &motion.reactive, last, last_depth, last_picture, last_mask, drawn, signal, camera }, moved);
+        pass.record(gpu, cmd, &moved::Inputs { picture, depth, motion: &motion.motion, mask: &motion.reactive, last, last_depth, last_picture, last_mask, drawn, signal, camera, relit }, moved);
         let [a, b, c, e, g] = held.map(|(image, aspect, held)| (image.image, aspect, read, held));
         barriers(&gpu.device, cmd, &[a, b, c, e, g, (moved.image, color, written, SRC_READ)]);
     }

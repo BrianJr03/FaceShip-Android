@@ -17,7 +17,7 @@ struct Params {
     detail: f32,
     near: f32,
     far: f32,
-    unused: f32,
+    relit: f32,
 }
 
 /// What the pass reads: this picture as it was drawn (`drawn` of it, from the images' corner),
@@ -40,6 +40,10 @@ pub(crate) struct Inputs<'a> {
     pub signal: f32,
     /// What the depths are of.
     pub camera: Camera,
+    /// The picture drawn is in another light than the upscaled one: the game's own, where the
+    /// upscaled pictures are of light traced that DLSS Ray Reconstruction makes the picture of
+    /// (drawn between two of those, a surface has no traced light to be shown in).
+    pub relit: bool,
 }
 
 pub(crate) struct MovedPass {
@@ -148,7 +152,7 @@ impl MovedPass {
             image(8, 7),
         ];
         let size = |e: vk::Extent2D| [e.width as f32, e.height as f32];
-        let params = Params { shown: size(target.extent), drawn: size(inputs.drawn), detail: DETAIL * inputs.signal, near: inputs.camera.near, far: inputs.camera.far, unused: 0.0 };
+        let params = Params { shown: size(target.extent), drawn: size(inputs.drawn), detail: DETAIL * inputs.signal, near: inputs.camera.near, far: inputs.camera.far, relit: if inputs.relit { 1.0 } else { 0.0 } };
         let bytes: &[u8] = unsafe { std::slice::from_raw_parts((&params as *const Params).cast(), size_of::<Params>()) };
         unsafe {
             d.cmd_begin_rendering(cmd, &info);

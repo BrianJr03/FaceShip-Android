@@ -147,6 +147,10 @@ struct App {
     in_vr: bool,
     /// Development aid: the theater room drawn without a headset, see [`Preview`].
     preview: Option<Preview>,
+    /// Development aid: the game's frames as an eye sees them all round, without a headset,
+    /// see [`EyePreview`].
+    #[cfg(not(target_os = "macos"))]
+    eye_preview: Option<EyePreview>,
     /// The settings menu inside the game.
     menu: Menu,
     /// The window covers a monitor without a frame or a display mode of its own (borderless):
@@ -304,6 +308,80 @@ impl Preview {
             },
             fov: sb4_xr::Fovf { angle_left: -half_wide, angle_right: half_wide, angle_up: half_high, angle_down: -half_high },
         }
+    }
+}
+
+/// Development aid, `SB4_VR_EYE=<immersive|first_person>` with `--dump-frames`: with no headset,
+/// the game is told it is played in that view, and each of its frames the dumps take is drawn
+/// once more as a headset's left eye would see it, written out as `eye-NNNNNN.png` beside the
+/// frame dumps. The head is where `SB4_VR_PREVIEW_STEP` and `SB4_VR_PREVIEW_AT` put the room
+/// preview's eye: turned a step further each picture (a step of 0 keeps it still), looking up or
+/// down, with half the view's width across and up alike (50° unless given: the picture is
+/// square, as a headset's nearly is). `SB4_VR_EYE_FOV=<left>,<right>,<up>,<down>` gives the eye a
+/// lens off centre instead, as a headset's is (degrees from straight ahead, all four positive).
+/// `SB4_VR_EYE_FADE=<0 to 1>` shows that much of the picture, as it is on its way to black.
+/// The settings are the settings file's VR ones.
+#[cfg(not(target_os = "macos"))]
+struct EyePreview {
+    dive: bool,
+    settings: sb4_settings::VrSettings,
+    turns: u32,
+    step: PreviewStep,
+    at: [f32; 3],
+    /// The left eye's lens, where one was given: left, right, up and down, in radians.
+    fov: Option<[f32; 4]>,
+    /// How much of the picture is shown.
+    fade: f32,
+}
+
+#[cfg(not(target_os = "macos"))]
+impl EyePreview {
+    const SIZE: (u32, u32) = (1280, 1280);
+
+    fn from_env(options: &Options, renderer: &mut Renderer) -> Option<EyePreview> {
+        let asked = std::env::var("SB4_VR_EYE").ok()?;
+        let view = match asked.trim() {
+            "immersive" => sb4_settings::VrView::Immersive,
+            "first_person" | "full_dive" => sb4_settings::VrView::FullDive,
+            other => {
+                eprintln!("[vr-eye] SB4_VR_EYE is immersive or first_person, not {other:?}");
+                return None;
+            }
+        };
+        let settings = sb4_settings::VrSettings { view, ..options.vr.clone().unwrap_or_default() };
+        // As a headset's session sets the renderer and the game up (`Vr::start`).
+        if let Err(e) = renderer.set_game_eyes(Some(Self::SIZE)) {
+            eprintln!("[vr-eye] {e}");
+            return None;
+        }
+        renderer.set_picture_size(Some(crate::vr::picture_size(&settings, Self::SIZE)));
+        sb4_input::set_vr_view(crate::vr::view_code(view));
+        sb4_input::set_vr_units_per_metre(settings.units_per_metre());
+        eprintln!("[vr-eye] drawing the left eye of the {} view", view.label().to_lowercase());
+        let step = std::env::var("SB4_VR_PREVIEW_STEP").map_or(PreviewStep { turn_degrees: 0.0, pitch_degrees: 0.0, ..PreviewStep::DEFAULT }, |text| PreviewStep::parse(&text));
+        let at = std::env::var("SB4_VR_PREVIEW_AT").map_or([0.0; 3], |text| Preview::place(&text));
+        let fov = std::env::var("SB4_VR_EYE_FOV").ok().and_then(|text| {
+            let sides: Vec<f32> = text.split(',').filter_map(|p| p.trim().parse::<f32>().ok()).filter(|v| (1.0..=85.0).contains(v)).collect();
+            <[f32; 4]>::try_from(sides).ok().map(|sides| sides.map(f32::to_radians))
+        });
+        let fade = std::env::var("SB4_VR_EYE_FADE").ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite()).map_or(1.0, |v| v.clamp(0.0, 1.0));
+        Some(EyePreview { dive: view == sb4_settings::VrView::FullDive, settings, turns: 0, step, at, fov, fade })
+    }
+
+    /// The two eyes of the head as it is for the next picture: the left one as the room
+    /// preview's, the right one 64 mm beside it.
+    fn views(&self) -> [sb4_xr::View; 2] {
+        let mut left = Preview::view(self.turns, &self.step, self.at);
+        let half = self.step.half_wide_degrees.to_radians();
+        let [to_left, to_right, up, down] = self.fov.unwrap_or([half; 4]);
+        left.fov = sb4_xr::Fovf { angle_left: -to_left, angle_right: to_right, angle_up: up, angle_down: -down };
+        let o = left.pose.orientation;
+        // (The head's own right: its x axis, turned as the head is.)
+        let right_of = [1.0 - 2.0 * (o.y * o.y + o.z * o.z), 2.0 * (o.x * o.y + o.z * o.w), 2.0 * (o.x * o.z - o.y * o.w)];
+        let mut right = left;
+        let p = &mut right.pose.position;
+        (p.x, p.y, p.z) = (p.x + 0.064 * right_of[0], p.y + 0.064 * right_of[1], p.z + 0.064 * right_of[2]);
+        [left, right]
     }
 }
 
@@ -1771,8 +1849,36 @@ impl App {
             self.count_shown();
             self.pace.shown_now();
             self.draw_preview();
+            self.draw_eye_preview(frame);
         }
     }
+
+    /// Development aid ([`EyePreview`]): `frame`, just drawn for the window, once more as an
+    /// eye would see it in a headset.
+    #[cfg(not(target_os = "macos"))]
+    fn draw_eye_preview(&mut self, frame: &Frame) {
+        let Some(preview) = &mut self.eye_preview else { return };
+        let views = preview.views();
+        // First person: the game turns its camera with the head, as it is handed it (`Vr::see_head`).
+        if preview.dive {
+            sb4_input::set_vr_head(Some(crate::vr::head_of(&views)));
+        }
+        if !self.renderer.dumps_frame(frame.picture) {
+            return;
+        }
+        preview.turns += 1;
+        let (width, distance) = (preview.settings.panel_width, preview.settings.panel_distance);
+        let panel = sb4_xr::Screen { width, height: width * 9.0 / 16.0, distance, radius: None, lift: 0.0 };
+        let head = frame.vr_head.filter(|_| preview.dive);
+        let lens = crate::renderer::world_lens(frame);
+        let words = crate::vr::immersive_eye(&views[0], preview.dive, crate::vr::between_eyes(&views), &panel, head, lens, None, None, preview.settings.units_per_metre());
+        if let Err(e) = self.renderer.render_immersive_preview(frame, words, preview.fade) {
+            eprintln!("[vr-eye] {e}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn draw_eye_preview(&mut self, _frame: &Frame) {}
 
     fn draw_preview(&mut self) {
         let Some(preview) = &mut self.preview else { return };
@@ -1822,6 +1928,7 @@ impl App {
             self.count_shown();
             self.pace.shown_now();
             self.draw_preview();
+            self.draw_eye_preview(&frame);
         } else {
             self.draw(&frame, show);
         }
@@ -1952,7 +2059,11 @@ impl App {
             sb4_xr::Status::Running { .. } => {}
         }
         vr.follow_settings(&mut self.renderer);
-        vr.see_world_map(sb4_input::vr_world_map(), &mut self.renderer);
+        vr.see_world_map(sb4_input::vr_world_map());
+        // (What the headset shows goes to black before it is changed for another view, and comes
+        // back once there is a picture of that.)
+        let ready = if vr.immersive { self.pace.current.is_some() } else { vr.room.settled() && self.pace.has_picture() };
+        vr.fade_on(&mut self.renderer, ready, self.pace.current.as_ref().map_or(0, |f| f.number));
         self.renderer.third_person_window = sb4_input::vr_third_person();
         let frame = vr.session.wait()?;
         // Game frames that came while waiting.
@@ -1965,6 +2076,7 @@ impl App {
         }
         if vr.recenter_asked() {
             vr.session.recenter();
+            vr.blink();
         }
         let views = vr.session.views(&frame)?;
         // Full dive: the game's camera turns with the head (so Mario moves the way the head faces),
@@ -2004,7 +2116,13 @@ impl App {
         self.menu.vr_fast_forward = reading.fast_forward;
         if reading.recenter {
             vr.session.recenter();
+            vr.blink();
         }
+        // (A cut of the game's camera, the camera passing to or from Mario's own, the headset
+        // having the game back: covered by the picture coming back from black.)
+        let cut = self.pace.pairing.as_ref().is_some_and(|p| p.cut);
+        vr.see_frame(self.pace.current.as_ref().map_or(0, |f| f.number), cut, head.is_some(), status == sb4_xr::Status::Running { focused: true });
+        let fade = vr.fade();
         self.menu.step(&mut self.renderer, Some(vr), reading.nav, &mut self.pace);
         // The game's picture, as far towards the next game frame as when this one is seen.
         if self.pace.current.is_some() && !self.pace.settled {
@@ -2034,7 +2152,7 @@ impl App {
                 if vr.immersive {
                     let screen_image = if eye == 0 && menu_open { screen_image } else { None };
                     match self.pace.current.as_ref() {
-                        Some(current) => self.renderer.render_immersive_eye(current, eye, image, crate::vr::immersive_eye(view, vr.dive, crate::vr::between_eyes(views), &panel, head, lens, cursor_at, pointer_place, vr.units_per_metre), screen_image, Some((vignette, crate::vr::lens_middle(view))))?,
+                        Some(current) => self.renderer.render_immersive_eye(current, eye, image, crate::vr::immersive_eye(view, vr.dive, crate::vr::between_eyes(views), &panel, head, lens, cursor_at, pointer_place, vr.units_per_metre), screen_image, Some((vignette, crate::vr::lens_middle(view))), fade)?,
                         None => both = false,
                     }
                     continue;
@@ -2043,7 +2161,7 @@ impl App {
                 let room = vr.room.frame(view, units, frame.shown_at);
                 sb4_perf::slow_over("room frame built", building, Duration::ZERO);
                 match room {
-                    Some(room) => self.renderer.render_eye(&room, eye, image, if eye == 0 { screen_image } else { None })?,
+                    Some(room) => self.renderer.render_eye(&room, eye, image, if eye == 0 { screen_image } else { None }, fade)?,
                     None => both = false,
                 }
             }
@@ -2497,6 +2615,8 @@ fn finish_create(
     let _ = PICTURE_ASPECT.set(aspect);
     sb4_input::picture_shape(aspect as f32);
     let preview = if in_vr { None } else { Preview::from_env(&options, &mut renderer) };
+    #[cfg(not(target_os = "macos"))]
+    let eye_preview = if in_vr || preview.is_some() { None } else { EyePreview::from_env(&options, &mut renderer) };
     // With frame generation the swapchain makes the pictures between the game's: not
     // FaceShip's own interpolation too.
     let mut pace = pace;
@@ -2548,6 +2668,8 @@ fn finish_create(
         vr,
         in_vr,
         preview,
+        #[cfg(not(target_os = "macos"))]
+        eye_preview,
         menu,
         covers: (!framed && !exclusive_fullscreen).then(|| options.display.clone()),
         screen_watch: None,

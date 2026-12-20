@@ -237,6 +237,13 @@ impl Room {
         room
     }
 
+    /// Whether there is nothing more to wait for: the room is there, or could not be read (it is
+    /// then empty, with the screen in it).
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub fn settled(&self) -> bool {
+        self.ready() || self.failed.is_some()
+    }
+
     /// Whether a theme has been read and is shown.
     pub fn ready(&self) -> bool {
         self.placed.is_some()

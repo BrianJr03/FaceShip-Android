@@ -793,6 +793,19 @@ fn clip_position(at: vec3<f32>) -> vec4<f32> {
     } else {
         clip = vec4<f32>(p0 * pos.x + p1, p2 * pos.y + p3, p4p * pos.z + p5, 1.0);
     }
+    // VR's immersive view, a cover (a fade, or a wipe's pieces: bit 30 without the panel's, see
+    // `cover_draws` in the renderer): flat over all the eye sees, as the game draws it over all
+    // its picture. Its middle is where the eye looks straight ahead, so that the hole of a wipe is
+    // in one place for both eyes, whose lenses are off centre each its own way; and it is as
+    // round as the game draws it on its picture of 16 by 9, stretched no further than it takes to
+    // reach every edge of the eye's own picture from there.
+    if (pc.eye != 0u && (pc.eye >> 30u) == 1u && !perspective) {
+        let lens = vec4<f32>(float(e + 12u), float(e + 13u), float(e + 14u), float(e + 15u));
+        let ahead = vec2<f32>(-lens.y, -lens.w);
+        let wider = (16.0 / 9.0) * lens.x / max(lens.z, 1e-6);
+        let up = max((1.0 + abs(ahead.x)) / max(wider, 1e-6), 1.0 + abs(ahead.y));
+        clip = vec4<f32>(ahead * clip.w + vec2<f32>(wider * up, up) * clip.xy, clip.z, clip.w);
+    }
     // Window depth is farZ + zRange * (z / w) in 24-bit units; Vulkan wants 0..1 times w.
     let zrange = xrf(0x1Cu);
     let zfar = xrf(0x1Fu);
@@ -1695,8 +1708,12 @@ const JUMPED_REACTIVE: f32 = 0.95;
 // A particle's mark (see `particle` in the renderer, for why), where its alpha is at least
 // `PARTICLE_SHOWS`: no trust at all, by which `moved.wgsl` takes it from the picture drawn, where it
 // is now, and also tells where the last picture had one, which has moved on.
+// (At least half there: a spark's or a glow's faint rim is left to what it is over, and stays with
+// it in a picture moved on. Marked from a tenth, each was a disc many times its bright middle's
+// size, and in the pictures moved on the wall behind showed in every disc as it is drawn, not as
+// the upscaler makes it: paler and coarser round each spark, in two pictures of three.)
 const PARTICLE_REACTIVE: f32 = 1.0;
-const PARTICLE_SHOWS: f32 = 0.1;
+const PARTICLE_SHOWS: f32 = 0.5;
 fn motion_out(in: Varyings, alpha: f32) -> MotionOut {
     var out: MotionOut;
     let mode = (pc.motion >> 1u) & 7u;

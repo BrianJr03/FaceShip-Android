@@ -2084,6 +2084,98 @@ FaceShip's file for RecompLauncher.
   tests but the one WSL 1 cannot (a rename in `/tmp`); the Mac's type check of `sb4-render`,
   `sb4-input` and `sb4` passes.
 
+### Sixteenth pass (20 December 2026, day): the wipe in a headset, the crystals, fades, the lava tower's in-between pictures
+
+Played in a headset before 1.1.0 was to be published: the wipe at a death left the sides of the
+view open, crystals that hold star bits were plain white, nothing in the headset faded, and on
+the monitor the fireballs of Bowser's lava level still flickered.
+
+- **An eye's picture without a headset.** `SB4_VR_EYE=immersive` (or `first_person`) with
+  `--dump-frames` tells the game it is played in that view and draws each dumped frame once more
+  as a headset's left eye would see it, to `eye-NNNNNN.png` (`EyePreview` in `window/mod.rs`,
+  `Renderer::render_immersive_preview`). The head is the room preview's (`SB4_VR_PREVIEW_STEP`,
+  `SB4_VR_PREVIEW_AT`); `SB4_VR_EYE_FOV=<left>,<right>,<up>,<down>` gives the eye a lens off
+  centre as a headset's is, `SB4_VR_EYE_FADE=<0 to 1>` shows that much of the picture, and
+  `SB4_VR_TRACE_COVERS=1` lists each frame's flat draws with what `cover_draws` made of them.
+  All three faults in the eyes were found and checked with it; the wipe fix of the fourteenth
+  pass had only a test of made-up quads to go by, and the game draws them otherwise.
+- **The wipe.** The game draws a wipe as one quad with the hole in its texture and four that
+  fill the rest, the four as one draw of 24 indices. `cover_draws` knew only single quads, so
+  nothing was found: the whole wipe stayed on the interface's panel, the hole as small as the
+  panel, black as far as the four reach on the panel's plane (some 67° to each side), and past
+  that the world. It now takes draws of up to `COVER_QUADS` quads (`flat_triangles`), and with a
+  run that covers the picture what is drawn next to it and belongs to it: the hole's quad once
+  it is smaller than a cell of the grid, and the four while the hole's quad still covers all the
+  picture (as a wipe begins and ends, when they were a dark frame round a square of the world).
+  A cover is marked for the shader (`EYE_COVER`: bit 30 without the panel's) and drawn about
+  where the eye looks straight ahead, as round as the game draws it on 16 by 9, no smaller than
+  reaches every edge of the eye's picture: the hole is in one place for both eyes, whose lenses
+  are off centre each its own way. Checked through a death and the return in Yoshi Star
+  (`--place 0,-90000,0`), a picture every ten frames, with a lens off centre: every frame covered,
+  Bowser's face and the round wipe both round. A picture with no draw of the world keeps its
+  interface on the panel, as before (the game clears to black round it).
+- **The crystals.** In an eye's pass each eye has copies of the picture of its own, and a draw
+  that reads a copy before the frame makes it read the eye's spare, which no eye ever had: the
+  white stand-in. The crystals that hold star bits show the picture of the frame before through
+  them. A draw of the world now reads the window's copy in an eye's pass (`Renderer::copy_shown`):
+  the game looks the copy up where its own camera sees each point, and the window's copy is that
+  picture; an eye's is another lens's. Flat draws keep the eye's own, and an eye has its own
+  account of what it has copied of a game frame (`eye_copied`), with a spare only for the copies
+  a flat draw reads before they are made (`eye_spared`, `read_before_copied`: each is as large
+  as an eye's picture). Checked in Yoshi Star beside the crystals, both views.
+- **Fades.** One factor multiplies all an eye is shown and the headset's screen with it
+  (`fade` in `copy.wgsl`'s `fs_show`, `Renderer::eye_fade`, `show_faded` for the screen). `Vr`
+  drives it (`Fade` in `vr.rs`): black at the session's start until there is a picture; to black
+  in 0.18 s before the view, the room or the eyes' size changes, or the theater at the helm
+  takes over at a world map and gives way again, with the change made while it is black (it
+  makes the eyes' pictures anew, which held the game up in full view) and back in 0.35 s once
+  there is a picture; black at once and back in 0.25 s over a cut of the game's camera, the
+  camera passing to or from Mario's own in first person, the view put straight, and the headset
+  having the game back. A slider's worth of settings is in effect at once, as before; a snap
+  turn is left to the comfort vignette. Tested: the levels' course and which changes wait
+  (`vr.rs`), and half a fade in an eye's picture. Not tried in a headset: none of the switches.
+  A review (Sonnet agents, five areas of this pass, each finding checked by another) found two
+  things here and nothing elsewhere: a room that cannot be read kept the theater black for good
+  (`Room::settled` counts it as there, empty, with the screen in it); and all round the picture
+  could come back with the old view's last frame and go black again at the new view's first, so
+  it waits for a frame drawn since the change, or `FADE_WAIT` where the game is held still.
+- **Pictures between two of an upscaler's** (`moved.wgsl`). Round the lava tower the camera goes
+  fast by what is near, and nearly all the picture between two upscaled ones was the one drawn.
+  (1) What the camera has come nearer to, or gone further from, was taken for another thing: its
+  distance then is now allowed anywhere between its distance now and that over how many times
+  as large it was then, which the motion vectors tell from one pixel to the next
+  (`larger_then`). (2) With Ray Reconstruction the picture drawn between two of its own is in
+  the traced light before it is denoised, grainy and paler: the last picture is no longer held
+  to its colours (`relit`; what changes without moving stays as it was until the game's next
+  frame). (3) A particle's mark needs half its alpha (`PARTICLE_SHOWS` 0.5), and only a large
+  one (`PARTICLE_LARGE`: five of nine places 2% of the picture's height apart) is taken from
+  the picture drawn: a spark stays with the last picture, where it had left a pale disc of the
+  wall behind it in two pictures of three. Tried and dropped: adding what changed between the
+  two pictures drawn (their grain, under Ray Reconstruction), putting the picture drawn in the
+  upscaled one's light by how the two stand round a place (it doubled Yoshi Star's flicker,
+  and trebled it without a blur), and a steadier light for what is seen through with none
+  traced for it (it changed nothing to see). The lava tower's count is the fast camera's and a
+  bubble's across the view, the same before and after, and is judged by eye there
+  (`C:\dev\sb4-test-rf\shots\fb1` against `fb17`). `flick-batch.sh` dumps with the first
+  picture of each game frame from the upscaler and the rest moved on, as played. Measured with
+  it in the eight levels of the fifteenth pass, cells with any flicker in 10,000 from one picture
+  to the next, before and after, standing and walking:
+
+  | Level | Ray Reconstruction | The game's own denoiser |
+  |---|---|---|
+  | Yoshi Star | 75 → 42, 138 → 116 | 20 → 19, 115 → 112 |
+  | Sky Station | 99 → 34, 101 → 38 | 47 → 46, 45 → 51 |
+  | Cosmic Cove | 112 → 24, 161 → 77 | 20 → 24, 68 → 68 |
+  | The cave | 78 → 34, 188 → 117 | 79 → 43, 181 → 121 |
+  | Shiverburn | 85 → 75, 100 → 76 | 68 → 65, 72 → 75 |
+  | Honeyhive | 22 → 10, 380 → 375 | 22 → 20, 379 → 390 |
+  | Fearsome Fleet | 102 → 61, 714 → 681 | 90 → 87, 844 → 854 |
+  | Freezy Flake | 7 → 3, 64 → 51 | 3 → 3, 52 → 50 |
+
+  From one game frame to the next the counts are as they were (within a tenth), but for Cosmic
+  Cove standing with the game's own denoiser, 63 to 98: that is the level's own spread from one
+  run to the next (run again, the build before gave 100 and this one 106).
+
 ## Graphics API
 
 The PC build renders with **Vulkan only**: no Direct3D, OpenGL or Metal path, and no API choice
@@ -6972,3 +7064,8 @@ usual.
   lists a theme's sky and backdrop shape by shape, with where each lies as seen from the seat;
   `SB4_VR_TRACE=<first>-<last>` traces the room's own frames in that range; `SB4_VR_MENU=1` opens
   the settings menu at the start as a headset has it (on the VR page), for frame dumps.
+  `SB4_VR_EYE=<immersive|first_person>` with `--dump-frames` draws each dumped game frame once
+  more as a headset's left eye would see it in that view, as `eye-NNNNNN.png` (the head as the
+  room preview's; `SB4_VR_EYE_FOV=<left>,<right>,<up>,<down>` for a lens off centre,
+  `SB4_VR_EYE_FADE=<0 to 1>` for part of a fade); `SB4_VR_TRACE_COVERS=1` lists each such
+  frame's flat draws and which of them are taken for a fade or a wipe (`cover_draws`).

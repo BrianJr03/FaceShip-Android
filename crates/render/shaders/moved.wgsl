@@ -21,6 +21,13 @@ struct Moved {
     // How far the camera sees, from and to: what the depths are of.
     near: f32,
     far: f32,
+    // Not 0: the picture drawn is in another light than the upscaled one (between two pictures of
+    // traced light that DLSS Ray Reconstruction made, a surface is drawn in that light before it
+    // is denoised: grainy, and paler or darker). Its colours then say nothing of what the colours
+    // are to be, and the last picture is not held to them. (Held to them, the picture between
+    // two of Ray Reconstruction's went pale and grainy wherever anything stirred: the steel band
+    // round Bowser's lava tower behind every spark, in two pictures of three.)
+    relit: f32,
 }
 
 var<immediate> moved: Moved;
@@ -46,6 +53,11 @@ const JUMPED: f32 = 0.925;
 // there moved on its own, not with what gives the motion there. (Moved with that, and held to the
 // colours drawn here, a lava drop left a tinted ring where it had been.)
 const PARTICLE: f32 = 0.975;
+// And it is a large one, a drop of lava or a fireball and not a spark, where at least this many
+// of nine places round a pixel are a particle's, each `moved.drawn.y / PARTICLE_REACH` pixels
+// from the next: some 2% of the picture's height across or more.
+const PARTICLE_LARGE: i32 = 5;
+const PARTICLE_REACH: f32 = 120.0;
 
 @vertex
 fn vs_moved(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -108,6 +120,23 @@ fn last_at(at: vec2<f32>) -> vec3<f32> {
     return sum / (centre + sides.x + sides.y + sides.z + sides.w);
 }
 
+// How many times as large what is drawn at `mover` was in the last picture as it is here, from how
+// its movement differs from one pixel to the next: a thing the camera has come nearer to since
+// (or that has come nearer) was smaller then, each part of it moved the less the nearer the
+// middle it lies. Each way the less of the two sides' differences, as at the edge of a thing one
+// side is another thing's.
+fn larger_then(mover: vec2<i32>, here: vec2<f32>, end: vec2<i32>) -> f32 {
+    var grown = array<vec2<f32>, 2>(vec2<f32>(0.0), vec2<f32>(0.0));
+    for (var i = 0; i < 2; i++) {
+        let d = select(vec2<i32>(0, 1), vec2<i32>(1, 0), i == 0);
+        let before = here - textureLoad(motion, clamp(mover - d, vec2<i32>(0), end), 0).xy;
+        let after = textureLoad(motion, clamp(mover + d, vec2<i32>(0), end), 0).xy - here;
+        grown[i] = select(after, before, dot(before, before) < dot(after, after));
+    }
+    let area = (1.0 + grown[0].x) * (1.0 + grown[1].y) - grown[1].x * grown[0].y;
+    return clamp(sqrt(max(area, 0.01)), 0.7, 1.4);
+}
+
 @fragment
 fn fs_moved(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let at = position.xy;
@@ -146,12 +175,19 @@ fn fs_moved(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let there = vec2<i32>(floor(was * scale));
     var nearest_then = 2.0;
     var nearest_wide = nearest;
-    var particle_then = false;
+    // (Whether a particle's solid part was at one of the nine there; and how many of nine places
+    // further apart it covers, there and here: see `PARTICLE_LARGE`.)
+    var particle_there = false;
+    var particles_then = 0;
+    var particles_now = 0;
+    let reach = max(1, i32(round(moved.drawn.y / PARTICLE_REACH)));
     for (var i = 0; i < 18; i++) {
         let d = vec2<i32>(i % 3 - 1, (i % 9) / 3 - 1) * select(1, 2, i >= 9);
         nearest_then = min(nearest_then, textureLoad(last_depth, clamp(there + d, vec2<i32>(0), end), 0));
         if (i < 9) {
-            particle_then = particle_then || textureLoad(last_mask, clamp(there + d, vec2<i32>(0), end), 0).x > PARTICLE;
+            particle_there = particle_there || textureLoad(last_mask, clamp(there + d, vec2<i32>(0), end), 0).x > PARTICLE;
+            particles_then += i32(textureLoad(last_mask, clamp(there + d * reach, vec2<i32>(0), end), 0).x > PARTICLE);
+            particles_now += i32(textureLoad(mask, clamp(middle + d * reach, vec2<i32>(0), end), 0).x > PARTICLE);
         }
         if (i >= 9) {
             nearest_wide = min(nearest_wide, textureLoad(depth, clamp(middle + d, vec2<i32>(0), end), 0));
@@ -172,13 +208,35 @@ fn fs_moved(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     // picture's smooth edge stays.)
     let wide = distance_of(nearest_wide);
     let give = SAME_DEPTH * min(now, then) + 3.0 * min(slant, 0.1 * now);
-    let another = abs(now - then) > give && (any(abs(came) > vec2<f32>(0.5)) || abs(wide - then) > SAME_DEPTH * min(wide, then) + 3.0 * min(slant, 0.1 * now));
-    // From outside the picture, or a thing the last one does not have, or a particle this one or
-    // the last one has there: there is only this one, as it is drawn. (This one's is looked for
-    // here, not at `mover`: a particle writes no depth, and the nearest of the nine is any of them.)
-    let particle_now = textureLoad(mask, middle, 0).x > PARTICLE;
-    if (any(was < vec2<f32>(0.0)) || any(was > moved.shown) || another || particle_then || particle_now || textureLoad(mask, mover, 0).x > JUMPED) {
-        let uv = clamp(at * scale, vec2<f32>(0.5), moved.drawn - 0.5) / vec2<f32>(textureDimensions(picture));
+    // As far off as it is now, or as far as it was if it has come nearer or gone further since,
+    // which its size then tells (`larger_then`), or between: with the camera going fast by
+    // something near (round Bowser's lava tower on its lift), all it passed was nearer or further
+    // by more than `SAME_DEPTH` in a picture's time and so taken for another thing, and the
+    // picture between two upscaled ones was the one drawn nearly all over, coarse and in the
+    // game's own light, in two pictures of three.
+    let size_then = larger_then(mover, came * scale, end);
+    let off = max(min(now, now / size_then) - then, then - max(now, now / size_then));
+    let off_wide = max(min(wide, wide / size_then) - then, then - max(wide, wide / size_then));
+    let another = off > give && (any(abs(came) > vec2<f32>(0.5)) || off_wide > SAME_DEPTH * min(wide, then) + 3.0 * min(slant, 0.1 * now));
+    // From outside the picture, or a thing the last one does not have: there is only this one, as
+    // it is drawn. (A particle over a thing that jumped has its mark, not the jump's: it goes as
+    // particles do.)
+    // A particle is here, or was there in the last picture, where it is a large one: a drop of
+    // lava, a fireball. A spark's bright middle is a few pixels with a faint glow round it that
+    // stays with what it is over (`PARTICLE_SHOWS` in the uber shader), and so the spark stays
+    // with it too, until the upscaler's next picture: taken out of the last picture, it left a
+    // dark hole in the middle of its own glow, and put in from the picture drawn, a hard square.
+    let particle_then = particle_there && particles_then >= PARTICLE_LARGE;
+    let particle_now = textureLoad(mask, middle, 0).x > PARTICLE && particles_now >= PARTICLE_LARGE;
+    let jumped = textureLoad(mask, mover, 0).x;
+    let uv = clamp(at * scale, vec2<f32>(0.5), moved.drawn - 0.5) / vec2<f32>(textureDimensions(picture));
+    if (any(was < vec2<f32>(0.0)) || any(was > moved.shown) || another || (jumped > JUMPED && jumped <= PARTICLE)) {
+        return vec4<f32>(textureSampleLevel(picture, smp, uv, 0.0).rgb, 1.0);
+    }
+    // A particle this one or the last one has there (this one's is looked for here, not at
+    // `mover`: a particle writes no depth, and the nearest of the nine is any of them): there is
+    // only this picture, as it is drawn.
+    if (particle_then || particle_now) {
         return vec4<f32>(textureSampleLevel(picture, smp, uv, 0.0).rgb, 1.0);
     }
     var color: vec3<f32>;
@@ -198,5 +256,11 @@ fn fs_moved(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let change = abs(sum - sum_then) / 9.0;
     let changed = (high - low) * CHANGED + moved.detail * 0.5;
     let held = smoothstep(changed, 2.0 * changed, change);
+    if (moved.relit != 0.0) {
+        // (Drawn in another light, and grainy with it, the colours drawn say nothing of what
+        // these are to be: the last picture is not held to them. What has changed since stays as
+        // it was until the upscaler's next picture, the game's next frame.)
+        return vec4<f32>(color, 1.0);
+    }
     return vec4<f32>(mix(color, clamp(color, below, above), held), 1.0);
 }
