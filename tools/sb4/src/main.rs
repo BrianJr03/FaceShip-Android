@@ -100,6 +100,8 @@ USAGE:
                                                   the release's source in it) does this when started
                                                   with nothing, first unpacking FaceShip into a folder
                                                   (default: FaceShip in the home folder; --out).
+                                                  --yes agrees beforehand to the installs it would
+                                                  ask about
   sb4 prepare [--game=<disc-image | extracted-dir>] [--common-key=<file>] [--out=<dir>]
               [--accept-rust-license] [--accept-microsoft-license] [--hd]
               [--dlss --accept-nvidia-license] [--fsr --accept-amd-license]
@@ -120,8 +122,6 @@ USAGE:
                                                   `sb4 prepare`, with its settings, saves and log
                                                   (logs/game.log) in $RECOMPLAUNCHER_DATA (default: the
                                                   folder above --out), and ends with the game's code
-                                                  --yes agrees beforehand to the installs it would
-                                                  ask about
   sb4 app [extracted-dir]                         Make the macOS app alone, target/release/FaceShip.app,
                                                   from the launcher and the game as built: both
                                                   programs, MoltenVK, SDL where there is one

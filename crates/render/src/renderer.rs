@@ -2837,8 +2837,11 @@ pub struct Renderer {
     /// the generic pipeline, their own not yet made.
     material_draws: [u32; 2],
     /// The game frame until which no picture has its interface left to be drawn over the upscaled
-    /// one (see `plan_split`): set where the upscaler then gave none.
+    /// one (see `plan_split`): set where the upscaler then gave none. And for how many frames,
+    /// twice as many each time it gives none again right after (an upscaler that fails for good
+    /// took the interface out of a picture every two seconds).
     split_held_off: u64,
+    split_hold: u64,
     overlay: Overlay,
 }
 
@@ -4211,6 +4214,7 @@ impl Renderer {
             timing: std::env::var_os("SB4_GX_TIMING").map(|_| (std::time::Duration::ZERO, 0)),
             material_draws: [0; 2],
             split_held_off: 0,
+            split_hold: 0,
             overlay,
             log,
             query_rows: [None; FRAMES_IN_FLIGHT],
@@ -7251,10 +7255,9 @@ impl Renderer {
                             // draw the interface on for this picture. The next ones have theirs
                             // drawn with the scene, for a while.)
                             None => {
-                                if self.split_held_off <= frame.number {
-                                    eprintln!("[render] the upscaler gave no picture to draw the interface over: it is drawn with the scene for the next two seconds");
-                                }
-                                self.split_held_off = frame.number + 120;
+                                self.split_hold = if frame.number < self.split_held_off + 8 { (self.split_hold * 2).clamp(120, 7200) } else { 120 };
+                                eprintln!("[render] the upscaler gave no picture to draw the interface over: it is drawn with the scene for the next {} game frames", self.split_hold);
+                                self.split_held_off = frame.number + self.split_hold;
                             }
                         }
                     }
@@ -9734,7 +9737,9 @@ impl Renderer {
                 _ if part == trace::SKY || part == trace::GLOWS => Traced::No,
                 _ if part == trace::SEE_THROUGH => Traced::SeeThrough { lit, reflects },
                 _ if lit => Traced::Lit { made_of: material[1] & crate::materials::word::TOLD != 0 },
-                _ => Traced::Relit { made_of: material[1] & crate::materials::word::TOLD != 0, flows: flags & trace::MOVING != 0 },
+                // (A draw with no number to know it by from one picture to the next is never told
+                // to flow: it keeps what such draws had, the glow by its colour.)
+                _ => Traced::Relit { made_of: material[1] & crate::materials::word::TOLD != 0, flows: flags & trace::MOVING != 0 || (draw.geometry == 0 && draw.source == 0) },
             };
         }
         // (What has not been seen for some hundreds of scenes is forgotten, and the maps no

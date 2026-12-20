@@ -224,6 +224,10 @@ elif [ "$(uname -s)" != Linux ]; then
         echo "Apple's command line tools are needed: let their installer finish, then run this again." >&2
         exit 1
     fi
+elif grep -q '>>> faceship toolchain' .cargo/config.toml 2>/dev/null && ! grep -qF "$here_esc/bin/faceship-cc" .cargo/config.toml; then
+    # (Set up for another folder, from before this one was moved: anew for this one, also where
+    # the system has a compiler by now, as the block would still send cargo to the old folder.)
+    bootstrap_toolchain
 elif ! cc_works; then
     bootstrap_toolchain
 fi

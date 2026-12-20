@@ -258,7 +258,10 @@ tools, with the HD texture pack if you want it and, on Windows, any of the upsca
 with its maker's licence). It then builds FaceShip in the game's folder with `FaceShip prepare`,
 its setup step: setup itself, with no window and no questions. What setup installs first where it
 is missing (Rust; on Windows, Microsoft's C++ build tools) is installed only with its licence
-ticked: where one is missing and not ticked, the step says which. Play starts the game itself
+ticked: where one is missing and not ticked, the step says which. (What else a system lacks,
+setup installs as it does by itself: on Linux the desktop asks for your password where one of
+the system's packages is missing, the Vulkan loader say; on macOS Apple's installer of its
+command line tools opens.) Play starts the game itself
 (`FaceShip play`), without FaceShip's launcher. Its settings, its saves and its log are in the
 game's folder (`recompdata`), where RecompLauncher backs the saves up; RecompLauncher installs
 each new release and builds it again, and the launcher's own updates are off there.

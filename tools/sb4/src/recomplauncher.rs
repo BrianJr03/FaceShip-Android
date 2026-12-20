@@ -103,9 +103,10 @@ impl Parts {
 }
 
 /// What a whole build was made from: this release (its version and the source it carries), the
-/// system, and the parts. A build stamped the same needs nothing done.
-fn stamp(source: &str, parts: Parts) -> String {
-    let mut text = format!("FaceShip {}\nsource {source}\nsystem {}-{}\n", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH);
+/// system, the version of the game (its ID), and the parts. A build stamped the same needs
+/// nothing done.
+fn stamp(source: &str, game: &str, parts: Parts) -> String {
+    let mut text = format!("FaceShip {}\nsource {source}\nsystem {}-{}\ngame {game}\n", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH);
     for part in Part::ALL {
         text.push_str(&format!("{} {}\n", part.id(), if parts.has(part) { "yes" } else { "no" }));
     }
@@ -141,6 +142,12 @@ fn prepare_in(args: &Args) -> Result<ExitCode, String> {
     // The copy of the game, and its key, before anything is done.
     let game = args.flags.get("game").map(|game| setup::absolute(Path::new(game)));
     let mut key = args.flags.get("common-key").map(|key| setup::absolute(Path::new(key)));
+    // (Which version of the game the build is for: the copy picked, or the one in the folder.
+    // Another version picked later is another build, never "Already built".)
+    let version = match &game {
+        Some(path) => setup::inspect(path).ok().map(|found| found.region),
+        None => setup::game_in_use(&out).map(|(region, _)| region),
+    };
     match &game {
         Some(path) => match setup::inspect(path).map(|found| found.game) {
             Err(e) => return Ok(wrong_input("game", &e)),
@@ -184,8 +191,9 @@ fn prepare_in(args: &Args) -> Result<ExitCode, String> {
         }
     }
     let stamp_file = data.join(STAMP);
-    let stamp = stamp(&setup::source_id().unwrap_or_default(), parts);
-    if std::fs::read_to_string(&stamp_file).is_ok_and(|text| text == stamp) && game_program(&out).is_file() && !setup::games_in(&out).is_empty() {
+    let stamp = stamp(&setup::source_id().unwrap_or_default(), version.map_or("-", |region| region.game_id()), parts);
+    let has_version = version.is_some_and(|region| setup::games_in(&out).iter().any(|(have, _)| *have == region));
+    if std::fs::read_to_string(&stamp_file).is_ok_and(|text| text == stamp) && game_program(&out).is_file() && has_version {
         progress(1.0, "Already built");
         return Ok(ExitCode::SUCCESS);
     }
@@ -198,6 +206,11 @@ fn prepare_in(args: &Args) -> Result<ExitCode, String> {
         return Err("FaceShip is built on this PC with Rust, which setup installs with Rust's own installer (about 1.5 GB, from rust-lang.org) once \
                     its licence is accepted: turn on \"Rust\" on the setup screen, then set up again (by hand: --accept-rust-license)"
             .into());
+    }
+    // (What else setup installs by itself goes ahead, and is said first: Linux's packages ask for
+    // the password in the desktop's own window, macOS opens Apple's installer of its tools.)
+    if needs.list.iter().any(|install| !install.is_rust() && !install.is_microsoft()) {
+        println!("note: setup also installs what this system's build needs and lacks (it may ask for your password, or open the system's own installer)");
     }
     if needs.list.iter().any(setup::Install::is_microsoft) && !accepted("accept-microsoft-license") {
         return Err(format!(
@@ -514,11 +527,12 @@ mod tests {
     fn a_build_is_known_by_its_release_and_parts() {
         let none = Parts([false; 4]);
         let hd = Parts([true, false, false, false]);
-        assert_eq!(stamp("abc", none), stamp("abc", none));
-        assert_ne!(stamp("abc", none), stamp("abd", none), "another release");
-        assert_ne!(stamp("abc", none), stamp("abc", hd), "another part");
-        assert!(stamp("abc", hd).starts_with(&format!("FaceShip {}\n", env!("CARGO_PKG_VERSION"))));
-        assert!(stamp("abc", hd).contains("\nhd yes\n") && stamp("abc", hd).contains("\ndlss no\n"));
+        assert_eq!(stamp("abc", "SB4E01", none), stamp("abc", "SB4E01", none));
+        assert_ne!(stamp("abc", "SB4E01", none), stamp("abd", "SB4E01", none), "another release");
+        assert_ne!(stamp("abc", "SB4E01", none), stamp("abc", "SB4E01", hd), "another part");
+        assert_ne!(stamp("abc", "SB4E01", none), stamp("abc", "SB4P01", none), "another version of the game");
+        assert!(stamp("abc", "SB4E01", hd).starts_with(&format!("FaceShip {}\n", env!("CARGO_PKG_VERSION"))));
+        assert!(stamp("abc", "SB4E01", hd).contains("\nhd yes\n") && stamp("abc", "SB4E01", hd).contains("\ndlss no\n"));
     }
 
     #[test]

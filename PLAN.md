@@ -1947,6 +1947,143 @@ it; and "full dive" was to be called First person.
   keeps `full_dive`.
 - **macOS's window loop** (pull request 49, xvertile's): see *The window's loop* under *macOS*. Not built here (no macOS target on this machine): the GitHub job builds it.
 
+### Fifteenth pass (20 December 2026): the airship's decks, a sweep of everything, the Mac's commits, RecompLauncher
+
+Before 1.1.0 goes to `main`. The user's picture of Fearsome Fleet (`KoopaJrLv2Galaxy`) with path
+tracing on showed a striped lift and the decks beside it as flat as the game draws them; asked
+for besides: a sweep of all the source, a speed pass for the upscalers, Linux and macOS, a flicker
+pass in motion, the Mac's twelve commits (`macos-test`) brought in and swept the same, and
+FaceShip's file for RecompLauncher.
+
+- **A level's own surfaces under path tracing.** At the lift (`--place -33850,500,0`) the traced
+  picture was the game's own, pixel for pixel, but for Mario's drop shadow, which was gone. Three
+  things. (1) The scene's lights there are a warm one from beside the camera and a brighter blue
+  one from below it, the planet's glow; the brightest light from afar is the one that casts the
+  shadows, and a glow from below casts none on a floor. What the game does not light now takes
+  its shadows from the brightest light that is no such glow (`told_lights` tells it in four more
+  bits, `OVER_SHIFT`; draws the game lights keep the glow, as the hull's highlights need).
+  (2) Such a surface's light was shared out as the game's lights fall on it: a low light on a
+  floor is next to none of its light, so its shadow took a fifth at most, and a face turned from
+  the light was lit in full. The main light's part is now at least `KEY_LEAST` 0.35 (as far as
+  `least_around` leaves room), all of which a shadow takes, and the surface's own turn from the
+  light takes a little over half of it (`TURNED_KEEPS` 0.45), from a cosine of 0.2 down to -0.5:
+  a first try with all of it over a narrow angle picked out single triangles of a cave's wall,
+  whose normals are coarse. (3) `glows_by_color`, by which lava is told pixel by pixel, was given
+  the colour in linear light: the lift's yellow counted as lava in full and took no shadow. It
+  now counts only for a draw whose textures move over it (`Traced::Relit { flows }`, bit 10 of
+  the draw's `samples` word) or that is seen through. Looked at old beside new in twelve levels
+  (`C:\dev\sb4-test-rf\shade-batch.sh`, pictures in `shots\sh1`): Fearsome Fleet (shadows on
+  the lift and its bolts, the hull shaded), Yoshi Star and Honeyhive (the far sides of hills and
+  cliffs darker, shadows firmer), Sky Station, Starship Mario, Cosmic Cove, Freezy Flake, Tall
+  Trunk (little changed), the cave and the haunted house (as before), and three lava levels
+  (Shiverburn, Bowser's Lava Lair, the Gravity Gauntlet: the lava glows as before). Not looked
+  at: the other forty galaxies, and none of it in a headset.
+- **The sweep.** Sonnet agents read every file of the source in sixteen areas (37 agents; each
+  finding checked by a second): 75 findings, 53 held, none worse than medium in the code. The
+  24 defects mended are listed in commit c6d0ee3; the ones a player could meet: Reset This Page
+  reset the wrong page's rows on Display and Graphics (the frame rate rows are kept with the
+  graphics settings); two gamepads of one name pressed each other's buttons in the launcher; a
+  setting changed in the game's menu within a tenth of a second of closing the game was not
+  written; a kit's files replaced half way kept its old stamp; Linux's own C toolchain was not
+  written anew in a folder that was moved. Not done: `draw_on_efb` for an anti-aliased picture
+  the upscaler gave nothing for (the interface is drawn with the scene for two seconds instead).
+- **Speed.** Linux (none of it measured on a Linux graphics card: built and tested under WSL):
+  the window loop sleeps the last part of a millisecond where it spun (`exact_sleeps`); memory
+  is given back to the system after a run of compilations, not after each (each time holds the
+  C library's locks for 10 to 20 ms); the gamepad thread wakes four times a second with no pad;
+  large pages are asked for the game's 88 MB. Upscalers: the game's own FSR passes, the picture
+  between and the sky's albedo pass are made with the renderer's pipeline cache, and XeSS is
+  given it (kept in `pipelines.bin`: no compile at every start and resize); the game's own FSR
+  reads an HDR picture as it is, with no copy to 16-bit floats; its picture is decoded once a
+  pixel (the Mac's commit). Timed against the release's build over the whole route at
+  1920x1080, each twice in turn (`C:\dev\sb4-test-perf\up-n1.sh`; frames a second in the
+  route's three parts): the game's own FSR 4077/3998/3411 before, 4804/5117/4339 after (a
+  fifth to a quarter more, the picture's decoding); AMD's FSR 4792/4931/4241 and
+  4681/4875/4221, XeSS 3697/3913/3606 and 3703/3963/3614, DLSS 2407/2406/2162 and
+  2410/2403/2148, path tracing with Ray Reconstruction at its 165 with 390/584 and 395/587
+  millionths of a second of the card a picture: all as before. macOS: the compiling threads are lifted to the class of work a
+  person waits for while the drawing thread waits for one (`pthread_override_qos_class`); Game
+  Mode is asked for by name. Looked at and left: the picture between's pass at the render's
+  size (some 70 texture reads a pixel of the window; a pass of its own would do most of them
+  once a pixel drawn, but its pictures were tuned over many passes and it is not changed the
+  night before a release); DLSS's mask converted from 8 bits and its HDR picture copied to and
+  from 16-bit floats (whether Streamline takes the render target's own formats is not known).
+- **Flicker.** Counted standing and walking in eight levels, with Ray Reconstruction (RR) and
+  with the game's own denoiser (`flick-batch.sh`: 40 game frames of each, three pictures a
+  frame, `tools/flicker.py`; the 64-pixel cells with any flicker, in ten thousandths, from one
+  picture to the next / from one game frame to the next):
+
+  | level | RR standing | RR walking | own standing | own walking |
+  |---|---|---|---|---|
+  | Yoshi Star | 75/110 | 138/397 | 20/58 | 115/427 |
+  | Sky Station | 99/253 | 101/260 | 47/225 | 45/257 |
+  | Cosmic Cove | 112/166 | 161/374 | 20/63 | 68/313 |
+  | the cave (`UnderGroundDangeon`) | 78/204 | 188/660 | 79/272 | 181/790 |
+  | Shiverburn | 85/242 | 100/819 | 68/244 | 72/895 |
+  | Honeyhive | 22/53 | 380/1838 | 22/93 | 379/1938 |
+  | Fearsome Fleet | 102/199 | 714/2134 | 90/294 | 844/2405 |
+  | Freezy Flake | 7/23 | 64/531 | 3/17 | 52/532 |
+
+  Of all pixels, none to two in ten thousand flicker from one picture to the next in any of
+  them. What flickers in the pictures is what moves (Mario's limbs, bats' wings, drops) and, at
+  the test window's 640x360 drawn, thin lines of floors and leaves as the camera moves. In
+  Honeyhive and on the Fleet the camera sweeps four pixels a picture as Mario sets off, and the
+  count is that sweep: the heat maps are streaks along it, over all of the picture. Looked at
+  picture by picture there (24 in a row, their steps and sharpness measured): the steps are
+  even (4.03, 4.04, 4.04, 4.00 pixels), and the upscaler's own picture of each game frame is
+  about 4% sharper than the two moved from it, each time (resampled through the Catmull-Rom
+  filter at a part of a pixel, and held to the colours drawn): a ripple in fine detail while
+  the camera pans, known and left. Mended from reading: a draw that
+  is on its own in a picture was still taken as known from the picture before by the tracer,
+  with a motion vector from stale matrices (`KNOWN_BEFORE` only where `motion & 1` is clear);
+  the denoiser's mirrored light and glow light went by the light from around's change test
+  (a reflection trailed a second behind what moved); nothing that is no number goes into the
+  light kept. Known and left: Ray Reconstruction is given no specular hit distance; the light
+  looked up for a picture between under FSR and XeSS is off by the difference of two jitters
+  (half a pixel at most); the light from around's own change test is lax (0.04 and 2.5 times
+  its noise) and was not changed without a count that shows it helps.
+- **The Mac's commits** (twelve, from `macos-test`, pull request 48's branch: MetalFX, frames
+  between on a Mac, a real Wii Remote through IOBluetooth, FSR decoded once a pixel, the control
+  channel's `stick`, `point`, `place` and `stage`). Merged as 33afc48; nine files met tonight's
+  work (the pipeline's blend state is made apart here, so the Mac's dual-source rule sits where
+  the formats are named now). Rust's macOS target was added to this PC (the user's yes), and
+  `C:\dev\sb4-test\mac-check\check.sh` type-checks `sb4-render` and `sb4-input` for a Mac with
+  a stand-in for the C compiler (nothing is linked): the first check found a match that did not
+  know MetalFX. A second sweep (eight agents) of the commits and the merge: nine findings held,
+  all mended (MetalFX left out where MoltenVK hands over no Metal objects; its host signal
+  waits ten seconds; Objective-C's yes or no read as its own type, which an Intel Mac's debug
+  build would have stopped at; the Bluetooth thread's idle polling; `stage` checked against the
+  disc; `stick` and `point` did nothing with the window in front). Not possible here: running
+  any of it.
+- **RecompLauncher** (recomplauncher.com). `recomplauncher.json` at the repository's top, and
+  `sb4 prepare` and `sb4 play` in the setup program (`tools/sb4/src/recomplauncher.rs`): see
+  README, "With RecompLauncher". The work of 18 December on the 1.0 branch (never merged) kept
+  a Rust of its own in the game's folder and a switch that forbade every other install; 1.1.0's
+  setup finds and updates Rust in ways that did not fit under it (18 conflicts in `setup.rs`),
+  so the step is setup itself, started as setup's window starts it, with `--yes` only once the
+  licences for what it would install are accepted (`planned_installs`): Rust's, and on Windows
+  Microsoft's for the C++ build tools. Tried as RecompLauncher runs it, on Windows, offline
+  (`C:\dev\sb4-test\rl-sim-logs`): a file that is no game (`wrong-input game`), a whole build
+  (184 s, 180 progress lines, `faceship-built.txt`), the same again (`Already built`), and
+  `play` headless (the game's files, saves and log in the data folder; its exit code passed
+  on). RecompLauncher's guide asks for a zip for each system with the program and the file at
+  its top: `FaceShip-v1.1.0-windows-x64.zip`, `-linux-x64.tar.gz` (made with the setup programs,
+  `make-rl.py`) and `-macos-arm64.zip` (the workflow). Not tried: in RecompLauncher itself,
+  and which of a release's two macOS zips it takes.
+- **A review of the night's changes** (eight Sonnet agents, the four commits read through
+  git): ten findings held. One would have stopped every build of the setup tool on Linux and
+  macOS (`MICROSOFT_LICENCE` was there only on Windows or with the window: the new step names
+  it everywhere), which the Mac's type check of `sb4` then confirmed mended. The others:
+  `Already built` was said for another version of the game picked later (the game's ID is in
+  the stamp now); `--yes` in the usage text had gone under `play`; a checkout that was moved
+  and has a system compiler by now kept its old toolchain block (`sb4.sh`); a picture that is
+  not there was asked for every ten seconds without end (three times now); the interface
+  taken out of a picture every two seconds by an upscaler that fails for good (the wait
+  doubles); a draw with no number to know it by keeps the glow by its colour.
+  Tests at the end: 1,542 on Windows; Linux under WSL builds every crate and passes its
+  tests but the one WSL 1 cannot (a rename in `/tmp`); the Mac's type check of `sb4-render`,
+  `sb4-input` and `sb4` passes.
+
 ## Graphics API
 
 The PC build renders with **Vulkan only**: no Direct3D, OpenGL or Metal path, and no API choice

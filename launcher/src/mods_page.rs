@@ -243,15 +243,19 @@ struct Open {
 enum Shown {
     Asked,
     Ready(TextureHandle),
-    /// (When: it is asked for again once it is wanted some seconds on. A network gone for a
-    /// second left its pictures at "No picture" until the launcher was started anew.)
-    Failed(std::time::Instant),
+    /// (When, and how many times by now: it is asked for again once it is wanted some seconds
+    /// on, three times at the most. A network gone for a second left its pictures at "No
+    /// picture" until the launcher was started anew; one that is not there at all is not asked
+    /// for without end.)
+    Failed(std::time::Instant, u8),
 }
 
 /// GameBanana's pictures, fetched on a few threads and kept as textures.
 #[derive(Default)]
 struct Pictures {
     shown: HashMap<String, Shown>,
+    /// How many times each picture that is being asked for has been asked for.
+    tried: HashMap<String, u8>,
     ask: Option<Sender<String>>,
     done: Option<Receiver<(String, Result<egui::ColorImage, String>)>>,
 }
@@ -260,13 +264,19 @@ impl Pictures {
     const THREADS: usize = 4;
     /// The longest side a picture is kept at.
     const MOST: u32 = 1280;
-    /// How long after it could not be had a picture is asked for again, if still wanted.
+    /// How long after it could not be had a picture is asked for again, if still wanted, and how
+    /// many times it is asked for in all.
     const AGAIN: std::time::Duration = std::time::Duration::from_secs(10);
+    const TRIES: u8 = 3;
 
     /// The picture at `url`, once it is in; asked for the first time it is wanted.
     fn get(&mut self, url: &str, source: Source) -> Option<&TextureHandle> {
-        let again = matches!(self.shown.get(url), Some(Shown::Failed(at)) if at.elapsed() >= Self::AGAIN);
-        if !self.shown.contains_key(url) || again {
+        let tried = match self.shown.get(url) {
+            Some(Shown::Failed(at, tried)) if *tried < Self::TRIES && at.elapsed() >= Self::AGAIN => Some(*tried),
+            _ => None,
+        };
+        if !self.shown.contains_key(url) || tried.is_some() {
+            self.tried.insert(url.to_string(), tried.unwrap_or(0) + 1);
             self.start(source);
             if let Some(ask) = &self.ask {
                 let _ = ask.send(url.to_string());
@@ -281,7 +291,7 @@ impl Pictures {
 
     /// Whether the picture at `url` could not be had.
     fn failed(&self, url: &str) -> bool {
-        matches!(self.shown.get(url), Some(Shown::Failed(_)))
+        matches!(self.shown.get(url), Some(Shown::Failed(..)))
     }
 
     fn start(&mut self, source: Source) {
@@ -315,7 +325,7 @@ impl Pictures {
                 Ok(image) => Shown::Ready(ctx.load_texture(format!("gamebanana {url}"), image, TextureOptions::LINEAR)),
                 Err(e) => {
                     eprintln!("[mods] {url}: {e}");
-                    Shown::Failed(std::time::Instant::now())
+                    Shown::Failed(std::time::Instant::now(), self.tried.get(&url).copied().unwrap_or(1))
                 }
             };
             self.shown.insert(url, shown);

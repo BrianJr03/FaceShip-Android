@@ -58,8 +58,8 @@ pub(crate) const GAME_GB: f64 = 2.0;
 /// What a first install of Rust takes (the minimal profile and the build's caches), with a margin.
 pub(crate) const RUST_GB: f64 = 1.5;
 
-/// Microsoft's licence for its C++ build tools, which installing them accepts.
-#[cfg(any(windows, feature = "gui"))]
+/// Microsoft's licence for its C++ build tools, which installing them accepts. (Named on every
+/// system: RecompLauncher's setup step says it where it is not accepted.)
 pub(crate) const MICROSOFT_LICENCE: &str = "https://visualstudio.microsoft.com/license-terms/";
 
 /// Where text is wrapped.
