@@ -111,7 +111,7 @@ impl Updates {
             Some(saved) => Status::Interrupted(saved),
             None => Status::Idle,
         };
-        let checkout = git::find_checkout(&exe);
+        let checkout = git::own_checkout(&exe);
         let choices = checkout.as_deref().map(Choices::read).unwrap_or_default();
         let nvidia = std::sync::Arc::new(std::sync::OnceLock::new());
         if choices.dlss.is_none() && checkout.is_ok() {
@@ -572,7 +572,7 @@ pub fn pretend(updates: &mut Updates, name: &str) -> bool {
 pub fn run_from_command_line(settings_path: &Path, install: bool) -> i32 {
     let settings = sb4_settings::Settings::load_or_default_from(settings_path);
     let exe = std::env::current_exe().unwrap_or_default();
-    let checkout = match git::find_checkout(&exe) {
+    let checkout = match git::own_checkout(&exe) {
         Ok(dir) => dir,
         Err(error) => {
             println!("{}", error.plain());

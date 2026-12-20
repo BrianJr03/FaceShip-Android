@@ -36,6 +36,15 @@ pub fn is_setup_program() -> bool {
     SOURCE.is_some()
 }
 
+/// What tells the source of one release from another's, for a build to be marked with (see
+/// `recomplauncher.rs`): its size and a sum of its bytes.
+pub(crate) fn source_id() -> Option<String> {
+    let source = SOURCE?;
+    // (FNV-1a, in 64 bits.)
+    let sum = source.iter().fold(0xcbf2_9ce4_8422_2325u64, |sum, &byte| (sum ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3));
+    Some(format!("{}-{sum:016x}", source.len()))
+}
+
 /// The file in FaceShip's folder that lists the source files setup wrote, so that the next one
 /// removes those a newer release no longer has, and nothing else.
 const MANIFEST: &str = ".setup-files";
@@ -488,7 +497,7 @@ pub(crate) fn remember_folder(root: &Path) {
     }
 }
 
-fn absolute(path: &Path) -> PathBuf {
+pub(crate) fn absolute(path: &Path) -> PathBuf {
     let path = match path.strip_prefix("~") {
         Ok(rest) if !cfg!(windows) => home().join(rest),
         _ => path.to_path_buf(),
@@ -700,7 +709,7 @@ pub(crate) fn archive_words(archives: &[PathBuf]) -> String {
 
 /// The game's files in `root` that the copy plays from: the one of the version its program was
 /// built for, else the first. None where there are none.
-fn game_in_use(root: &Path) -> Option<(Region, PathBuf)> {
+pub(crate) fn game_in_use(root: &Path) -> Option<(Region, PathBuf)> {
     let have = games_in(root);
     let built = sb4_settings::built::built_for(&build::game_programs(root).program());
     have.iter().find(|(region, _)| Some(*region) == built).or(have.first()).cloned()
@@ -1096,8 +1105,8 @@ fn plan_installs(ask: &Ask) -> AnyResult<Needs> {
 }
 
 /// What building needs that is missing, as setup's window shows it before Install is pressed
-/// (which agrees to them): an error when something is missing that setup cannot install.
-#[cfg(feature = "gui")]
+/// (which agrees to them), and as RecompLauncher's setup step looks for what its licences cover:
+/// an error when something is missing that setup cannot install.
 pub(crate) fn planned_installs() -> AnyResult<Needs> {
     plan_installs(&Ask { can: false, agreed: true })
 }
@@ -1200,6 +1209,11 @@ impl Install {
             Install::MacLibs { .. } => 0.3,
             _ => 0.0,
         }
+    }
+
+    /// Whether this is Rust, new or made newer: what Rust's own licences cover.
+    pub(crate) fn is_rust(&self) -> bool {
+        matches!(self, Install::Rust | Install::RustUpdate { .. } | Install::RustMsvc { .. })
     }
 
     /// Whether this is Microsoft's: installing it accepts Microsoft's licence, and it goes on

@@ -17,6 +17,9 @@ pub enum UpdateError {
     TimedOut,
     /// This launcher does not run from a checkout of the project.
     NotCheckout,
+    /// RecompLauncher started it (`RECOMPLAUNCHER` is set): it installs each release itself, and
+    /// two updaters on one folder would fight.
+    ByRecompLauncher,
     /// The checkout has no GitHub address to ask.
     NoOrigin,
     CargoMissing,
@@ -46,6 +49,7 @@ impl UpdateError {
             Self::TimedOut => "GitHub took too long to answer. Try again in a moment.".into(),
             Self::NotCheckout => "This copy of the launcher is not inside a git checkout of the project, so it cannot update itself. To update it, run a newer FaceShip setup program.".into(),
             Self::NoOrigin => "This copy of the project has no GitHub address, so it cannot update itself.".into(),
+            Self::ByRecompLauncher => "RecompLauncher keeps FaceShip up to date: it installs each new release itself.".into(),
             Self::CargoMissing => format!("Rust was not found on this {}, so the update cannot be built. Install it from rustup.rs, then try again.", this_computer()),
             Self::Refused(why) => why.clone(),
             Self::Build { step, last } => {
@@ -61,8 +65,22 @@ impl UpdateError {
 
     /// This copy can never update itself: the screen stops offering it.
     pub fn is_permanent(&self) -> bool {
-        matches!(self, Self::NotCheckout | Self::NoOrigin)
+        matches!(self, Self::NotCheckout | Self::NoOrigin | Self::ByRecompLauncher)
     }
+}
+
+/// Whether RecompLauncher started this program: it gives `RECOMPLAUNCHER=1` to everything it starts.
+pub fn under_recomplauncher(value: Option<std::ffi::OsString>) -> bool {
+    value.is_some_and(|v| !v.is_empty())
+}
+
+/// The checkout this launcher updates, as [`find_checkout`] finds it; none when RecompLauncher
+/// started it, which updates the folder itself.
+pub fn own_checkout(exe: &Path) -> Result<PathBuf, UpdateError> {
+    if under_recomplauncher(std::env::var_os("RECOMPLAUNCHER")) {
+        return Err(UpdateError::ByRecompLauncher);
+    }
+    find_checkout(exe)
 }
 
 /// Which problem a failed git command's message is about.
@@ -619,11 +637,14 @@ mod tests {
             UpdateError::TimedOut,
             UpdateError::NotCheckout,
             UpdateError::NoOrigin,
+            UpdateError::ByRecompLauncher,
             UpdateError::CargoMissing,
         ] {
             assert!(error.plain().ends_with('.'), "{error:?}");
         }
         assert!(UpdateError::NotCheckout.is_permanent() && !UpdateError::NoNetwork.is_permanent());
+        assert!(UpdateError::ByRecompLauncher.is_permanent() && UpdateError::ByRecompLauncher.plain().contains("RecompLauncher keeps FaceShip up to date"));
+        assert!(under_recomplauncher(Some("1".into())) && !under_recomplauncher(Some("".into())) && !under_recomplauncher(None));
         assert!(UpdateError::NotSignedIn.plain().contains("Sign in to GitHub"));
     }
 

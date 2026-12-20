@@ -27,6 +27,8 @@ mod bundle;
 mod gui;
 mod libs;
 mod linux;
+mod progress;
+mod recomplauncher;
 mod sdl;
 mod setup;
 mod steam;
@@ -98,6 +100,26 @@ USAGE:
                                                   the release's source in it) does this when started
                                                   with nothing, first unpacking FaceShip into a folder
                                                   (default: FaceShip in the home folder; --out).
+  sb4 prepare [--game=<disc-image | extracted-dir>] [--common-key=<file>] [--out=<dir>]
+              [--accept-rust-license] [--accept-microsoft-license] [--hd]
+              [--dlss --accept-nvidia-license] [--fsr --accept-amd-license]
+              [--xess --accept-intel-license]
+                                                  RecompLauncher's setup step (the setup program
+                                                  only): setup with no window and no questions, in
+                                                  RecompLauncher's game folder (default --out:
+                                                  $RECOMPLAUNCHER_DATA/FaceShip). Rust, and on Windows
+                                                  Microsoft's C++ build tools, are installed where
+                                                  missing only with their licence accepted; a kit is
+                                                  fetched only with its maker's accepted; the HD pack
+                                                  only with --hd. It prints `progress <0-1> <step>` as
+                                                  it goes, and `wrong-input <game|key> <why>` for a
+                                                  copy or a key that will not do. Run again with the
+                                                  same release and choices, it says
+                                                  `progress 1 Already built`
+  sb4 play [--out=<dir>] [game's options]         RecompLauncher's start step: starts the game set up by
+                                                  `sb4 prepare`, with its settings, saves and log
+                                                  (logs/game.log) in $RECOMPLAUNCHER_DATA (default: the
+                                                  folder above --out), and ends with the game's code
                                                   --yes agrees beforehand to the installs it would
                                                   ask about
   sb4 app [extracted-dir]                         Make the macOS app alone, target/release/FaceShip.app,
@@ -141,10 +163,34 @@ struct Args {
 }
 
 /// Flags that take no value.
-const SWITCHES: &[&str] = &["hd", "no-hd", "dlss", "no-dlss", "fsr", "no-fsr", "xess", "no-xess", "no-kits", "sequential", "dry-run", "no-desktop", "game-only", "no-shortcuts", "no-steam", "no-start", "yes"];
+const SWITCHES: &[&str] = &[
+    "hd",
+    "no-hd",
+    "dlss",
+    "no-dlss",
+    "fsr",
+    "no-fsr",
+    "xess",
+    "no-xess",
+    "no-kits",
+    "sequential",
+    "dry-run",
+    "no-desktop",
+    "game-only",
+    "no-shortcuts",
+    "no-steam",
+    "no-start",
+    "yes",
+    // (RecompLauncher's setup step, `sb4 prepare`: the licences ticked on its setup screen.)
+    "accept-rust-license",
+    "accept-microsoft-license",
+    "accept-nvidia-license",
+    "accept-amd-license",
+    "accept-intel-license",
+];
 
-/// Flags that take a value.
-const VALUED: &[&str] = &["common-key", "out", "parts", "config", "from", "to", "list", "model", "limit"];
+/// Flags that take a value, as the next argument or after `=` (`--out=<dir>`).
+const VALUED: &[&str] = &["common-key", "out", "parts", "config", "from", "to", "list", "model", "limit", "game"];
 
 /// The flag that `name` most likely meant, when it is one letter or so away from one.
 fn nearest_flag(name: &str) -> Option<&'static str> {
@@ -170,7 +216,28 @@ fn parse_args(raw: &[String]) -> AnyResult<Args> {
     let mut args = Args { positional: Vec::new(), flags: HashMap::new() };
     let mut it = raw.iter();
     while let Some(a) = it.next() {
-        if let Some(name) = a.strip_prefix("--") {
+        if let Some(flag) = a.strip_prefix("--") {
+            // `--name=value`, as RecompLauncher passes a flag and a path: in one argument, so
+            // that a file the player did not pick leaves out both.
+            if let Some((name, value)) = flag.split_once('=') {
+                if !VALUED.contains(&name) {
+                    return Err(if SWITCHES.contains(&name) {
+                        format!("--{name} takes no value")
+                    } else {
+                        match nearest_flag(name) {
+                            Some(known) => format!("unknown option --{name}; did you mean --{known}?"),
+                            None => format!("unknown option --{name}; `sb4` with no command lists the options"),
+                        }
+                    }
+                    .into());
+                }
+                if value.is_empty() {
+                    return Err(format!("--{name} needs a value").into());
+                }
+                args.flags.insert(name.to_string(), value.to_string());
+                continue;
+            }
+            let name = flag;
             if SWITCHES.contains(&name) {
                 args.flags.insert(name.to_string(), String::new());
                 continue;
@@ -207,10 +274,21 @@ fn main() -> ExitCode {
     }
     #[cfg(all(windows, feature = "gui"))]
     if !raw.is_empty() {
+        use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_DISK, FILE_TYPE_PIPE, GetFileType};
+        use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
         // A windowed program has no console: what a command says goes to the terminal it was
-        // started from, if any (its programs' output too: they share it).
-        // SAFETY: takes a constant, and only attaches.
-        unsafe { windows_sys::Win32::System::Console::AttachConsole(windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS) };
+        // started from, if any (its programs' output too: they share it). Not where all of it
+        // goes somewhere already: through pipes to the program that started it (RecompLauncher,
+        // or setup's window), or to files. (Output alone sent to a file leaves the errors, on
+        // stderr, for the terminal.)
+        // SAFETY: takes constants; reads handles' kinds (any handle may be asked, null too), and
+        // only attaches.
+        unsafe {
+            let elsewhere = |handle| matches!(GetFileType(GetStdHandle(handle)), FILE_TYPE_PIPE | FILE_TYPE_DISK);
+            if !(elsewhere(STD_OUTPUT_HANDLE) && elsewhere(STD_ERROR_HANDLE)) {
+                AttachConsole(ATTACH_PARENT_PROCESS);
+            }
+        }
     }
     // The Windows setup program started through Wine or Proton: told at once where the Linux one is.
     #[cfg(windows)]
@@ -242,6 +320,20 @@ fn main() -> ExitCode {
         }
         setup::pause();
         return if result.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+    }
+    // RecompLauncher's two steps, which end with a code of their own: the build's, and the game's.
+    match raw.first().map(String::as_str) {
+        Some("play") => return recomplauncher::play(&raw[1..]),
+        Some("prepare") => {
+            return match parse_args(&raw[1..]) {
+                Ok(args) => recomplauncher::prepare(&args),
+                Err(e) => {
+                    println!("error: {e}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        _ => {}
     }
     match run(&raw) {
         Ok(()) => ExitCode::SUCCESS,
@@ -858,6 +950,19 @@ mod tests {
         assert_eq!(args.flags["model"], "hdcube3");
         assert!(parse_args(&["--no-hd".to_string()]).is_ok(), "last on the line");
         assert!(parse_args(&["--model".to_string()]).is_err(), "a flag with no value");
+    }
+
+    #[test]
+    fn a_value_may_follow_an_equals_sign() {
+        let say = |args: &[&str]| parse_args(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let args = say(&["--game=C:\\Games\\a=b.rvz", "--out=/x/FaceShip", "--accept-rust-license"]).unwrap();
+        assert_eq!(args.flags["game"], "C:\\Games\\a=b.rvz", "only the first = splits");
+        assert_eq!(args.flags["out"], "/x/FaceShip");
+        assert!(args.flags.contains_key("accept-rust-license") && args.positional.is_empty());
+        let refused = |list: &[&str]| say(list).err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(refused(&["--out="]).contains("needs a value"));
+        assert!(refused(&["--hd=yes"]).contains("takes no value"));
+        assert!(refused(&["--gmae=x"]).contains("did you mean --game"));
     }
 
     #[test]

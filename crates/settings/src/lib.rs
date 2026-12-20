@@ -142,12 +142,25 @@ impl From<std::io::Error> for SettingsError {
 /// The folder dumped textures go to (see [`Settings::texture_dump_dir`]).
 pub const TEXTURE_DUMP_DIR_NAME: &str = "texture-dump";
 
+/// The variable RecompLauncher gives the programs it starts: the game's own data folder, where
+/// everything they write goes, so that the launcher can move, back up and remove it with the game.
+pub const LAUNCHER_DATA: &str = "RECOMPLAUNCHER_DATA";
+
+/// The data folder [`LAUNCHER_DATA`] gives, when it gives one.
+fn launcher_data_dir(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    value.filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
 impl Settings {
     /// The folder of the settings, and of what goes beside them (the crash reports, the saves'
-    /// backups, the texture dump): `%APPDATA%\sb4-recomp` on Windows,
-    /// `~/Library/Application Support/sb4-recomp` on macOS, and elsewhere
+    /// backups, the texture dump): the game's data folder RecompLauncher gives
+    /// (`RECOMPLAUNCHER_DATA`) when it started the program, else `%APPDATA%\sb4-recomp` on
+    /// Windows, `~/Library/Application Support/sb4-recomp` on macOS, and elsewhere
     /// `$XDG_CONFIG_HOME/sb4-recomp` or `~/.config/sb4-recomp`.
     pub fn default_dir() -> PathBuf {
+        if let Some(data) = launcher_data_dir(std::env::var_os(LAUNCHER_DATA)) {
+            return data;
+        }
         #[cfg(target_os = "macos")]
         let base = std::env::var_os("HOME")
             .filter(|v| !v.is_empty())
@@ -3614,6 +3627,17 @@ mod tests {
     #[test]
     fn default_path_ends_with_the_documented_name() {
         let path = Settings::default_path();
-        assert!(path.ends_with(Path::new(APP_DIR_NAME).join(SETTINGS_FILE_NAME)));
+        if std::env::var_os(LAUNCHER_DATA).is_none() {
+            assert!(path.ends_with(Path::new(APP_DIR_NAME).join(SETTINGS_FILE_NAME)));
+        }
+        assert_eq!(path.file_name(), Some(std::ffi::OsStr::new(SETTINGS_FILE_NAME)));
+    }
+
+    #[test]
+    fn recomplaunchers_data_folder_is_the_settings_folder() {
+        let data = std::env::temp_dir().join("Games").join("FaceShip").join("recompdata");
+        assert_eq!(launcher_data_dir(Some(data.clone().into_os_string())), Some(data));
+        assert_eq!(launcher_data_dir(Some(std::ffi::OsString::new())), None, "set, but empty");
+        assert_eq!(launcher_data_dir(None), None);
     }
 }

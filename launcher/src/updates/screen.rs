@@ -161,7 +161,11 @@ impl State {
     fn updates_headline(&self) -> String {
         let u = &self.updates;
         if let Err(error) = &u.checkout {
-            return if error.is_permanent() { "Can't update this copy".into() } else { "Not available".into() };
+            return match error {
+                UpdateError::ByRecompLauncher => "Updated by RecompLauncher".into(),
+                _ if error.is_permanent() => "Can't update this copy".into(),
+                _ => "Not available".into(),
+            };
         }
         match &u.change.status {
             ChangeStatus::Running { progress, quick: false, .. } => return format!("Building the game: step {} of {}", progress.step.max(1), progress.steps),
@@ -210,7 +214,7 @@ impl State {
         rows.heading(ui, cx, "State");
         if let Err(error) = &u.checkout {
             wrapped(ui, cx, rows, &error.plain(), color::TEXT);
-            if error.is_permanent() {
+            if error.is_permanent() && *error != UpdateError::ByRecompLauncher {
                 wrapped(ui, cx, rows, "Build the project from its checkout, or get a new copy of the launcher, to use updates.", color::DIM);
             }
         } else {
@@ -417,7 +421,7 @@ impl State {
             }
             Status::CheckFailed(error) => {
                 wrapped(ui, cx, rows, &error.plain(), color::BAD);
-                if !matches!(error, UpdateError::NotCheckout | UpdateError::NoOrigin) {
+                if !error.is_permanent() {
                     wrapped(ui, cx, rows, "Nothing was changed.", color::DIM);
                 }
             }
