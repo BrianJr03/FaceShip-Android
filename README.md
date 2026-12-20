@@ -8,11 +8,11 @@ console: no emulator core, no interpreter, no JIT.
 
 **Version 1.1.0.** Windows is the main platform: the whole game has been played on it. The Linux
 and macOS ports are experimental: contributors have played on Linux, on the monitor and in a VR
-headset, and on a Mac the game has been run up to the start of the first level. 1.1.0
+headset, and on a Mac the game has been run through most galaxies. 1.1.0
 is the first update with new features since 1.0: all four versions of the game, mods, a real Wii
 Remote, two new ways to play in a VR headset (Immersive, and First person through Mario's eyes),
 path tracing that lights surfaces by what they are made of and runs much faster, AMD FSR on every
-system, and many fixes (see [Status](#status)).
+system and Apple's MetalFX on a Mac, and many fixes (see [Status](#status)).
 
 ## What it does
 
@@ -68,10 +68,11 @@ has no use for.
 
 | | Windows 10 and 11, x64 | Linux, x86-64 (experimental) | macOS, Apple Silicon (experimental) |
 |---|---|---|---|
-| Where it stands | played through | builds and passes its tests; played by contributors on an AMD card (the title screen and the intro) and an NVIDIA card (levels, on the monitor and in a headset) | the tools build; the game run by a contributor up to the start of the first level |
+| Where it stands | played through | builds and passes its tests; played by contributors on an AMD card (the title screen and the intro) and an NVIDIA card (levels, on the monitor and in a headset) | the tools build; the game run through most galaxies on one Mac (an M5 Pro), and to the start of the first level on another (an M6 Mac mini) |
 | Setup program | run from a disc's files to a built launcher | run up to the build, under WSL | built on GitHub; not yet run |
 | Path tracing | yes | with the port's own denoiser; not yet seen on a Linux GPU | no (MoltenVK has no ray tracing) |
-| FSR 3.1 upscaler | AMD's program, or the game's own passes | the game's own passes (not yet run on Linux) | the game's own passes (not yet run on a Mac) |
+| FSR 3.1 upscaler | AMD's program, or the game's own passes | the game's own passes (not yet run on Linux) | the game's own passes |
+| Apple MetalFX upscaler | no | no | yes |
 | DLSS, XeSS, frame generation | yes | no | no |
 | NVIDIA Reflex | yes | where NVIDIA's driver offers it | a Low latency mode in its place |
 | HDR | yes | KDE Plasma 6 on Wayland, or gamescope | through EDR, on screens that have it |
@@ -694,13 +695,14 @@ visited, and each option above was tried in the game ([PLAN.md](PLAN.md) has the
 On Linux, contributors have played with a GPU: on an AMD card to the title screen and the intro
 (KDE Plasma 6, and inside gamescope), and on an NVIDIA card in levels, on the monitor and in a
 Meta Quest 3 through WiVRn; several of this release's Linux changes are checked by builds and
-tests only. On a Mac a contributor has run the game up to the start of the first level (an M6 Mac
-mini). Not yet tried: a real Wii Remote (written to its published protocol and tested against a
-simulated one), Discord status with a real Discord, Add to Steam with a real Steam client or in
-the Steam Deck's Game Mode, the VR servers Virtual Desktop, Meta Link, Monado and ALVR, and
-SteamVR on Linux, the switch to
-Rust for Microsoft's tools on a PC whose default Rust is the GNU one, and the game's own FSR
-passes on a Mac.
+tests only. On a Mac the game has been run through most galaxies on an M5 Pro, with MetalFX, the
+game's own FSR passes and frames drawn between the game's, and by a contributor up to the start
+of the first level on an M6 Mac mini. Not yet tried: a real Wii Remote, on any system (written
+to its published protocol and tested against a simulated one), Discord status with a real
+Discord, Add to Steam with a real Steam client or in the Steam Deck's Game Mode, FaceShip
+inside RecompLauncher itself (its two steps were run as it runs them, on Windows), the VR
+servers Virtual Desktop, Meta Link, Monado and ALVR, and SteamVR on Linux, and the switch to
+Rust for Microsoft's tools on a PC whose default Rust is the GNU one.
 
 Known gaps:
 
@@ -712,9 +714,11 @@ Known gaps:
 - On Linux, the game's sound and pads have not been reported on; the HD texture pack builder has
   not been tried (build with `sb4 build --no-hd`); and HDR needs KDE Plasma 6 on Wayland or
   gamescope.
-- On macOS there is no path tracing, DLSS, XeSS or VR: the upscaler is the game's own FSR passes,
-  a Low latency mode stands in for Reflex, and HDR goes through EDR. `sb4 build` makes
-  `FaceShip.app`, which has not yet been tried on another Mac.
+- On macOS there is no path tracing, DLSS, XeSS or VR: the upscalers are Apple's MetalFX and the
+  game's own FSR passes, a Low latency mode stands in for Reflex, and HDR goes through EDR. With
+  VSync on, a Mac shows fewer pictures than its screen could (not yet known why: with it off the
+  picture keeps up). `sb4 build` makes `FaceShip.app`, which has not yet been tried on another
+  Mac.
 
 [PLAN.md](PLAN.md) has the design, the measurements and what is open.
 

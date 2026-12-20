@@ -284,7 +284,15 @@ fn cs_temporal(@builtin(global_invocation_id) id: vec3<u32>) {
         // (Nothing traced near it this picture: what was gathered stays as it is.)
         let part = select(0.0, 1.0 / held, found);
         light = mix(before_around, around, part);
-        shine = mix(before_specular, specular, part);
+        // What is mirrored, and the light of the game's glows, by a test of their own: gathered
+        // over as few pictures where they have changed, whatever the light from around does.
+        // (They went by its test alone. On a floor whose own light stays the same as something
+        // walks over it, the reflection of what walked, or a lamp's patch of light, kept 47
+        // parts in 48 of where it had been, and trailed behind for a second.)
+        let noise_s = sqrt(max(sums.w - sums.z * sums.z, 0.0) / max(count, 1.0));
+        let change_s = abs(sums.z - luminance(before_specular)) - 2.5 * noise_s - 0.04;
+        let keeps_s = select(MOST_HISTORY, mix(MOST_HISTORY, LEAST_HISTORY, clamp(change_s * 8.0, 0.0, 1.0)), found && change_s > 0.0);
+        shine = mix(before_specular, specular, select(0.0, 1.0 / min(held, keeps_s), found));
         moments = mix(before_moments, sums, select(0.0, max(1.0 / held, LEAST_MOMENTS_PART), found));
         // (What is kept of the lights' part is within what is round here now. Where hardly any of
         // the pixels round it are of the same surface, they do not say much.)
