@@ -505,7 +505,7 @@ impl SettingsMenu {
                 Look::Ready(_) => self.open_on(current),
                 Look::Loading(_) => self.pending_open = true,
                 Look::Failed => {
-                    eprintln!("[menu] the settings menu cannot be opened: its look could not be read (see above); the launcher has the settings")
+                    eprintln!("[menu] the settings menu cannot be opened: its look could not be read, or it could not be drawn (see above); the launcher has the settings")
                 }
             }
         }
@@ -547,6 +547,15 @@ impl SettingsMenu {
             self.screen.tab = tab;
             self.screen.cursor = at;
         }
+    }
+
+    /// The renderer could not draw it (see `Renderer::menu_failed`): it closes, and does not open
+    /// again, as if its look could not be read (the game would hear nothing while it stood open
+    /// unseen).
+    pub fn cannot_show(&mut self) {
+        self.close();
+        self.pending_open = false;
+        self.look = Look::Failed;
     }
 
     fn close(&mut self) {
@@ -1656,7 +1665,7 @@ mod tests {
         let current = Settings { vr: VrSettings { screen_width: 4.0, ..Default::default() }, ..Default::default() };
         let mut at = Instant::now();
         open(&mut menu, &mut at, &current);
-        // From the View, past Immersive and Full Dive's eight rows and the theater's Place, to Width.
+        // From the View, past Immersive and First person's eight rows and the theater's Place, to Width.
         for _ in 0..10 {
             press(&mut menu, DOWN, &mut at, &current);
         }

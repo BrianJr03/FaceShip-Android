@@ -30,6 +30,7 @@ use std::io::Write as _;
 use crate::{Connected, Motion, Pad};
 use sb4_settings::{PadAxis, PadButton, PadKind};
 use std::ffi::{CStr, c_char, c_int, c_void};
+use std::path::Path;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 #[cfg(windows)]
@@ -166,16 +167,24 @@ fn beside_the_program(name: &str) -> Option<Vec<u16>> {
     Some(path[..=folder].iter().copied().chain(name.encode_utf16()).chain(Some(0)).collect())
 }
 
-/// Loads `SDL3.dll` from beside the program (nowhere else: a file of that name found on the
-/// search path could be anybody's).
+/// Loads `SDL3.dll` from beside the program, else from the folder `also` (the launcher's second
+/// place: the game's own folder, where a build puts it beside the game). Always by its whole
+/// path, and nowhere else: a file of that name found on the search path could be anybody's.
 #[cfg(windows)]
-fn open_library() -> Result<Module, String> {
-    let path = beside_the_program(LIBRARY).ok_or("the program's own folder is unknown")?;
-    let module = unsafe { LoadLibraryW(path.as_ptr()) };
-    if module.is_null() {
-        return Err(format!("no {LIBRARY} beside the program"));
+fn open_library(also: Option<&Path>) -> Result<Module, String> {
+    use std::os::windows::ffi::OsStrExt;
+    let beside = beside_the_program(LIBRARY).ok_or("the program's own folder is unknown")?;
+    let other = also.map(|folder| folder.join(LIBRARY).as_os_str().encode_wide().chain(Some(0)).collect::<Vec<u16>>());
+    for path in std::iter::once(beside).chain(other) {
+        let module = unsafe { LoadLibraryW(path.as_ptr()) };
+        if !module.is_null() {
+            return Ok(module);
+        }
     }
-    Ok(module)
+    Err(match also {
+        Some(folder) => format!("no {LIBRARY} that loads beside the program or in {}", folder.display()),
+        None => format!("no {LIBRARY} that loads beside the program"),
+    })
 }
 
 /// The function `name` (ending in a NUL) of the library, if it has one.
@@ -226,8 +235,15 @@ impl Api {
     // Each function's type is its field's.
     #[allow(clippy::missing_transmute_annotations)]
     #[cfg(any(windows, target_os = "macos"))]
-    fn load() -> Result<Api, String> {
-        let module = open_library()?;
+    fn load(also: Option<&Path>) -> Result<Api, String> {
+        #[cfg(windows)]
+        let module = open_library(also)?;
+        #[cfg(target_os = "macos")]
+        let module = {
+            // (macOS has its own places: see `library_places`.)
+            let _ = also;
+            open_library()?
+        };
         // Each is a plain function pointer of the type the field declares.
         macro_rules! function {
             ($name:literal) => {{
@@ -271,9 +287,9 @@ impl Api {
         })
     }
 
-    /// Looks up every function in the system's SDL 3 (see `sb4_sdl`).
+    /// Looks up every function in the system's SDL 3 (see `sb4_sdl`; there is no other place).
     #[cfg(not(any(windows, target_os = "macos")))]
-    fn load() -> Result<Api, String> {
+    fn load(_also: Option<&Path>) -> Result<Api, String> {
         // Each is a plain function pointer of the type its field declares.
         macro_rules! function {
             ($name:literal) => {
@@ -378,6 +394,9 @@ impl Hid {
     #[allow(clippy::missing_transmute_annotations)]
     #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn load() -> Result<Hid, String> {
+        #[cfg(windows)]
+        let module = open_library(None)?;
+        #[cfg(target_os = "macos")]
         let module = open_library()?;
         // Each is a plain function pointer of the type the field declares.
         macro_rules! function {
@@ -570,13 +589,25 @@ impl Sdl {
     /// library's loading is waited for: SDL starts on its thread meanwhile (starting its drivers
     /// can take a moment), and should it fail to, [`Sdl::failed`] says so.
     pub fn new() -> Result<Sdl, String> {
+        Sdl::start(None)
+    }
+
+    /// As [`Sdl::new`], with SDL's library also looked for in `folder` where it is not beside the
+    /// program (on Windows; elsewhere it has places of its own): the launcher's, as a build puts
+    /// `SDL3.dll` beside the game.
+    #[cfg_attr(any(test, target_os = "macos"), allow(dead_code))]
+    pub fn new_also_in(folder: &Path) -> Result<Sdl, String> {
+        Sdl::start(Some(folder.to_path_buf()))
+    }
+
+    fn start(also: Option<std::path::PathBuf>) -> Result<Sdl, String> {
         let shared = Arc::new(Mutex::new(Shared { pads: Vec::new(), level: 0.0, second: None, taken: Instant::now(), orders: 0, failed: None }));
         let (started, result) = mpsc::channel();
         let theirs = shared.clone();
         std::thread::Builder::new()
             .name("sb4-sdl-gamepads".into())
             .spawn(move || {
-                let api = match Api::load() {
+                let api = match Api::load(also.as_deref()) {
                     Ok(api) => api,
                     Err(why) => {
                         let _ = started.send(Err(why));
@@ -757,6 +788,9 @@ impl Reader {
         self.open.retain(|open| {
             let there = unsafe { (api.gamepad_connected)(open.pad) };
             if !there {
+                if !open.xinputs {
+                    let _ = writeln!(std::io::stderr(), "[input] gamepad gone: {}", open.name);
+                }
                 unsafe { (api.close_gamepad)(open.pad) };
             }
             there
@@ -801,6 +835,13 @@ impl Reader {
             let touchpad = !xinputs && unsafe { (api.get_num_gamepad_touchpads)(pad) } > 0;
             let taken = |name: &str| self.open.iter().any(|open| !open.xinputs && open.name == name);
             let name = crate::unique_name(&name, taken);
+            // (XInput's own are said where XInput reads them.)
+            if !xinputs {
+                let senses = [(gyro.is_some(), "gyro"), (accel.is_some(), "accelerometer"), (touchpad, "touchpad")];
+                let senses: Vec<&str> = senses.iter().filter(|(has, _)| *has).map(|(_, what)| *what).collect();
+                let with = if senses.is_empty() { String::new() } else { format!(", with {}", senses.join(", ")) };
+                let _ = writeln!(std::io::stderr(), "[input] gamepad connected through SDL: {name} ({kind:?}{with})");
+            }
             self.open.push(Open { id, pad, kind, name, xinputs, remote, gyro, accel, touchpad, rumble: None, motor: true });
         }
     }
@@ -999,7 +1040,7 @@ mod tests {
     #[test]
     #[ignore = "needs SDL 3's library (SDL3.dll beside the test program on Windows)"]
     fn sdl_loads_counts_its_gamepads_and_quits() {
-        let api = Api::load().unwrap();
+        let api = Api::load(None).unwrap();
         let v = api.version;
         println!("SDL {}.{}.{}", v / 1_000_000, v / 1000 % 1000, v % 1000);
         let mut reader = Reader::start(api).unwrap();
@@ -1022,7 +1063,7 @@ mod tests {
         println!("{} game controller(s) among the HID devices", hid.list(0).len());
         #[cfg(windows)]
         {
-            let module = open_library().unwrap();
+            let module = open_library(None).unwrap();
             let found = symbol(&module, "SDL_SetHint\0").unwrap();
             let set_hint: unsafe extern "C" fn(*const c_char, *const c_char) -> bool = unsafe { std::mem::transmute(found) };
             assert!(unsafe { set_hint(c"SDL_HIDAPI_ENUMERATE_ONLY_CONTROLLERS".as_ptr(), c"0".as_ptr()) });

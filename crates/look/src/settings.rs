@@ -1094,9 +1094,12 @@ impl Pages<'_> {
                         modes.push((w, h, 0));
                         modes.extend(monitor.refresh_rates(w, h).into_iter().map(|hz| (w, h, hz)));
                     }
+                    // (No rate chosen: the desktop's. Where that size lacks it, Windows takes the
+                    // system's choice and macOS the nearest rate the size has; see
+                    // `placement::enter_fullscreen` and `monitors::choose`.)
                     let name = |(w, h, hz): (u32, u32, u32)| match (hz, (w, h) == desktop) {
-                        (0, true) => format!("{w} x {h}  (desktop), its best rate"),
-                        (0, false) => format!("{w} x {h}, its best rate"),
+                        (0, true) => format!("{w} x {h}  (desktop), at the desktop's rate"),
+                        (0, false) => format!("{w} x {h}, at the desktop's rate"),
                         (hz, _) => format!("{w} x {h}  at {hz} Hz"),
                     };
                     let display = &self.settings.display;
@@ -1884,6 +1887,8 @@ impl Pages<'_> {
                 graphics.path_tracing_bounces = bounces[i];
             }
             rows.note(ui, cx, "With more, light reaches further into the shade; each one costs more time.", color::FAINT);
+            page::switch_row(ui, cx, rows, "Drop shadow when jumping", "path_tracing_jump_shadow", &mut graphics.path_tracing_jump_shadow);
+            rows.note(ui, cx, "In the air, Mario's shadow falls straight under him, to show where he will land.", color::FAINT);
             if host.kits.dlss {
                 page::switch_row(ui, cx, rows, "Ray Reconstruction", "ray_reconstruction", &mut graphics.ray_reconstruction);
                 rows.note(

@@ -309,6 +309,19 @@ pub fn gather() -> Facts {
     }
 }
 
+/// A new folder of the player's own, which only they can open, for the package commands' report
+/// (in the temporary folder: made there, it is no other's, and nothing was in its place).
+#[cfg(target_os = "linux")]
+fn report_folder() -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.subsec_nanos());
+    let temp = std::env::temp_dir();
+    (0..100).find_map(|n| {
+        let folder = temp.join(format!("sb4-packages-{}-{nanos}-{n}", std::process::id()));
+        std::fs::DirBuilder::new().mode(0o700).create(&folder).ok().map(|()| folder)
+    })
+}
+
 /// Runs the package commands of a plan; the names of what could not be installed (the password
 /// was refused, there is no such package, no network).
 #[cfg(target_os = "linux")]
@@ -317,13 +330,35 @@ pub fn run_packages(commands: &[(Want, Vec<String>)], elevate: Elevate) -> Vec<&
     let mut failed = Vec::new();
     if elevate == Elevate::Pkexec || (elevate == Elevate::Sudo && !on_a_terminal()) {
         // No terminal for a password to be typed in (setup's window): the desktop asks in a
-        // window of its own, once for all of them.
-        let script = commands.iter().map(|(_, args)| shell_line(args)).collect::<Vec<_>>().join("; ");
+        // window of its own, once for all of them. Each command that fails writes its number to a
+        // file of this program's, so that it is told which (the script's own status is its last's).
+        // The file is in a folder of the player's own, made new for it: none other can put
+        // anything in its place, and the file root makes there can be taken away again. (With no
+        // such folder, the commands go one after another while they succeed, and all are told
+        // failed if one is.)
+        let folder = report_folder();
+        let report = folder.as_ref().map(|folder| folder.join("failed.txt"));
+        let script = match &report {
+            Some(report) => {
+                let at = shell_line(&[report.to_string_lossy().into_owned()]);
+                commands.iter().enumerate().map(|(i, (_, args))| format!("{{ {}; }} || echo {i} >> {at}", shell_line(args))).collect::<Vec<_>>().join("; ")
+            }
+            None => commands.iter().map(|(_, args)| shell_line(args)).collect::<Vec<_>>().join(" && "),
+        };
         println!("Asking for your password in the desktop's own window ...");
-        let ok = command("pkexec").args(["sh", "-c", &script]).status().is_ok_and(|status| status.success());
-        if !ok {
-            println!("`{script}` did not succeed (a refused or cancelled password, or a package this system does not have).");
+        let ran = command("pkexec").args(["sh", "-c", &script]).status().is_ok_and(|status| status.success());
+        let told = report.and_then(|report| std::fs::read_to_string(report).ok()).unwrap_or_default();
+        if let Some(folder) = &folder {
+            let _ = std::fs::remove_dir_all(folder);
+        }
+        if !ran {
+            println!("{}", if folder.is_some() { "The packages were not installed (a refused or cancelled password)." } else { "The packages were not all installed (a refused or cancelled password, or a command that failed)." });
             failed.extend(commands.iter().map(|(want, _)| want.name()));
+            return failed;
+        }
+        for (want, args) in told.lines().filter_map(|line| line.trim().parse::<usize>().ok()).filter_map(|i| commands.get(i)) {
+            println!("`{}` did not succeed (a package this system does not have, or no network).", shell_line(args));
+            failed.push(want.name());
         }
         return failed;
     }

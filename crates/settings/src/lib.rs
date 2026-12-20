@@ -1355,6 +1355,9 @@ pub struct GraphicsSettings {
     pub path_tracing: bool,
     pub path_tracing_bounces: u8,
     pub ray_reconstruction: bool,
+    /// With path tracing: as Mario leaves the ground his traced shadow gives way to the game's own,
+    /// laid straight down under him, which shows where he will land (and back as he lands).
+    pub path_tracing_jump_shadow: bool,
     // The surfaces are always lit as what they are made of, where the HD texture pack says (see
     // PLAN.md, "Materials"): settings files from when that was a switch still say
     // `path_tracing_materials = ...`; the key is ignored when read.
@@ -1390,6 +1393,7 @@ impl Default for GraphicsSettings {
             path_tracing: false,
             path_tracing_bounces: 2,
             ray_reconstruction: true,
+            path_tracing_jump_shadow: true,
         }
     }
 }
@@ -1960,7 +1964,7 @@ impl From<VrTheme> for String {
 
 /// How the game is seen in VR: on a screen in a room of its own (the theater); all round you from
 /// the game's own camera, which your head looks round in (immersive); or all round you from
-/// Mario's own eyes (full dive).
+/// Mario's own eyes (full dive, shown as First person; `full_dive` in the settings file).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(from = "String", into = "String")]
 pub enum VrView {
@@ -1982,7 +1986,7 @@ impl VrView {
         match self {
             Self::Theater => "Theater",
             Self::Immersive => "Immersive",
-            Self::FullDive => "Full Dive",
+            Self::FullDive => "First person",
         }
     }
 
@@ -2304,7 +2308,7 @@ impl Default for VrSettings {
             snap_angle: 30.0,
             vignette: 0.4,
             two_players: false,
-            world_size: 0.5,
+            world_size: 0.8,
         }
     }
 }
@@ -3029,12 +3033,13 @@ mod tests {
     }
 
     #[test]
-    fn full_dive_turns_in_snaps_and_its_world_is_half_size_by_default() {
+    fn full_dive_turns_in_snaps_and_its_world_is_four_fifths_life_size_by_default() {
         let vr = VrSettings::default();
         assert!(vr.snap_turn && vr.snap_angle == 30.0);
         assert_eq!(vr.units_per_metre(), LIFE_SIZE_UNITS_PER_METRE, "the theater has no world to size");
         let dive = VrSettings { view: VrView::FullDive, ..vr.clone() };
-        assert_eq!(dive.units_per_metre(), 2.0 * LIFE_SIZE_UNITS_PER_METRE);
+        assert_eq!(dive.world_size, 0.8, "80% of life size, at the player's asking (19 Dec)");
+        assert_eq!(dive.units_per_metre(), LIFE_SIZE_UNITS_PER_METRE / 0.8);
         assert_eq!(VrSettings { world_size: 1.0, ..dive.clone() }.units_per_metre(), LIFE_SIZE_UNITS_PER_METRE);
         assert_eq!(VrSettings { view: VrView::Immersive, ..dive.clone() }.units_per_metre(), LIFE_SIZE_UNITS_PER_METRE);
         // Out of range or not a number: kept within the slider's range.
@@ -3045,7 +3050,7 @@ mod tests {
         assert_eq!(VrSettings { world_size: f32::NAN, ..dive }.units_per_metre(), LIFE_SIZE_UNITS_PER_METRE);
         // A file from before the setting: the default.
         let old = Settings::from_toml("[vr]\nsnap_turn = false\n").unwrap();
-        assert_eq!(old.vr.world_size, 0.5);
+        assert_eq!(old.vr.world_size, 0.8);
     }
 
     #[test]

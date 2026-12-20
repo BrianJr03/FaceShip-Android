@@ -448,8 +448,14 @@ fn run_tagged(tag: &str, what: &str, dir: &Path, program: &str, args: &[OsString
     std::thread::scope(|scope| {
         let relay = |stream: Box<dyn std::io::Read + Send>| {
             let tail = &tail;
+            // (Read to its end whatever it says: a line not in UTF-8, in the system's own code page
+            // say, is shown as near as it can be, not taken for the end of the output.)
             scope.spawn(move || {
-                for line in std::io::BufReader::new(stream).lines().map_while(Result::ok) {
+                let mut reader = std::io::BufReader::new(stream);
+                let mut raw = Vec::new();
+                while reader.read_until(b'\n', &mut raw).is_ok_and(|read| read > 0) {
+                    let line = String::from_utf8_lossy(&raw).trim_end_matches(['\r', '\n']).to_string();
+                    raw.clear();
                     println!("[{tag}] {line}");
                     tail.lock().unwrap().push(line);
                 }

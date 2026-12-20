@@ -119,6 +119,10 @@ impl DiscDrive {
                 );
             }
         });
+        // (An empty file has nothing to read: kept, it may sort after a real file that starts
+        // where it does, and the read below, which starts from the last extent at or before where
+        // it reads, would never come to the real one.)
+        extents.retain(|e| e.len > 0);
         extents.sort_by_key(|e| e.start);
 
         Ok(DiscDrive {

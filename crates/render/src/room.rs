@@ -288,8 +288,10 @@ impl Room {
             None => return,
         };
         debug_assert_eq!(scene.theme, theme);
-        self.half = (self.half + 1) % HALVES.len();
-        let start = HALVES[self.half];
+        // (The half the room shows is not written in: the other is, and is the room's once all of
+        // it is placed there. A scene that does not fit leaves the shown one as it was.)
+        let half = (self.half + 1) % HALVES.len();
+        let start = HALVES[half];
         let mut next = start;
         let mut bases = Vec::with_capacity(scene.loaded.len());
         let mut normals = Vec::with_capacity(scene.loaded.len());
@@ -312,6 +314,7 @@ impl Room {
             normals.push(users.filter(|_| posed > 0).map(|users| (normals_at, users)));
             next = (normals_at + posed).next_multiple_of(apart);
         }
+        self.half = half;
         self.placed = Some(Placed { scene, bases, normals });
         self.posed = None;
     }

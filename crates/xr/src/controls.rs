@@ -307,6 +307,14 @@ impl Unattached {
 }
 
 impl Controls {
+    /// While the session is not focused (the runtime's own menu is up): nothing is held, so that
+    /// a hold begun before does not count on after it (both grips, held through, recentred at
+    /// once on coming back).
+    pub(crate) fn release(&mut self) {
+        self.held = [[false; 2]; 2];
+        self.grips_since = None;
+    }
+
     /// Reads the controllers for the frame shown at `time`, as seen from `seat`, pointing at
     /// `screen`.
     pub(crate) fn read<G: xr::Graphics>(&mut self, session: &xr::Session<G>, seat: &xr::Space, time: xr::Time, screen: &Screen) -> Reading {

@@ -274,14 +274,20 @@ impl Worker {
 
     fn session(&self, link: &mut dyn Link) -> Ended {
         let mut sent_at: Option<Instant> = None;
-        // What Discord has been told, so that the same is not sent twice.
+        // What Discord has been told, so that the same is not sent twice. (A new session has been
+        // told nothing: Discord was restarted, or the connection lost, and what is wanted goes out
+        // again.)
         let mut told: Option<Option<Activity>> = None;
+        self.inner.shared.lock().unwrap_or_else(|e| e.into_inner()).changed = true;
         let mut nonce = 0u64;
         loop {
+            // (While a change waits out the gap since the last, it waits here, not round the loop.)
+            let not_due = sent_at.map(|at| self.timing.gap.saturating_sub(at.elapsed())).filter(|left| !left.is_zero());
             let (stop, wanted, changed) = {
                 let mut shared = self.inner.shared.lock().unwrap_or_else(|e| e.into_inner());
-                if !shared.stop && !shared.changed {
-                    shared = self.inner.wake.wait_timeout(shared, LISTEN).unwrap_or_else(|e| e.into_inner()).0;
+                if !shared.stop && (!shared.changed || not_due.is_some()) {
+                    let wait = not_due.map_or(LISTEN, |left| left.min(LISTEN));
+                    shared = self.inner.wake.wait_timeout(shared, wait).unwrap_or_else(|e| e.into_inner()).0;
                 }
                 (shared.stop, shared.wanted.clone(), shared.changed)
             };

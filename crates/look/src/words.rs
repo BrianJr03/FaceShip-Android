@@ -291,11 +291,9 @@ pub const WORDS: &[(&str, &str, &str)] = &[
         "El modo de ventana cambia la próxima vez que se inicie el juego.",
     ),
     ("Monitor", "Moniteur", "Monitor"),
-    ("Resolution", "Résolution", "Resolución"),
     ("{} x {}  (desktop)", "{} x {}  (bureau)", "{} x {}  (escritorio)"),
     ("Window width", "Largeur de fenêtre", "Ancho de ventana"),
     ("Window height", "Hauteur de fenêtre", "Alto de ventana"),
-    ("Refresh rate", "Rafraîchissement", "Frecuencia"),
     ("Picture", "Image", "Imagen"),
     ("Aspect ratio", "Format d'image", "Relación de aspecto"),
     ("Screen mode", "Mode d'écran", "Modo de pantalla"),
@@ -309,8 +307,8 @@ pub const WORDS: &[(&str, &str, &str)] = &[
     ("Render resolution", "Résolution de rendu", "Resolución de renderizado"),
     ("Your own", "Au choix", "A tu gusto"),
     ("Your own size", "Taille au choix", "Tamaño a tu gusto"),
-    ("{} x {}  (desktop), its best rate", "{} x {}  (bureau), sa meilleure fréquence", "{} x {}  (escritorio), su mejor frecuencia"),
-    ("{} x {}, its best rate", "{} x {}, sa meilleure fréquence", "{} x {}, su mejor frecuencia"),
+    ("{} x {}  (desktop), at the desktop's rate", "{} x {}  (bureau), à la fréquence du bureau", "{} x {}  (escritorio), a la frecuencia del escritorio"),
+    ("{} x {}, at the desktop's rate", "{} x {}, à la fréquence du bureau", "{} x {}, a la frecuencia del escritorio"),
     ("{} x {}  at {} Hz", "{} x {}  à {} Hz", "{} x {}  a {} Hz"),
     ("The window covers the whole monitor: {} x {}.", "La fenêtre couvre tout l'écran : {} x {}.", "La ventana cubre todo el monitor: {} x {}."),
     ("{}  {}%  ({} x {})", "{}  {} %  ({} x {})", "{}  {}%  ({} x {})"),
@@ -325,7 +323,6 @@ pub const WORDS: &[(&str, &str, &str)] = &[
         "Au-delà de 100 %, le jeu est dessiné plus grand que la fenêtre puis réduit : plus fin, et plus lent.",
         "Por encima del 100%, el juego se dibuja más grande que la ventana y se reduce a ella: más fino, y más lento.",
     ),
-    ("Custom ratio", "Autre format", "Otra relación"),
     (
         "The aspect ratio changes the next time the game starts.",
         "Le format d'image change au prochain démarrage du jeu.",
@@ -349,7 +346,6 @@ pub const WORDS: &[(&str, &str, &str)] = &[
         "Les mires s'affichent une fois le jeu lancé avec le HDR activé.",
         "Las imágenes de prueba se muestran cuando el juego se inicia con el HDR activado.",
     ),
-    ("Colour without HDR", "Couleurs sans HDR", "Color sin HDR"),
     ("8-bit: the console's picture, as it always was.", "8 bits : l'image de la console, comme toujours.", "8 bits: la imagen de la consola, como siempre."),
     (
         "10-bit: drawn finer, so skies and glows shade without steps.",
@@ -376,7 +372,6 @@ pub const WORDS: &[(&str, &str, &str)] = &[
     // Frame rate.
     ("Frame rate", "Images par seconde", "Fotogramas por segundo"),
     ("Frame rate cap", "Limite d'IPS", "Límite de FPS"),
-    ("Custom cap", "Limite personnalisée", "Límite personalizado"),
     ("{} fps", "{} ips", "{} fps"),
     ("VSync", "Synchro verticale", "Sincronización vertical"),
     (
@@ -428,7 +423,6 @@ pub const WORDS: &[(&str, &str, &str)] = &[
     ),
     ("Upscaler", "Mise à l'échelle", "Escalador"),
     ("FSR's Linux library is not there: drawn without it.", "La bibliothèque Linux de FSR est absente : dessiné sans.", "La biblioteca de Linux de FSR no está: se dibuja sin ella."),
-    ("Upscaler quality", "Qualité de mise à l'échelle", "Calidad del escalador"),
     (
         "Its kit was not fetched (`sb4 build --fsr` fetches it): drawn without it.",
         "Son kit n'a pas été téléchargé (`sb4 build --fsr` le télécharge) : dessiné sans.",
@@ -443,16 +437,6 @@ pub const WORDS: &[(&str, &str, &str)] = &[
         "Its kit was not fetched (`sb4 build --dlss` fetches it): drawn without it.",
         "Son kit n'a pas été téléchargé (`sb4 build --dlss` le télécharge) : dessiné sans.",
         "Su kit no se ha descargado (`sb4 build --dlss` lo descarga): se dibuja sin él.",
-    ),
-    (
-        "The upscaler brings the internal resolution below to the window's size, from that size down to a third of it.",
-        "La mise à l'échelle porte la résolution interne ci-dessous à la taille de la fenêtre, de cette taille jusqu'à son tiers.",
-        "El escalador lleva la resolución interna de abajo al tamaño de la ventana, desde ese tamaño hasta un tercio de él.",
-    ),
-    (
-        "The upscaler sets the resolution and is the anti-aliasing while it is on: a resolution chosen below makes it Custom.",
-        "Quand elle est active, la mise à l'échelle fixe la résolution et fait l'anticrénelage : une résolution choisie ci-dessous la rend Personnalisée.",
-        "Mientras está activo, el escalador fija la resolución y hace de antialiasing: una resolución elegida abajo lo vuelve Propio.",
     ),
     (
         "Draws the game smaller and builds the picture from it and the ones before.",
@@ -470,8 +454,6 @@ pub const WORDS: &[(&str, &str, &str)] = &[
         "La génération d'images change au prochain démarrage du jeu.",
         "La generación de fotogramas cambia la próxima vez que se inicie el juego.",
     ),
-    ("Internal resolution", "Résolution interne", "Resolución interna"),
-    ("Resolution multiple", "Multiple de résolution", "Múltiplo de resolución"),
     ("Anti-aliasing (MSAA)", "Anticrénelage (MSAA)", "Antialiasing (MSAA)"),
     (
         "Anti-aliasing changes the next time the game starts.",

@@ -24,7 +24,7 @@ same.
   fullscreen, on any screen.
 - **Any frame rate.** The game keeps its own 60 ticks a second, and frames are drawn between them,
   uncapped or up to a cap, so the picture moves at your screen's rate.
-- **Graphics.** Vulkan, MSAA, an internal resolution from 480p to 4320p, native HDR (HDR10 and
+- **Graphics.** Vulkan, MSAA, a render resolution from 50% to 800% of the window's, native HDR (HDR10 and
   scRGB) with a calibration screen, and on Windows the upscalers NVIDIA DLSS (with Ray
   Reconstruction and frame generation), AMD FSR 3 (with frame generation) and Intel XeSS; on Linux
   and macOS the game's own FSR 3.1 upscaler (not yet run there). NVIDIA
@@ -387,16 +387,16 @@ far above that white the screen reaches now, which is less the brighter the scre
 launcher, which shows no HDR itself, says the most the screen can reach. Calibrate HDR works as
 on Windows.
 
-**Low latency** (Graphics, off by default) is the Mac's counterpart of NVIDIA Reflex: the screen
+**Low latency** (Display, under Frame rate, off by default) is the Mac's counterpart of NVIDIA Reflex: the screen
 holds two frames and no more, and each frame starts as the one before reaches the screen, so
 what you do shows sooner. It is for when the Mac keeps up with the screen; a frame that takes
 longer than a refresh drops the rate a step (to 60 on a 120 Hz screen). With VSync off it keeps
 one frame ahead of the screen. It needs a MoltenVK that can wait for a present, as Homebrew's
 and the app's can. A Boost chosen on Windows is On here.
 
-**Fullscreen** switches the monitor to the resolution and refresh rate you choose, as exclusive
-fullscreen does on Windows (a ProMotion screen lists 120, 60, 50 and 48 Hz; Automatic keeps the
-current rate). The monitor keeps that mode only while the game is in front: Cmd+Tab, Cmd+H,
+**Fullscreen** switches the monitor to the resolution and refresh rate you choose together in
+the Screen mode list, as exclusive fullscreen does on Windows (a ProMotion screen lists 120, 60,
+50 and 48 Hz; a size "at the desktop's rate" keeps the current rate, or the nearest that size has). The monitor keeps that mode only while the game is in front: Cmd+Tab, Cmd+H,
 leaving fullscreen (Ctrl+Cmd+F or the green button) and the game's end, even a crash, give the
 desktop its mode back. Where the monitor lists no such mode the game plays borderless and says
 so in its log. Borderless is the system's own fullscreen at the desktop's mode.

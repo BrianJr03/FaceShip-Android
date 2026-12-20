@@ -76,7 +76,7 @@ impl Lock {
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                     if !Lock::fresh(path, stale) {
-                        let _ = std::fs::remove_file(path);
+                        Lock::take_over(path, stale);
                     } else {
                         return Err(UpdateError::Refused("Another update is already running, in this launcher or another. Wait for it to finish.".into()));
                     }
@@ -94,6 +94,22 @@ impl Lock {
             .and_then(|m| m.modified())
             .is_ok_and(|at| SystemTime::now().duration_since(at).map_or(true, |age| age < stale));
         fresh && std::fs::read_to_string(path).ok().and_then(|text| text.trim().parse::<u32>().ok()).is_none_or(process_alive)
+    }
+
+    /// Takes the stale lock `path` away: moved aside to a name of this launcher's own first, so
+    /// that of two launchers that found it stale at once only one takes it, and the other does
+    /// not remove the lock the first then made. (One found fresh once moved, made meanwhile by
+    /// another, is put back where it was, if nothing has been made there since.)
+    fn take_over(path: &Path, stale: Duration) {
+        let nanos = SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let aside = path.with_extension(format!("stale-{}-{nanos}", std::process::id()));
+        if std::fs::rename(path, &aside).is_err() {
+            return;
+        }
+        if Lock::fresh(&aside, stale) {
+            let _ = std::fs::hard_link(&aside, path);
+        }
+        let _ = std::fs::remove_file(&aside);
     }
 
     /// Shows the update is still alive.

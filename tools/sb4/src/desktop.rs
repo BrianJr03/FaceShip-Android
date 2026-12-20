@@ -86,19 +86,21 @@ pub fn sdl3(beside: &Path) -> Option<PathBuf> {
     if beside.join(LIBRARY).is_file() {
         return Some(beside.join(LIBRARY));
     }
-    // The loader's own list of the system's libraries.
+    // The loader's own list of the system's libraries: this processor's (its tag in the list,
+    // and the folder Debian and Ubuntu keep them in).
+    let (tag, folder) = if std::env::consts::ARCH == "aarch64" { ("AArch64", "/usr/lib/aarch64-linux-gnu") } else { ("x86-64", "/usr/lib/x86_64-linux-gnu") };
     for ldconfig in ["ldconfig", "/sbin/ldconfig", "/usr/sbin/ldconfig"] {
         let Ok(out) = std::process::Command::new(ldconfig).arg("-p").output() else { continue };
         let listed = String::from_utf8_lossy(&out.stdout).lines().find_map(|line| {
             let (name, path) = line.trim().split_once(" => ")?;
-            (name.starts_with(LIBRARY) && name.contains("x86-64")).then(|| PathBuf::from(path.trim()))
+            (name.starts_with(LIBRARY) && name.contains(tag)).then(|| PathBuf::from(path.trim()))
         });
         if listed.is_some() {
             return listed;
         }
         break;
     }
-    ["/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib", "/usr/local/lib", "/usr/local/lib64"]
+    [folder, "/usr/lib64", "/usr/lib", "/usr/local/lib", "/usr/local/lib64"]
         .iter()
         .map(|dir| Path::new(dir).join(LIBRARY))
         .find(|path| path.is_file())

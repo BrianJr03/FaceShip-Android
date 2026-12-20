@@ -11,6 +11,7 @@
 //! never switch the mouse to menu mode), or, on the title screen, whether B is held with A
 //! ("press A and B": `8002a050` from `804a520c`).
 
+use sb4_code::at;
 use sb4_runtime::Cpu;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -73,18 +74,31 @@ pub fn hle_system_pad_trigger_a(c: &mut Cpu) {
 /// Return addresses for UI, world map, talk and info callers of `core_pad_trigger_a` (`8002a400`).
 /// Gameplay callers (Pull Stars, Jump Stands, Mario Launchers, Fluzzard, Star Ball, Tube Sliders,
 /// etc.) are intentionally excluded so pressing Space to jump/act stays in play mode.
+/// (The American version's addresses, as they are in this one: see `sb4_code::at`.)
+const UI_TRIGGER_A: [u32; 16] = [
+    // Talk / choice dialogs (SyTalkOk, SelectOK, SelectNext)
+    at(0x8014_13d0),
+    at(0x8014_6b30),
+    at(0x8014_6c28),
+    at(0x8014_6c88),
+    // Info / tutorial popups (CS_CLICK_CLOSE, SE_SY_TALK_OK, InformationObserverLifeUpLuigi)
+    at(0x8047_9640),
+    at(0x8047_9a94),
+    // World map galaxy selection, navigation and confirmation (incl. tail calls via 804f60e0)
+    at(0x804e_08e8),
+    at(0x804e_1164),
+    at(0x804e_13b4),
+    at(0x804f_4574),
+    at(0x804f_601c),
+    at(0x804f_6054),
+    at(0x804f_6544),
+    at(0x804f_6784),
+    at(0x804f_b67c),
+    at(0x804f_d49c),
+];
+
 fn is_ui_trigger_a(lr: u32) -> bool {
-    matches!(
-        lr,
-        // Talk / choice dialogs (SyTalkOk, SelectOK, SelectNext)
-        0x8014_13d0 | 0x8014_6b30 | 0x8014_6c28 | 0x8014_6c88
-        // Info / tutorial popups (CS_CLICK_CLOSE, SE_SY_TALK_OK, InformationObserverLifeUpLuigi)
-        | 0x8047_9640 | 0x8047_9a94
-        // World map galaxy selection, navigation and confirmation (incl. tail calls via 804f60e0)
-        | 0x804e_08e8 | 0x804e_1164 | 0x804e_13b4
-        | 0x804f_4574 | 0x804f_601c | 0x804f_6054 | 0x804f_6544 | 0x804f_6784
-        | 0x804f_b67c | 0x804f_d49c
-    )
+    UI_TRIGGER_A.contains(&lr)
 }
 
 /// "Was A pressed on remote `chan`" (`(chan) -> bool`): counts as a menu only on channel 0 from
@@ -99,14 +113,16 @@ pub fn hle_core_pad_trigger_a(c: &mut Cpu) {
 
 /// Return addresses for menu and world map "back" callers of `core_pad_trigger_b` (`8002a430`).
 /// Gameplay callers (Pull Stars, Mario Launchers, Yoshi) are intentionally excluded.
+const UI_TRIGGER_B: [u32; 3] = [
+    // Menu cancel (SE_SY_GALAXY_DECIDE_CANCEL)
+    at(0x8045_eb98),
+    at(0x8046_fba8),
+    // World map back / cancel
+    at(0x804f_b68c),
+];
+
 fn is_ui_trigger_b(lr: u32) -> bool {
-    matches!(
-        lr,
-        // Menu cancel (SE_SY_GALAXY_DECIDE_CANCEL)
-        0x8045_eb98 | 0x8046_fba8
-        // World map back / cancel
-        | 0x804f_b68c
-    )
+    UI_TRIGGER_B.contains(&lr)
 }
 
 /// "Was B pressed on remote `chan`" (`(chan) -> bool`): counts as a menu's "back" only on
@@ -120,7 +136,7 @@ pub fn hle_core_pad_trigger_b(c: &mut Cpu) {
 }
 
 /// Where the title screen's "press A and B" asks whether B is held returns to.
-const TITLE_ASKS_B: u32 = 0x804a_5210;
+const TITLE_ASKS_B: u32 = at(0x804a_5210);
 
 /// "Is B held on remote `chan`" (`(chan) -> bool`): from the title screen, its "press A and B".
 #[unsafe(no_mangle)]
@@ -158,26 +174,26 @@ mod tests {
     #[test]
     fn core_pad_allowlists_separate_ui_from_gameplay() {
         // World map galaxy select, talk OK, info popup.
-        assert!(is_ui_trigger_a(0x804f_d49c));
-        assert!(is_ui_trigger_a(0x804f_b67c));
-        assert!(is_ui_trigger_a(0x804e_08e8));
-        assert!(is_ui_trigger_a(0x804f_4574));
-        assert!(is_ui_trigger_a(0x8014_13d0));
-        assert!(is_ui_trigger_a(0x8047_9640));
+        assert!(is_ui_trigger_a(at(0x804f_d49c)));
+        assert!(is_ui_trigger_a(at(0x804f_b67c)));
+        assert!(is_ui_trigger_a(at(0x804e_08e8)));
+        assert!(is_ui_trigger_a(at(0x804f_4574)));
+        assert!(is_ui_trigger_a(at(0x8014_13d0)));
+        assert!(is_ui_trigger_a(at(0x8047_9640)));
         // Gameplay callers must stay out (Pull Star, Launcher, Fluzzard, Star Ball, Tube Slider).
-        assert!(!is_ui_trigger_a(0x802a_77ac));
-        assert!(!is_ui_trigger_a(0x802c_e32c));
-        assert!(!is_ui_trigger_a(0x8042_d9cc));
-        assert!(!is_ui_trigger_a(0x8043_bae8));
-        assert!(!is_ui_trigger_a(0x8044_c088));
+        assert!(!is_ui_trigger_a(at(0x802a_77ac)));
+        assert!(!is_ui_trigger_a(at(0x802c_e32c)));
+        assert!(!is_ui_trigger_a(at(0x8042_d9cc)));
+        assert!(!is_ui_trigger_a(at(0x8043_bae8)));
+        assert!(!is_ui_trigger_a(at(0x8044_c088)));
 
         // Menu cancel and world map back.
-        assert!(is_ui_trigger_b(0x8045_eb98));
-        assert!(is_ui_trigger_b(0x8046_fba8));
-        assert!(is_ui_trigger_b(0x804f_b68c));
+        assert!(is_ui_trigger_b(at(0x8045_eb98)));
+        assert!(is_ui_trigger_b(at(0x8046_fba8)));
+        assert!(is_ui_trigger_b(at(0x804f_b68c)));
         // Gameplay callers must stay out (Pull Star, Launcher, Yoshi).
-        assert!(!is_ui_trigger_b(0x802a_77bc));
-        assert!(!is_ui_trigger_b(0x802c_e368));
-        assert!(!is_ui_trigger_b(0x8041_e060));
+        assert!(!is_ui_trigger_b(at(0x802a_77bc)));
+        assert!(!is_ui_trigger_b(at(0x802c_e368)));
+        assert!(!is_ui_trigger_b(at(0x8041_e060)));
     }
 }

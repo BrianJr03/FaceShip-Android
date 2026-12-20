@@ -184,7 +184,9 @@ pub(crate) fn call(c: &mut Cpu, f: fn(&mut Cpu), r3: u32, r4: u32) -> u32 {
 /// The main loop's frame: the game's own, then what the options ask for when due.
 #[unsafe(no_mangle)]
 pub fn hle_frame_loop(c: &mut Cpu) {
+    crate::shadow_swap::frame_starts();
     orig_fn_804b6a70(c);
+    crate::shadow_swap::frame_ends();
     crate::presence::tell_renderer(c);
     crate::presence::sample(c);
     crate::full_dive::see_world_map(c);

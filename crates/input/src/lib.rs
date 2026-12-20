@@ -12,9 +12,13 @@ pub mod motion;
 mod other;
 pub mod scancode;
 mod sdl;
-/// The launcher reads its gamepads through the same SDL reader the game does, on Linux.
-#[cfg(not(any(windows, target_os = "macos")))]
+/// The gamepads SDL reads (all of them on Linux, XInput's left out on Windows), for the launcher
+/// as for the game.
+#[cfg(not(target_os = "macos"))]
 pub use sdl::Sdl as SdlPads;
+/// XInput's gamepads, for the launcher on Windows (beside [`SdlPads`]), as for the game.
+#[cfg(all(windows, not(test)))]
+pub use xinput::Gamepads as XInputPads;
 pub mod tilt;
 pub mod wiimote;
 #[cfg(all(windows, not(test)))]

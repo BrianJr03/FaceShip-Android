@@ -1813,6 +1813,140 @@ Two reports checked, nothing changed:
   than the time between game frames: about 22 ms at 44, against 8.4 ms in Cosmic Cove at the
   user's settings. Not found where.
 
+### Thirteenth pass (19 December 2026): the sky's stars, flicker, the slide, the jump shadow, a sweep
+
+The user saw DLSS smear the stars of the skies, the traced light flicker again, and Mario vanish
+for a moment when he skids round from a run (the stick pulled the other way) or slides off a
+wall; asked for a sweep of the code and a performance pass; and, from a comment on how Infinity
+Nikki shows its heroine's shadow, for something like it under path tracing.
+
+- **The stars.** Ray Reconstruction is given the sky's own colours as its albedo (`sky_albedo.wgsl`,
+  `sky_albedo.rs`, run before the upscaler where the sky is shown): with the black it was given
+  before, it took the stars for noise and wiped them out as the camera turned. DLSS keeps what
+  the picture before showed where `moved.wgsl` finds the picture changed (`kept_color`, the
+  picture before at binding 7, `POINT_SHARE` 3, `CHANGED` 0.1): a star is a point the size of a
+  pixel, and the history slid it into a streak. Counted on the same turn: stars left in the
+  picture, DLSS about 230 → 272, Ray Reconstruction about 50 → 190.
+- **The flicker.** Where the picture is traced and Ray Reconstruction denoises, it is told the
+  scene went on as before (`again` at 1000 in `renderer.rs`), not that it started over every
+  few frames: each new start threw its history away, and the light shimmered as it filled again.
+  Three synchronisation hazards the validation layers found (`renderer.rs`, `trace.rs`,
+  `upscale.rs`) are closed. Counted on the Flip-Swap platforms (pixels that changed by more than
+  a little between two still frames, first and second half): DLSS 2009/2034 → 96/153, Ray
+  Reconstruction 1760/1744 → 38/100, path tracing with the game's denoiser 2011/2036 → 56/126;
+  in Yoshi Star, path tracing 101/174 → 23/107, Ray Reconstruction 241/287 → 63/137.
+- **The slide.** A frame drawn between two of the game's (`interpolate.rs`) could carry a group
+  of a character's parts through a turn right round (Mario skidding round, or turning to the wall
+  he slides down) as one movement, its matrices blended through the middle, where the model is
+  squashed flat: he vanished for a picture. A movement that turns further than a draw may turn and
+  be blended (`MIN_TURN_COS`, about 37°) is no longer one such a group goes with: the parts are
+  put in their new places (test `a_character_turned_right_round_is_not_squashed_flat`). Not seen
+  again in play here; the scripted skids did not reproduce the moment exactly.
+- **Mario's shadow in the air (path tracing).** As in Infinity Nikki: while Mario is in the air
+  his traced shadow fades out over a few frames and the game's own drop shadow, which falls
+  straight down and shows where he will land, fades in; on landing they swap back. The game side
+  (`game/app/src/shadow_swap.rs`) marks Mario's model and the drop shadow's picture with BP
+  register `0x6E` (`PLAYER_MARK`: 1 his model, 2 the shadow's picture, bits 2 up how far into
+  the air he is, 0-63) and asks the game whether he is on the ground, once a frame (swimming counts
+  as on it; a demo or VR full dive turns the swap off). The renderer gives his draws `trace::PLAYER`,
+  lets the shadow's draws through (`Traced::Faded`, its alpha scaled by a pass of its own:
+  `FADE_ALPHA`), and the tracer lets light past him by the same share (`player_fade`,
+  `blocked_by_player` in `pathtrace.wgsl`). A switch on the Lighting page (Drop shadow when
+  jumping, `path_tracing_jump_shadow`, on by default); `SB4_PT_JUMP_SHADOW=0` turns the game side
+  off. Checked on the Yoshi Star with path tracing and with Ray Reconstruction: the swap takes
+  about five frames each way.
+- **The sweep.** Read by Sonnet agents, every finding checked by another before it was changed:
+  - Renderer: a texture uploaded again while its HD copy loads no longer gets the old content's
+    copy (each asking is numbered: `Loaded::ask`); a copy's clear of the colour or the alpha
+    alone keeps the other (`clear.wgsl`, `ClearPass`: a plain clear writes all four); a
+    borderless window moved to another monitor goes on following it; a settings menu the
+    renderer cannot draw closes and lets go of the game; the VR room is written into the half of
+    its memory not shown; a dead pairing thread is started again; the stall watch no longer
+    blames an old stop on a new one; what the GPU setup, the tracer and the overlay made before a
+    step that fails is let go of.
+  - Elsewhere: the update lock is taken over by moving the stale one aside first; the menus' A
+    and B callers and the title's "press A and B" are found in the European and Japanese versions
+    too (`sb4_code::at`); the HD pack's intensity textures (stars, glows) are filtered plainly at
+    every level; under pkexec each package that fails is named; SDL 3 is found on ARM Linux; a
+    build's output that is not UTF-8 is shown, not cut off; empty files on the disc no longer hide
+    the file that starts where they do; a guest's negative printf width is read as C has it; a
+    mod searching for nothing is refused; the GPU counter is not read in the turn it opens; the
+    launcher's pads open again when they could not at the start; its restart keeps the frame log
+    and the state options; the Updates cursor stays on its line; a half-written save key reads as
+    such; the Discord status is sent again to a Discord that restarted; the trash on Linux works
+    across drives; snap turning in full dive counts the snap; SteamVR's manifest is looked for
+    where SteamVR installs it on Linux; VR buttons held when the headset loses focus are let go.
+  - A second review, of all of this pass's changes: the package report under pkexec is written
+    in a new folder of the player's own (not a file in `/tmp` that root made and the player
+    could not take away, under a name another could have taken first); a drive's own Trash notes
+    where a file was from the drive's top, as the spec has file managers read it there; a GPU
+    counter that cannot be opened again shows no reading rather than its last; and a darkening of
+    the jump shadow is not faded again where the alpha it goes by was faded already
+    (`faded_shadow`: the game's own write the alpha again between them, so it did not happen in
+    Yoshi Star). Not changed: with Ray Reconstruction a game frame that takes more than 50 ms is
+    traced twice (it is the pause after a stall, where the picture should not wait).
+- **Performance.** Sonnet agents read the renderer, the tracer, the upscaler and the game's
+  stream for work done more often than it need be, and others checked each proposal. Done: a
+  draw's lights and how its textures are placed are worked out once a scene for each set of
+  registers they are read from (`told_by`, `placing_by`, `far_by` in `find_scene`: a model's
+  draws share them), with one look-up of `moving` a draw; the scene's record lists and the
+  tracer's geometry lists are made as long as they will be from the start; the sizes the driver
+  gives for the acceleration structures are kept while the scene's shape (each draw's corners and
+  geometry flags, the build's flags) stays the same (`Sized` in `trace.rs`); the blend state's
+  lists are on the stack; the eight largest records are found without sorting them all; a
+  material is looked up before it is boxed; the first picture shown of a frame is found once;
+  the streamed vertices' texture coordinates are looked over only for cut-out draws, the only
+  ones that ask (`stream.rs`). Tried and taken out: not keeping the depth and colour of the
+  upscaler's picture where its pictures came far apart. With path tracing they come far apart
+  because the pictures between are made from them, and every picture went through the tracer and
+  DLSS (the card's time 0.8 → 1.4 ms a picture). Measured on the Yoshi Star route (112 s, the
+  sweep's build and this one in turns): raster 2978–3638 → 3034–3752 fps, ahead in each pair,
+  1% low 396–462 → 398–485; path tracing with DLSS at the 165 cap as before within the runs'
+  spread (card 788–830 → 772–842 µs, render thread 458–480 → 451–475 µs, 1% low 126–132 →
+  127). Not done: skipping the passes that gather the light surfaces give where none gives any
+  (10–20 µs), and keeping the tracer's descriptor writes from one frame to the next.
+
+### Fourteenth pass (19 December 2026, night): the slowdown, the lava drops, VR's death wipe
+
+The user's play log showed the game and path tracing slowing down after a while in Bowser's lava
+level, with its fireballs flickering; in VR the death screen's black left the world in sight round
+it; and "full dive" was to be called First person.
+
+- **The slowdown.** Two things. DLSS chosen in the settings while the game ran takes effect at
+  the next start: till then the picture was traced at the window's full size (5120×2160 here).
+  The log now names the upscaler at the start (`[render] upscaler: …, the game drawn …x smaller
+  than the window`). And the pacing of pictures between the game's frames ratcheted: each try of
+  one more picture a frame that did not hold doubled the wait before the next, up to a minute,
+  and only new settings undid it, so the longer a session ran, the longer each stretch at one
+  picture a frame lasted. A new scene (a cut, a warp, another galaxy) starts the tries over
+  (`pace_scene_anew`).
+- **The lava drops.** The "fireballs" are the lava bubbles round the lava tower and the drops
+  they throw when they burst: models mixed in by their alpha, writing no depth. They wrote no
+  motion of their own, so in a picture made between two of Ray Reconstruction's (`moved.wgsl`)
+  they were moved with the tower behind them, and held to the tower's colours drawn there now:
+  faint green rings where they had been, gone in the next picture of Ray Reconstruction's. Now
+  the pairing of draws (`interpolate.rs`) marks a draw that flies across the view on its own
+  (`own`, `moves_alone`: its place is off by more than a hundredth of its distance from where
+  the camera's movement, or its turn alone, would take it) in bit 1 of the motion word of the
+  picture before; such a draw, mixed in or added by its alpha with no depth written, is a
+  particle (`particle` in `renderer.rs`) and takes a motion pass of its own (mode 5 of
+  `motion_out`) that marks the mask 1.0 where its alpha is 0.1 or more. The mask of the last
+  picture of the upscaler's is kept (`kept_mask`, beside `kept_depth` and `kept_color`), and a
+  moved picture takes what is drawn where either picture had a particle (`last_mask`, binding 8,
+  `PARTICLE` 0.975). A first try marked what grows where it is too, and the plume of Yoshi
+  Star's volcano flickered: only what flies is marked now. Checked: the rings are gone from the
+  pictures between (the lava tower, f3125–3128); Yoshi Star's count of flicker is as before
+  (cells moving 129/383 → 129/391, standing 58/88 → 55/93). Test
+  `what_the_camera_takes_along_does_not_move_on_its_own_and_a_drop_of_lava_does`.
+- **VR's death wipe and First person.** The game's wipe at a death (Bowser's face, one quad with
+  it cut out and four that fill the rest) is found as a whole (`cover_draws`) and drawn over all
+  the eye sees, not on the interface's panel with the world round it. In first person the panel
+  goes with the head as it is now (eye words 26–29: the eye's offset in the head, and a flag),
+  and a frame whose camera is not put at Mario's eyes (`not_dived`) tells the renderer no head
+  turned it. The view's name in the menus and the launcher is First person; the settings file
+  keeps `full_dive`.
+- **macOS's window loop** (pull request 49, xvertile's): see *The window's loop* under *macOS*. Not built here (no macOS target on this machine): the GitHub job builds it.
+
 ## Graphics API
 
 The PC build renders with **Vulkan only**: no Direct3D, OpenGL or Metal path, and no API choice
@@ -1841,12 +1975,15 @@ in the settings. This applies to the game and the launcher.
   `post_aa` loads, the word left out), besides an upscaler's own. *Sharpening* (0 to 100) is
   contrast-adaptive sharpening after AMD's CAS, in the present pass, so on the picture shown
   only. It does not touch the framebuffer, so what the game copies back from it is as it was.
-  *Internal resolution*: Native (the window's own size), a named size (480p to 4320p: that many
-  lines, the width by the picture's shape, which the list shows beside it) or Custom, a multiple
-  of the window's set by the Resolution multiple slider under it (the Ultra preset's 2x). *Preset*: Performance,
-  Balanced, Quality (what a new settings file has) and Ultra set the internal resolution, MSAA
-  (off for Performance, which had FXAA until it was taken out), anisotropic filtering and HD
-  textures together; nothing is stored for a preset, the settings that match one show it.
+  *Render resolution* without an upscaler: a slider from 50% to 800% of the window's size in
+  steps of 25%, which shows the size drawn (above 100% the game is drawn larger and shrunk to
+  the window). A size named in a settings file from before, such as 720p, shows as the share it
+  is and is kept until the slider moves. (This is pull request 46's, 19 December 2026; the user
+  kept it over the list of 15 December, which read Native, 480p to 4320p and Custom.) With an
+  upscaler see *Upscalers, motion vectors and Reflex*. *Preset*: Performance, Balanced, Quality (what a new settings file
+  has) and Ultra (200%) set the render resolution, MSAA (off for Performance, which had FXAA
+  until it was taken out), anisotropic filtering and HD textures together; nothing is stored for
+  a preset, the settings that match one show it, and any other mix shows as Custom.
   *Graphics card*: by the name Vulkan gives it; unnamed, or named and not there, a discrete
   card before a built-in one, as before.
 - **What the window is sent** (`gpu.rs`, `pick_format`): 8 bits a channel by default
@@ -2364,12 +2501,16 @@ With no upscaler the default picture is drawn as before.
     signature, and both were drawn without the kit. No crash, and the title drawn in each.
   - With HDR the picture the kits are given is the signal over the headroom, not linear light:
     they take it as a perceptual picture within 0 to 1, as without HDR.
-- **Menus**: *Upscaler* (Off and each fetched kit's) and *Upscaler quality* (a list: Native,
-  Quality, Balanced, Performance, Ultra performance: the game drawn 1, 1.5, 1.7, 2 and 3 times
-  smaller across and down; the list says only the names, at the player's asking) on the Graphics page,
-  in the launcher and the F2 menu (`crates/look/src/settings.rs`, `Kits`); while one is on,
-  Internal resolution and MSAA are greyed, as the upscaler sets both. In the game a change of
-  quality takes effect at once (the render target is made again at its new size, and the
+- **Menus**: *Upscaler* (Off, FSR, and XeSS and DLSS where their kits were fetched) and, while one
+  is on, *Render resolution*: a list of the share of the window's size drawn, each with its size
+  (Native 100%, Quality 67%, Balanced 59%, Performance 50%, Ultra performance 33%: the game drawn
+  1, 1.5, 1.7, 2 and 3 times smaller across and down; and Your own, a slider from 33% to 100%),
+  on the Graphics page, in the launcher and the F2 menu (`crates/look/src/settings.rs`,
+  `resolution_rows`, `Kits`). While one is on there is no MSAA row, as the upscaler is the
+  anti-aliasing; the render resolution without one is kept for when it is off. (Until pull
+  request 46 the list said the quality names alone, at the player's asking; on 19 December the
+  player kept the pull request's list.) In the game a change of
+  render resolution takes effect at once (the render target is made again at its new size, and the
   upscaler starts its pictures over; `Renderer::set_upscale_quality`); a change of upscaler
   at the next start, as each kit is part of how the graphics card was set up (its device
   extensions, and Streamline's own swapchain functions), and the page says so. The quality
@@ -2469,8 +2610,9 @@ With no upscaler the default picture is drawn as before.
   each two the game draws, so the screen shows twice as many: 60 drawn, 120 shown.
   - It needs an upscaler of its maker's kit or one it takes, as it uses what the upscaler is
     given (depth, motion vectors, jitter, camera): FSR's with the FSR or XeSS upscaler, DLSS's
-    with DLSS. Without one, or with another, the row is greyed with a note and the game is shown
-    without it. FaceShip's own frame interpolation is off while it is at work (one or the other).
+    with DLSS. Without an upscaler the row is not shown (unless one is already chosen, so that it
+    can be put back to Off); with another upscaler it shows a note and the game is shown without
+    it. FaceShip's own frame interpolation is off while it is at work (one or the other).
   - It is handed what the upscaler's kit read (`Upscale::record`'s `then`): the copies, or the
     render target's own depth and motion vectors where the kit reads them in place
     (`Upscale::copied`: the picture drawn from the top left, not with DLSS), with the size drawn.
@@ -4242,9 +4384,10 @@ overrides.
   (read on a thread of its own, then every texture decided afresh at a frame's start, so a
   frame's textures all come from one pack), dumping textures started or stopped, HD textures
   switched off and on again in a game that started with them (the same: every texture decided
-  afresh at the next frame, with the pack's copies or without), the upscaler's quality, and
+  afresh at the next frame, with the pack's copies or without), the render resolution, and
   in a headset the VR settings as before. And, 400 ms after the last change to them (and
-  once no mouse button holds a slider), the monitor, the resolution and the refresh rate
+  once no mouse button holds a slider), the monitor, the window size and the screen mode (size
+  and refresh rate)
   (`App::place`): a framed window takes the new size in the middle of the chosen monitor, a
   borderless one covers that monitor, and a fullscreen one switches that monitor to the new
   mode, the desktop's mode going back on a monitor it leaves; the swapchain follows the
@@ -4721,7 +4864,7 @@ does, the Windows code is kept as it was and Linux has a branch of its own:
   game's. On Windows it is cpal on WASAPI, as before.
 - **Gamepads** (`crates/input/src/sdl.rs`): XInput is Windows', so on Linux every pad is read
   through SDL (motion, touchpad and vibration where the pad has them). The launcher reads pads
-  through the same SDL reader (`launcher/src/pads.rs`, over `sb4_input::SdlPads`), so that building needs no libudev and no pkg-config; gilrs is Windows' and macOS' only.
+  through the same SDL reader (`launcher/src/pads.rs`, over `sb4_input::SdlPads`), so that building needs no libudev and no pkg-config. (Since 19 Dec Windows' launcher reads them that way too, beside XInput, and falls back to gilrs only without `SDL3.dll`; macOS' reads them through gilrs.)
 - **Upscaler kits**: DLSS, ray reconstruction and frame generation through Streamline, FSR 3 and
   XeSS are Windows programs. `kit_program` gives none on Linux, so their rows are not shown, and a
   settings file from Windows that names one is drawn without it, with a note saying why. The
@@ -5461,6 +5604,24 @@ and for a second player a remote alone on channel 1 (see *Co-Star Mode*).
   the game is not ended with it, so a launcher gone behind the game is not seen.) The game reads these pads
   through SDL. Its gilrs fallback, used only where `SDL3.dll` is missing, has the same bug and
   cannot be guarded the same way: the game's panic hook ends it on any panic.
+  *A DualSense was not seen by the launcher (19 Dec).* On the user's PC a DualSense on USB
+  (`VID_054C&PID_0CE6`) was listed by none of Windows.Gaming.Input's lists, so gilrs, which
+  reads them on Windows, never had it, plugged in before the launcher started or after (3 s and
+  10 s of waiting; `RawGameController.RawGameControllers` was empty too). The game's SDL reader,
+  run as the game runs it, listed it at once as "DualSense Wireless Controller" (a PlayStation
+  pad), lost it when it was pulled out and had it back, buttons and all, when it was plugged in
+  again. So the launcher on Windows now reads its gamepads as the game does: XInput's and SDL's
+  (`launcher/src/pads.rs`, the logic Linux' launcher has used since PR 44, over
+  `sb4_input::XInputPads` and `SdlPads`), with `SDL3.dll` looked for beside the launcher and then
+  in the game program's folder, where `sb4 build` puts it (`Sdl::new_also_in`; always by its whole
+  path). gilrs reads them only where neither has the library, or where SDL will not start, and
+  the launcher's log says so. The game and the launcher now both name every pad that connects or
+  goes (`[input] gamepad connected through SDL: …`, `… through XInput: …`, `[input] gamepad gone:
+  …`), which is in `game.log` for the game. Both programs then hold the pad open at once, as on
+  Linux; Windows lets them. A launcher left open holds the game folder's `SDL3.dll` open, so a
+  build that brings a newer SDL while it runs keeps the old one, with a note, until the next.
+  Plugging in was tried with a probe of the launcher's own code; the launcher's window with the
+  pad in hand, by the user.
 - **The device in use** (`device.rs`): the one touched last, where a touch is something done
   on purpose: a key or mouse button, a pad's button, a trigger past 30%, a stick past half way.
   Moving the mouse is not one, nor a stick resting off centre. Another device takes over only
@@ -6421,7 +6582,7 @@ left shows that, an action with nothing bound a question mark.
   which works beside the lean.
 - **Distance** from the screen is fixed; the game uses it little.
 - **PlayStation pads on real hardware**: read through SDL when `SDL3.dll` is beside the
-  program, else through gilrs as the launcher reads them, and told from Xbox pads by Sony's
+  program, else through gilrs (as the launcher reads them, too, without `SDL3.dll`), and told from Xbox pads by Sony's
   vendor id (or SDL's own word); not tried with a pad in hand. Without SDL they do not rumble
   and their motion sensors and touchpad are not read (see *Motion and touchpad*).
 - **Switch controllers** are read the same way and have their own names and prompts (see

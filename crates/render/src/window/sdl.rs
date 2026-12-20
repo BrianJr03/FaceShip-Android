@@ -630,7 +630,9 @@ fn handle(event: &Event, user: u32) {
         event::WINDOW_ENTER_FULLSCREEN | event::WINDOW_LEAVE_FULLSCREEN => {
             let entered = kind == event::WINDOW_ENTER_FULLSCREEN;
             with_app(|app| {
-                if !entered {
+                // (Moving a borderless window to another monitor leaves fullscreen and enters it
+                // again, both told after it is done: what it covers stays, unless it is still out.)
+                if !entered && unsafe { (api().get_window_flags)(app.platform.window) } & FULLSCREEN == 0 {
                     app.covers = None;
                 }
                 if !UNSEEN.with(|u| u.get()) {

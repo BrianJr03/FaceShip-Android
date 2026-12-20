@@ -435,7 +435,7 @@ pub use sb4_look::ui::Nav;
 
 #[cfg(any(windows, target_os = "macos"))]
 /// The gamepads, through gilrs.
-pub struct Pads {
+pub struct GilrsPads {
     gilrs: Option<Gilrs>,
     active: Option<GamepadId>,
     /// Something bindable the player just did, waiting to be taken by a capture prompt.
@@ -449,7 +449,7 @@ pub struct Pads {
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-impl Default for Pads {
+impl Default for GilrsPads {
     fn default() -> Self {
         Self::new()
     }
@@ -484,7 +484,7 @@ const REOPEN_AFTER: f64 = 2.0;
 /// gives no event, and pads already there when gilrs starts are on both lists.) The launcher has
 /// no panic hook that ends it, so the panic is caught here. That gilrs is not used again, its two
 /// lists of pads being of different lengths by then: it is started anew (see
-/// `Pads::poll_events`), and lists the pad as it starts.
+/// `GilrsPads::poll_events`), and lists the pad as it starts.
 #[cfg(any(windows, target_os = "macos"))]
 fn drain<E>(mut next: impl FnMut() -> Option<E>, mut take: impl FnMut(E)) -> bool {
     loop {
@@ -497,13 +497,13 @@ fn drain<E>(mut next: impl FnMut() -> Option<E>, mut take: impl FnMut(E)) -> boo
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-impl Pads {
-    pub fn new() -> Pads {
+impl GilrsPads {
+    pub fn new() -> GilrsPads {
         let gilrs = open_gilrs();
         let active = gilrs
             .as_ref()
             .and_then(|g| g.gamepads().next().map(|(id, _)| id));
-        Pads {
+        GilrsPads {
             gilrs,
             active,
             pressed: None,
@@ -520,9 +520,16 @@ impl Pads {
 
     /// Drains pending gamepad events. Call once per frame, with the time in seconds.
     pub fn poll(&mut self, now: f64) {
-        if self.gilrs.is_none() && self.reopen_at.is_some_and(|at| now >= at) {
-            self.gilrs = open_gilrs();
-            self.reopen_at = self.gilrs.is_none().then_some(now + REOPEN_AFTER);
+        if self.gilrs.is_none() {
+            match self.reopen_at {
+                // (Not opened at the start: tried again in a while, as after it stopped.)
+                None => self.reopen_at = Some(now + REOPEN_AFTER),
+                Some(at) if now >= at => {
+                    self.gilrs = open_gilrs();
+                    self.reopen_at = self.gilrs.is_none().then_some(now + REOPEN_AFTER);
+                }
+                Some(_) => {}
+            }
         }
         self.poll_events(now);
         // Keep the queue short if nothing is reading it.
@@ -607,38 +614,38 @@ impl Pads {
 
 #[cfg(any(windows, target_os = "macos"))]
 /// The settings screen's binding prompt takes its presses from here.
-impl sb4_look::settings::PadPresses for Pads {
+impl sb4_look::settings::PadPresses for GilrsPads {
     fn clear_pressed(&mut self) {
-        Pads::clear_pressed(self);
+        GilrsPads::clear_pressed(self);
     }
 
     fn take_pressed(&mut self) -> Option<GamepadBind> {
-        Pads::take_pressed(self)
+        GilrsPads::take_pressed(self)
     }
 }
 
 #[cfg(any(windows, target_os = "macos"))]
 /// The Controls page shows this gamepad.
-impl sb4_look::settings::Pad for Pads {
+impl sb4_look::settings::Pad for GilrsPads {
     fn name(&self) -> Option<String> {
-        Pads::name(self)
+        GilrsPads::name(self)
     }
 
     fn kind(&self) -> sb4_settings::PadKind {
-        Pads::kind(self)
+        GilrsPads::kind(self)
     }
 
     fn stick(&self, left: bool) -> (f32, f32) {
-        Pads::stick(self, left)
+        GilrsPads::stick(self, left)
     }
 
     fn is_held(&self, bind: GamepadBind, threshold: f32) -> bool {
-        Pads::is_held(self, bind, threshold)
+        GilrsPads::is_held(self, bind, threshold)
     }
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-impl Pads {
+impl GilrsPads {
 
     /// Forgets any press that happened before a capture prompt opened.
     pub fn clear_pressed(&mut self) {
@@ -712,6 +719,173 @@ impl Pads {
                 pad.value(unmap_axis(axis)) * direction.sign() >= threshold.max(0.05)
             }
         }
+    }
+}
+
+/// The launcher's gamepads on macOS: gilrs's.
+#[cfg(target_os = "macos")]
+pub type Pads = GilrsPads;
+
+/// The launcher's gamepads on Windows. Where SDL's library is beside the launcher or beside the
+/// game (a build puts it beside the game), XInput's and SDL's, read as the game reads them
+/// (`crate::pads`): gilrs reads what Windows.Gaming.Input lists, and that left a DualSense on USB
+/// out altogether, while SDL read it at once (19 Dec). Elsewhere gilrs's, as before, which also
+/// takes over where SDL's library loads but SDL will not start.
+#[cfg(windows)]
+pub enum Pads {
+    Sdl(crate::pads::Pads),
+    /// gilrs's, and, while it reads them for want of SDL's library, when and where that is
+    /// looked for again (a game built while the launcher is open brings it).
+    Gilrs(GilrsPads, Option<LookAgain>),
+}
+
+/// When SDL's library is looked for again, and the game's folder it is looked for in.
+#[cfg(windows)]
+pub struct LookAgain {
+    at: f64,
+    folder: Option<std::path::PathBuf>,
+}
+
+/// How long gilrs reads the gamepads before SDL's library is looked for again, in seconds.
+#[cfg(windows)]
+const LOOK_AGAIN_AFTER: f64 = 5.0;
+
+/// The same call on either kind of [`Pads`].
+#[cfg(windows)]
+macro_rules! either {
+    ($pads:expr, $each:ident => $call:expr) => {
+        match $pads {
+            Pads::Sdl($each) => $call,
+            Pads::Gilrs($each, _) => $call,
+        }
+    };
+}
+
+#[cfg(windows)]
+impl Default for Pads {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(windows)]
+impl Pads {
+    /// With SDL's library where it is beside the launcher's own program only.
+    pub fn new() -> Pads {
+        Pads::with(crate::pads::Pads::open(None), None)
+    }
+
+    /// With SDL's library beside the launcher or beside `game_exe`, the game's program.
+    pub fn for_game(game_exe: &std::path::Path) -> Pads {
+        let folder = game_exe.parent().filter(|folder| !folder.as_os_str().is_empty());
+        let folder = folder.map(|folder| std::path::absolute(folder).unwrap_or_else(|_| folder.to_path_buf()));
+        Pads::with(crate::pads::Pads::open(folder.as_deref()), folder)
+    }
+
+    /// SDL's gamepads if its library was found (in `folder` too, if given), else gilrs's until it is.
+    fn with(sdl: Result<crate::pads::Pads, String>, folder: Option<std::path::PathBuf>) -> Pads {
+        match sdl {
+            Ok(pads) => Pads::Sdl(pads),
+            Err(why) => Pads::without_sdl(&why, Some(LookAgain { at: LOOK_AGAIN_AFTER, folder })),
+        }
+    }
+
+    fn without_sdl(why: &str, again: Option<LookAgain>) -> Pads {
+        eprintln!("[launcher] {why}: gamepads are read through gilrs, which may not see a PlayStation pad");
+        Pads::Gilrs(GilrsPads::new(), again)
+    }
+
+    /// Reads the gamepads. Call once per frame, with the time in seconds.
+    pub fn poll(&mut self, now: f64) {
+        match self {
+            // SDL that would not start is not tried again.
+            Pads::Sdl(pads) => {
+                if let Some(why) = pads.failed() {
+                    *self = Pads::without_sdl(&why, None);
+                }
+            }
+            Pads::Gilrs(_, Some(again)) if now >= again.at => match crate::pads::Pads::open(again.folder.as_deref()) {
+                Ok(pads) => {
+                    eprintln!("[launcher] SDL's library is there now: gamepads are read as the game reads them");
+                    *self = Pads::Sdl(pads);
+                }
+                Err(_) => again.at = now + LOOK_AGAIN_AFTER,
+            },
+            Pads::Gilrs(..) => {}
+        }
+        either!(self, pads => pads.poll(now))
+    }
+
+    /// The menu moves made since the last call.
+    pub fn take_nav(&mut self) -> Vec<Nav> {
+        either!(self, pads => pads.take_nav())
+    }
+
+    /// Takes the most recent button press or stick push, if there was one since the last call.
+    pub fn take_pressed(&mut self) -> Option<GamepadBind> {
+        either!(self, pads => pads.take_pressed())
+    }
+
+    /// Forgets any press that happened before a capture prompt opened.
+    pub fn clear_pressed(&mut self) {
+        either!(self, pads => pads.clear_pressed())
+    }
+
+    /// Name of the gamepad in use, if one is connected.
+    pub fn name(&self) -> Option<String> {
+        either!(self, pads => pads.name())
+    }
+
+    /// What kind of gamepad the one in use is (an Xbox pad's, with none connected).
+    pub fn kind(&self) -> sb4_settings::PadKind {
+        either!(self, pads => pads.kind())
+    }
+
+    /// The gamepad in use as the game's device tracking takes one (see `GilrsPads::connected`).
+    pub fn connected(&self) -> Vec<sb4_input::Connected> {
+        either!(self, pads => pads.connected())
+    }
+
+    /// Position of the left (`true`) or right stick, each axis in -1.0..1.0, up positive.
+    pub fn stick(&self, left: bool) -> (f32, f32) {
+        either!(self, pads => pads.stick(left))
+    }
+
+    /// True while the input of `bind` is held past `threshold`.
+    pub fn is_held(&self, bind: GamepadBind, threshold: f32) -> bool {
+        either!(self, pads => pads.is_held(bind, threshold))
+    }
+}
+
+/// The settings screen's binding prompt takes its presses from here.
+#[cfg(windows)]
+impl sb4_look::settings::PadPresses for Pads {
+    fn clear_pressed(&mut self) {
+        Pads::clear_pressed(self);
+    }
+
+    fn take_pressed(&mut self) -> Option<GamepadBind> {
+        Pads::take_pressed(self)
+    }
+}
+
+/// The Controls page shows this gamepad.
+#[cfg(windows)]
+impl sb4_look::settings::Pad for Pads {
+    fn name(&self) -> Option<String> {
+        Pads::name(self)
+    }
+
+    fn kind(&self) -> sb4_settings::PadKind {
+        Pads::kind(self)
+    }
+
+    fn stick(&self, left: bool) -> (f32, f32) {
+        Pads::stick(self, left)
+    }
+
+    fn is_held(&self, bind: GamepadBind, threshold: f32) -> bool {
+        Pads::is_held(self, bind, threshold)
     }
 }
 
@@ -801,7 +975,7 @@ mod tests {
     #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn gilrs_that_failed_to_start_again_is_tried_later() {
-        let mut pads = Pads::new();
+        let mut pads = GilrsPads::new();
         let starts = pads.gilrs.is_some();
         pads.gilrs = None;
         pads.reopen_at = Some(10.0);
@@ -811,6 +985,29 @@ mod tests {
         // Where gilrs starts here at all, it does now; where not, it is tried again later.
         assert_eq!(pads.gilrs.is_some(), starts);
         assert_eq!(pads.reopen_at, (!starts).then_some(10.0 + REOPEN_AFTER));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sdl_s_library_missing_is_looked_for_again_now_and_then() {
+        // A folder with no SDL3.dll in it (nor is there one beside the tests' program).
+        let folder = std::env::temp_dir().join(format!("sb4-no-sdl-{}", std::process::id()));
+        let mut pads = Pads::Gilrs(GilrsPads::new(), Some(LookAgain { at: 10.0, folder: Some(folder.clone()) }));
+        let again_at = |pads: &Pads| match pads {
+            Pads::Gilrs(_, again) => again.as_ref().map(|again| again.at),
+            Pads::Sdl(_) => panic!("no SDL library here"),
+        };
+        pads.poll(9.0);
+        assert_eq!(again_at(&pads), Some(10.0), "not before its time");
+        pads.poll(10.0);
+        assert_eq!(again_at(&pads), Some(10.0 + LOOK_AGAIN_AFTER), "still missing: later again");
+        // gilrs taken for SDL that would not start is kept.
+        let mut kept = Pads::Gilrs(GilrsPads::new(), None);
+        kept.poll(100.0);
+        assert_eq!(again_at(&kept), None);
+        // Made from scratch with no library to be found, it reads through gilrs and looks again.
+        let made = Pads::for_game(&folder.join("sb4-game.exe"));
+        assert_eq!(again_at(&made), Some(LOOK_AGAIN_AFTER));
     }
 
     #[test]

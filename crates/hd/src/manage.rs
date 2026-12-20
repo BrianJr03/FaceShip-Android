@@ -678,8 +678,15 @@ mod tests {
     /// A script that prints what `sb4-hd-pack missing` does, as a program of this system.
     fn fake_missing(dir: &Path, line: &str, exit: i32) -> PathBuf {
         let path = dir.join(if cfg!(windows) { "fake-missing.cmd" } else { "fake-missing.sh" });
-        let text = if cfg!(windows) { format!("@echo off\r\necho {line}\r\nexit /b {exit}\r\n") } else { format!("echo '{line}'\nexit {exit}\n") };
+        let text = if cfg!(windows) { format!("@echo off\r\necho {line}\r\nexit /b {exit}\r\n") } else { format!("#!/bin/sh\necho '{line}'\nexit {exit}\n") };
         std::fs::write(&path, text).unwrap();
+        // (Elsewhere a script runs as a program only with its first line naming its shell and
+        // with leave to run.)
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         path
     }
 

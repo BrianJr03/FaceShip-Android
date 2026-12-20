@@ -1223,7 +1223,10 @@ impl CommandStream {
         if index_count == 0 {
             return;
         }
-        let within_one = coordinates_within_one(&self.frame.vertices[base as usize * VERTEX_SIZE..]);
+        // (Only a cut-out asks it, as `emit_draw` decides from these same registers: every vertex
+        // looked over for nothing, else.)
+        let cutout = self.bp[bp::BLEND_MODE] & 1 == 0 && cuts_out(self.bp[bp::ALPHA_TEST]);
+        let within_one = if cutout { coordinates_within_one(&self.frame.vertices[base as usize * VERTEX_SIZE..]) } else { 0 };
         self.emit_draw(mem, topology, first_index, index_count, 0, base as usize, within_one);
     }
 

@@ -435,6 +435,11 @@ struct DrawJobs {
     /// Not blended with a draw of the frame before: it is new, or jumped (a spin turns by more
     /// than is blended), and what it looked like there says nothing about how it looks now.
     alone: bool,
+    /// It flies on its own, where the camera's movement (nor its turn alone, as a sky's) does not
+    /// take it: a drop of lava, a fireball (see [`Between::shown_blocks`]). Not one alone, whose
+    /// movement is not known: smoke that grows and drifts slowly is, and is best moved with what
+    /// is behind it.
+    own: bool,
 }
 
 /// How a later frame's draws pair with the frame before's: work out once per pair of frames,
@@ -703,6 +708,23 @@ fn translation(m: &Rows) -> [f32; 3] {
     [m[0][3], m[1][3], m[2][3]]
 }
 
+/// Whether a draw that `a` placed is put by `b` where neither the camera's `motion` nor its turn
+/// alone (a sky's, which goes with the eye) takes it: off by more than a hundredth of how far off
+/// it is (and a unit), about twelve of the window's pixels in a thousand across. (What turns or
+/// grows where it is, as a volcano's plume of smoke, is not: marked, it was taken from the picture
+/// drawn between Ray Reconstruction's, whose own it is not quite, and flickered.)
+fn moves_alone(motion: &Motion, a: &Rows, b: &Rows) -> bool {
+    let turn = Motion(motion.0.map(|mut row| {
+        row[3] = 0.0;
+        row
+    }));
+    let off = |placed: Rows| {
+        let (t, u) = (translation(&placed), translation(b));
+        length([u[0] - t[0], u[1] - t[1], u[2] - t[2]]) > 0.01 * length(u) + 1.0
+    };
+    off(motion.apply(a)) && off(turn.apply(a))
+}
+
 /// Whether a draw went from matrix `a` to `b` in one frame by moving, rather than being put
 /// somewhere else.
 fn continuous(a: &Rows, b: &Rows) -> bool {
@@ -863,7 +885,13 @@ impl View {
             return None;
         }
         let &(motion, before, after, _) = shown.unwrap_or(most);
-        let others = found.iter().filter(|(votes, s)| votes.1 >= CAMERA_MIN_AGREEING && (s.1, s.2) == (before, after) && !s.0.agrees(&motion));
+        // Not one that turns further than a draw may turn and be blended: a character turned right
+        // round (Mario skidding round) is put in its new place, not squashed flat on the way there
+        // as its matrices blended through the turn would be.
+        let blendable = |m: &Motion| m.turn_cos() >= f64::from(MIN_TURN_COS);
+        let others = found
+            .iter()
+            .filter(|(votes, s)| votes.1 >= CAMERA_MIN_AGREEING && (s.1, s.2) == (before, after) && !s.0.agrees(&motion) && blendable(&s.0));
         let others = others.map(|(_, s)| s.0).take(OTHER_MOTIONS).collect();
         Some(View { motion, others, before, after })
     }
@@ -1015,6 +1043,7 @@ impl Pairing {
                         lights: job(Kind::Lights, ba.lights, bb.lights, 0, 0),
                         xf_regs: job(Kind::XfRegs, ba.xf_regs, bb.xf_regs, 0, 0),
                         alone: false,
+                        own: in_view(a, da, false) && moves_alone(&motion, &ma, &mb),
                     };
                     continue;
                 }
@@ -1029,12 +1058,15 @@ impl Pairing {
             if *motion != Motion::STILL && in_view(b, db, true) {
                 // Nothing of the frame before to blend its texture matrices with.
                 let keep_rows = kept_rows(b, db, b, db);
-                let job = *alone.entry((bb.matrices, keep_rows)).or_insert_with(|| {
+                let mut undone = || {
                     let at = pairing.undone.len() as u32;
                     undo(&motion.reversed(), block(&b.consts, bb.matrices, MATRIX_WORDS)?, &mut pairing.undone);
                     pairing.jobs.push(Job { kind: Kind::Matrices, a: From::Undone(at), b: bb.matrices, keep_rows, turned: 0 });
                     Some(pairing.jobs.len() as u32 - 1)
-                });
+                };
+                // (Those sharing matrices share the camera's movement undone; one that goes with
+                // a movement of its own has its own.)
+                let job = if goes_with.contains_key(&j) { undone() } else { *alone.entry((bb.matrices, keep_rows)).or_insert_with(undone) };
                 pairing.draws[j].matrices = job;
             }
         }
@@ -1190,13 +1222,16 @@ impl Between<'_> {
     /// For motion vectors: each command's blocks in the picture shown before, into `out`. Where
     /// that was of the frame before, a draw that is on its own was not where its blocks say (it
     /// is drawn at its new place from the first picture on): [`Blocks::motion`] is 1 for it.
+    ///
+    /// [`Blocks::motion`] has bit 1 too for a draw that moves on its own ([`DrawJobs::own`]):
+    /// what is seen through or added on keeps the motion of what it is over, and so it is told
+    /// apart, to be taken from the picture drawn where it is now (`motion_out` in `uber.wgsl`).
     pub fn shown_blocks(&self, out: &mut Vec<Blocks>) {
         let skip = if self.t.is_some() { self.pairing.words() } else { 0 };
         self.pairing.blocks_after(self.current, skip, out);
-        if self.shown.is_some_and(|shown| shown <= 0.0) {
-            for (blocks, draw) in out.iter_mut().zip(&self.pairing.draws) {
-                blocks.motion = u32::from(draw.alone);
-            }
+        let first = self.shown.is_some_and(|shown| shown <= 0.0);
+        for (blocks, draw) in out.iter_mut().zip(&self.pairing.draws) {
+            blocks.motion = u32::from(first && draw.alone) | u32::from(draw.own) << 1;
         }
     }
 }
@@ -1409,6 +1444,32 @@ pub(crate) mod tests {
         f
     }
 
+    #[test]
+    fn what_the_camera_takes_along_does_not_move_on_its_own_and_a_drop_of_lava_does() {
+        // The camera turned 5° about the up axis and came 30 units closer.
+        let (c, s) = (5f64.to_radians().cos(), 5f64.to_radians().sin());
+        let camera = Motion([[c, 0.0, s, 0.0], [0.0, 1.0, 0.0, 0.0], [-s, 0.0, c, 30.0]]);
+        let at = |x: f32, y: f32, z: f32| -> Rows { [[1.0, 0.0, 0.0, x], [0.0, 1.0, 0.0, y], [0.0, 0.0, 1.0, z]] };
+        // A rock 800 units off, standing still: where the camera's movement puts it.
+        let rock = at(100.0, -50.0, -800.0);
+        assert!(!moves_alone(&camera, &rock, &camera.apply(&rock)));
+        // The sky, which goes with the eye: its turn alone.
+        let sky = at(0.0, 0.0, 0.0);
+        let turn = Motion([[c, 0.0, s, 0.0], [0.0, 1.0, 0.0, 0.0], [-s, 0.0, c, 0.0]]);
+        assert!(!moves_alone(&camera, &sky, &turn.apply(&sky)));
+        // A drop of lava flying up 20 units a frame.
+        let mut flown = camera.apply(&rock);
+        flown[1][3] += 20.0;
+        assert!(moves_alone(&camera, &rock, &flown));
+        // Not a plume of smoke that grows where it is.
+        let mut grown = camera.apply(&rock);
+        for row in &mut grown {
+            for v in &mut row[..3] {
+                *v *= 1.1;
+            }
+        }
+        assert!(!moves_alone(&camera, &rock, &grown));
+    }
     /// A model drawn in many parts is one thing: however many, it is not taken for the camera.
     #[test]
     fn a_character_of_many_parts_is_not_the_camera() {
@@ -2068,6 +2129,60 @@ pub(crate) mod tests {
                 blend_rows(&mut old, x, y, keep, t);
                 blend_block::<MATRIX_WORDS, 4>(&mut new, x, y, keep, 0, t);
                 assert_eq!(old, new, "keep {keep:#x}, t {t}");
+            }
+        }
+    }
+
+    /// Each draw's own matrix in `b` when drawn at `t`.
+    fn rows_at(p: &Pairing, a: &Frame, b: &Frame, t: f32) -> Vec<Rows> {
+        let (mut extra, mut blocks) = (Vec::new(), Vec::new());
+        p.blend(a, b, t, &mut extra, &mut blocks);
+        let consts: Vec<u32> = b.consts.iter().chain(&extra).copied().collect();
+        let at = |bl: &Blocks, r: usize, c: usize| f32::from_bits(consts[bl.matrices as usize + r * 4 + c]);
+        blocks.iter().map(|bl| std::array::from_fn(|r| std::array::from_fn(|c| at(bl, r, c)))).collect()
+    }
+
+    fn determinant(m: &Rows) -> f32 {
+        m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+            + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
+    }
+
+    /// A character that turns right round from one frame to the next (Mario skidding round, or
+    /// turning to a wall he slides down) is not squashed flat on the way there, in any of its
+    /// parts: so large a turn is not a movement that a group of its parts goes with.
+    #[test]
+    fn a_character_turned_right_round_is_not_squashed_flat() {
+        // Three parts on one matrix (its body), and two alike placed off it (its hands), turned
+        // about its middle, 500 ahead.
+        let hands = [[25.0, 10.0], [-20.0, 30.0]];
+        let posed = |degrees: f32| -> Frame {
+            let mut things = scenery();
+            things.extend((0..3).map(|n| (0x900 + n, 7, [0.0, -500.0])));
+            things.extend(hands.iter().map(|_| (0x980, 7, [0.0, -500.0])));
+            let mut f = seen(&camera(0.0, 0.0, 0.0), &things);
+            let (s, c) = degrees.to_radians().sin_cos();
+            let first = scenery().len();
+            let at: Vec<usize> = f.commands.iter().map(|command| if let Command::Draw(d) = command { d.blocks.matrices as usize } else { 0 }).collect();
+            for (n, &start) in at.iter().enumerate().skip(first) {
+                let off = if n >= first + 3 { hands[n - first - 3] } else { [0.0, 0.0] };
+                let place = [c * off[0] + s * off[1], -s * off[0] + c * off[1] - 500.0];
+                let rows: Rows = [[c, 0.0, s, place[0]], [0.0, 1.0, 0.0, 0.0], [-s, 0.0, c, place[1]]];
+                for (r, row) in rows.iter().enumerate() {
+                    for (k, v) in row.iter().enumerate() {
+                        f.consts[start + r * 4 + k] = v.to_bits();
+                    }
+                }
+            }
+            f
+        };
+        for degrees in [120.0, 150.0, 180.0] {
+            let (a, b) = (posed(0.0), posed(degrees));
+            let p = Pairing::new(&a, &b, None);
+            assert_eq!(p.camera, Some(Motion::STILL), "{degrees}");
+            for t in [0.25, 0.5, 0.75] {
+                for (n, rows) in rows_at(&p, &a, &b, t).iter().enumerate().skip(scenery().len()) {
+                    assert!(determinant(rows) > 0.9, "{degrees}° at {t}: draw {n} is {rows:?}");
+                }
             }
         }
     }

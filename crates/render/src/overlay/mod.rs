@@ -181,7 +181,13 @@ impl Overlay {
         if frame.page.is_none() {
             self.menu_scales = [None; 2];
         }
-        self.menu = frame.page;
+        // (Nothing can draw it: none is held as shown.)
+        self.menu = frame.page.filter(|_| !self.painter_failed);
+    }
+
+    /// The settings menu could not be drawn (see `poll_menu`), and will not be.
+    pub fn menu_failed(&self) -> bool {
+        self.painter_failed
     }
 
     /// The settings menu is open and can be drawn.
@@ -463,7 +469,6 @@ impl Overlay {
 
 impl Drawer {
     fn new(gpu: &Gpu, alloc: &mut Allocator, art: Art, setup: vk::CommandBuffer) -> Result<Drawer> {
-        let d = &gpu.device;
         let extent = vk::Extent2D { width: ATLAS_SIZE, height: ATLAS_SIZE };
         let atlas = gpu.create_image(
             alloc,
@@ -473,6 +478,31 @@ impl Drawer {
             vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST,
             vk::ImageAspectFlags::COLOR,
         )?;
+        // What is made from here on goes into the drawer as it is made (none until then): a step
+        // that fails lets go of what was made before it.
+        let mut drawer = Drawer {
+            art,
+            atlas,
+            sampler: vk::Sampler::null(),
+            set_layout: vk::DescriptorSetLayout::null(),
+            layout: vk::PipelineLayout::null(),
+            shader: vk::ShaderModule::null(),
+            pipelines: Vec::new(),
+            instances: Vec::new(),
+        };
+        match drawer.finish(gpu, setup) {
+            Ok(()) => Ok(drawer),
+            Err(e) => {
+                drawer.destroy(gpu, alloc);
+                Err(e)
+            }
+        }
+    }
+
+    /// The rest of [`Drawer::new`]: the atlas filled, and what draws with it.
+    fn finish(&mut self, gpu: &Gpu, setup: vk::CommandBuffer) -> Result<()> {
+        let d = &gpu.device;
+        let (art, atlas) = (&self.art, &self.atlas);
         let total: usize = art.mips.iter().map(Vec::len).sum();
         let mut staging = gpu.create_host_buffer(total as u64, vk::BufferUsageFlags::TRANSFER_SRC)?;
         let mut regions = Vec::new();
@@ -499,7 +529,7 @@ impl Drawer {
         gpu.destroy_host_buffer(&mut staging);
         upload?;
 
-        let sampler = unsafe {
+        self.sampler = unsafe {
             d.create_sampler(
                 &vk::SamplerCreateInfo::default()
                     .mag_filter(vk::Filter::LINEAR)
@@ -517,7 +547,7 @@ impl Drawer {
             vk::DescriptorSetLayoutBinding::default().binding(n).descriptor_type(kind).descriptor_count(1).stage_flags(vk::ShaderStageFlags::FRAGMENT)
         };
         let bindings = [binding(0, vk::DescriptorType::SAMPLED_IMAGE), binding(1, vk::DescriptorType::SAMPLER)];
-        let set_layout = unsafe {
+        self.set_layout = unsafe {
             d.create_descriptor_set_layout(
                 &vk::DescriptorSetLayoutCreateInfo::default().flags(vk::DescriptorSetLayoutCreateFlags::PUSH_DESCRIPTOR_KHR).bindings(&bindings),
                 None,
@@ -525,17 +555,16 @@ impl Drawer {
         }
         .map_err(|e| format!("create overlay descriptor set layout: {e}"))?;
         let ranges = [vk::PushConstantRange::default().stage_flags(vk::ShaderStageFlags::VERTEX).size(8)];
-        let set_layouts = [set_layout];
-        let layout = unsafe { d.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&set_layouts).push_constant_ranges(&ranges), None) }
+        let set_layouts = [self.set_layout];
+        self.layout = unsafe { d.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&set_layouts).push_constant_ranges(&ranges), None) }
             .map_err(|e| format!("create overlay pipeline layout: {e}"))?;
         let code = ash::util::read_spv(&mut std::io::Cursor::new(SHADER)).map_err(|e| format!("read overlay shader: {e}"))?;
-        let shader = unsafe { d.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&code), None) }
+        self.shader = unsafe { d.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&code), None) }
             .map_err(|e| format!("create overlay shader module: {e}"))?;
-        let mut instances = Vec::new();
         for _ in 0..crate::renderer::FRAMES_IN_FLIGHT {
-            instances.push(gpu.create_host_buffer((MAX_INSTANCES * std::mem::size_of::<Instance>()) as u64, vk::BufferUsageFlags::VERTEX_BUFFER)?);
+            self.instances.push(gpu.create_host_buffer((MAX_INSTANCES * std::mem::size_of::<Instance>()) as u64, vk::BufferUsageFlags::VERTEX_BUFFER)?);
         }
-        Ok(Drawer { art, atlas, sampler, set_layout, layout, shader, pipelines: Vec::new(), instances })
+        Ok(())
     }
 
     fn pipeline(&mut self, gpu: &Gpu, format: vk::Format) -> Result<vk::Pipeline> {

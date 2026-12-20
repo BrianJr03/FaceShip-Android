@@ -105,9 +105,19 @@ impl State {
             self.go(Screen::Home, cx.time);
             return;
         }
-        // The cursor stays on the same line when the menu gains or loses one.
+        // The cursor stays on the same line when the menu gains or loses one: on what it was on
+        // when last drawn, unless it was moved since (on coming back to the page, say).
+        if let Some((on, at)) = self.updates_on
+            && *self.cursor() == at
+            && let Some(now) = acts.iter().position(|act| *act as u8 == on)
+        {
+            *self.cursor() = now;
+        }
         *self.cursor() = (*self.cursor()).min(back);
-        if let Some(picked) = self.screen_menu(ui, cx, l, "updates_menu", &items, nav) {
+        let picked = self.screen_menu(ui, cx, l, "updates_menu", &items, nav);
+        let at = (*self.cursor()).min(back);
+        self.updates_on = Some((acts[at] as u8, at));
+        if let Some(picked) = picked {
             match acts[picked] {
                 Act::Check => self.updates.want_check = true,
                 Act::Install => self.updates.want_install = true,

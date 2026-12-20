@@ -14,6 +14,7 @@ mod presence;
 mod remote;
 mod removed;
 mod second_player;
+mod shadow_swap;
 mod text;
 mod vr_pointer;
 mod warp;
@@ -1074,6 +1075,7 @@ impl sb4_render::MenuHost for MenuHost {
             widescreen::set_hud_at_edges(after.display.hud == sb4_settings::HudPlacement::Edges);
         }
         widescreen::set_path_tracing(after.graphics.path_tracing);
+        shadow_swap::set_on(after.graphics.path_tracing && after.graphics.path_tracing_jump_shadow);
         let sound = |s: &sb4_settings::Settings| (s.audio.master_volume, s.audio.effects_volume, s.audio.output_device.clone());
         if sound(after) != sound(before) {
             self.sound.apply(&after.audio);
@@ -1492,6 +1494,12 @@ fn write_mod_memory(mem: Mem) -> usize {
     let mut written = 0;
     for patch in patches {
         let len = patch.value.len().max(patch.original.len()) as u32;
+        // A search for nothing would find the start of memory, and a patch of nothing changes
+        // nothing: either is a mod written wrong.
+        if patch.search && (patch.original.is_empty() || patch.value.is_empty()) {
+            eprintln!("[mods] not applied: {}: a memory patch that searches for {}", patch.from, if patch.original.is_empty() { "nothing" } else { "bytes and puts nothing there" });
+            continue;
+        }
         let at = if patch.search {
             let look = patch.original.as_slice();
             let all = mem.bytes(MEM1.0, MEM1.1).unwrap_or_default();
@@ -1893,6 +1901,7 @@ fn main() -> ExitCode {
         None
     } else {
         widescreen::set_path_tracing(settings.graphics.path_tracing);
+        shadow_swap::set_on(settings.graphics.path_tracing && settings.graphics.path_tracing_jump_shadow);
         let render_options = sb4_render::Options {
             title: "FaceShip".into(),
             settings: sb4_render::Settings {

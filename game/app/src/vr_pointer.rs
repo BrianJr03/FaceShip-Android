@@ -165,8 +165,13 @@ pub(crate) enum SeenIn {
 }
 
 fn mark(c: &Cpu, mark: u32) {
+    mark_in(c, MARK_REGISTER, mark);
+}
+
+/// Marks what is drawn from now on by `mark` in BP register `register` (one Flipper does not have).
+pub(crate) fn mark_in(c: &Cpu, register: u32, mark: u32) {
     c.mem.w8(PIPE, LOAD_BP);
-    c.mem.w32(PIPE, MARK_REGISTER << 24 | mark);
+    c.mem.w32(PIPE, register << 24 | mark);
 }
 
 /// `StarPointerLayout::draw`: the game's own, the first player's marked in VR's views all round.

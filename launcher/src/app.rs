@@ -640,11 +640,18 @@ impl LauncherApp {
             .map_or(1, |d| d.as_nanos() as u64)
             | 1;
 
+        // (Windows: SDL's library is looked for beside the game's program too, where a build
+        // puts it.)
+        #[cfg(windows)]
+        let pads = Pads::for_game(&state.game_exe);
+        #[cfg(not(windows))]
+        let pads = Pads::new();
+
         Some(LauncherApp {
             state,
             theme,
             audio,
-            pads: Pads::new(),
+            pads,
             device: sb4_input::device::Tracker::default(),
             options,
             last_hovered: None,
@@ -2142,14 +2149,21 @@ fn build_game_command(
 /// The options of a run with a window (see `main.rs`) that take a value, and whether that
 /// value names a file or folder: a restarted launcher, started in its own folder, would
 /// otherwise look for it there.
-const VALUE_OPTIONS: [(&str, bool); 12] = [
+const VALUE_OPTIONS: [(&str, bool); 19] = [
     ("--settings", true),
     ("--screenshot", true),
     ("--nand", true),
     ("--dolphin", true),
     ("--import-save", true),
+    ("--frame-log", true),
     ("--page", false),
     ("--updates-state", false),
+    ("--hd-state", false),
+    ("--mods-state", false),
+    ("--version-state", false),
+    ("--start", false),
+    ("--tour", false),
+    ("--game-arg", false),
     ("--open-list", false),
     ("--save-list", false),
     ("--size", false),
@@ -2340,8 +2354,12 @@ impl eframe::App for LauncherApp {
         } else {
             Vec::new()
         };
-        // The press that answers a binding prompt is the binding, and nothing else.
+        // The press that answers a binding prompt is the binding, and nothing else. (Not one made
+        // in another window: the gamepads are read in the background too, as the game plays.)
         let binding = self.state.capture.is_some();
+        if !focused {
+            self.pads.clear_pressed();
+        }
         self.state.update_capture(now, &held, &mut self.pads);
         // The hints show the buttons of the device in use, or those the prompt setting names.
         if focused {
@@ -2993,5 +3011,10 @@ mod tests {
         // An option left without its value is passed on as it is.
         let args = ["--play", "--nand"].map(std::ffi::OsString::from);
         assert_eq!(whole_paths(args.clone().into_iter()), args);
+        // The frame log's file too; and what is given on to the game, whatever it says, is not read
+        // as the launcher's own.
+        let args = ["--frame-log", "log.txt", "--game-arg", "--settings", "--play"].map(std::ffi::OsString::from);
+        let out = whole_paths(args.clone().into_iter());
+        assert_eq!(out, [args[0].clone(), whole("log.txt"), args[2].clone(), args[3].clone(), args[4].clone()]);
     }
 }

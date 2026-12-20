@@ -653,6 +653,10 @@ impl Menu {
             renderer.set_menu(frame);
             self.stale = true;
         }
+        // One the renderer cannot draw closes, and lets go of the game.
+        if self.menu.is_open() && renderer.menu_failed() {
+            self.menu.cannot_show();
+        }
         // Opened by itself (both sticks held long enough, or its look was read at last): it
         // works on the settings as they are now, before anything in it is changed.
         if !was_open && self.menu.is_open() {

@@ -434,6 +434,7 @@ impl Session {
     pub fn controls(&mut self, frame: &Frame, screen: &Screen, rumble: bool) -> Reading {
         if !self.focused {
             self.controls.rumble(&self.session, false);
+            self.controls.release();
             return Reading::default();
         }
         self.controls.rumble(&self.session, rumble);

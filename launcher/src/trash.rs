@@ -86,14 +86,46 @@ mod platform {
     use std::path::{Path, PathBuf};
 
     /// Into the desktop's Trash (freedesktop.org's), where the file managers show it and can
-    /// put it back.
+    /// put it back. What is on another drive than the home folder (an SD card, a games drive)
+    /// goes into that drive's own, at its top, as the spec has it: it cannot be moved across.
     pub fn to_bin(path: &Path) -> io::Result<()> {
         let data = std::env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
             .ok_or_else(|| io::Error::other("no home folder"))?;
-        super::to_free_desktop_trash(&data.join("Trash"), path, &deletion_date())
+        match super::to_free_desktop_trash(&data.join("Trash"), path, &deletion_date(), None) {
+            Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {
+                // SAFETY: `getuid` has no preconditions and cannot fail.
+                let uid = unsafe { libc::getuid() };
+                let top = drive_top(path)?;
+                let trash = top.join(format!(".Trash-{uid}"));
+                {
+                    use std::os::unix::fs::DirBuilderExt;
+                    match std::fs::DirBuilder::new().mode(0o700).create(&trash) {
+                        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+                        _ => {}
+                    }
+                }
+                super::to_free_desktop_trash(&trash, path, &deletion_date(), Some(&top))
+            }
+            other => other,
+        }
+    }
+
+    /// The top folder of the drive `path` is on: the last folder up from it on the same device.
+    fn drive_top(path: &Path) -> io::Result<PathBuf> {
+        use std::os::unix::fs::MetadataExt;
+        let whole = std::path::absolute(path)?;
+        let mut top = whole.parent().ok_or_else(|| io::Error::other("no folder"))?.to_path_buf();
+        let device = std::fs::metadata(&top)?.dev();
+        while let Some(up) = top.parent() {
+            if std::fs::metadata(up)?.dev() != device {
+                break;
+            }
+            top = up.to_path_buf();
+        }
+        Ok(top)
     }
 
     /// Now, as the Trash's notes write it (local time, `YYYY-MM-DDThh:mm:ss`).
@@ -129,13 +161,18 @@ fn free_name(folder: &Path, path: &Path) -> io::Result<PathBuf> {
 }
 
 /// Moves `path` into the freedesktop.org Trash at `trash` (`files` and `info` in it), with the
-/// note of where it was and when (`date`) that puts it back.
+/// note of where it was and when (`date`) that puts it back. `top`: the top folder of the drive
+/// whose own Trash it is, which the note says where it was from (the spec has file managers
+/// read a whole path only in the home folder's).
 #[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
-fn to_free_desktop_trash(trash: &Path, path: &Path, date: &str) -> io::Result<()> {
+fn to_free_desktop_trash(trash: &Path, path: &Path, date: &str, top: Option<&Path>) -> io::Result<()> {
     let (files, info) = (trash.join("files"), trash.join("info"));
     std::fs::create_dir_all(&files)?;
     std::fs::create_dir_all(&info)?;
-    let whole = std::path::absolute(path)?;
+    let mut whole = std::path::absolute(path)?;
+    if let Some(from_top) = top.and_then(|top| whole.strip_prefix(top).ok()) {
+        whole = from_top.to_path_buf();
+    }
     // A name free in both `files` and `info` (a note left of something gone keeps its name);
     // the note first, made so that no other one has its name (as the spec asks); the folder
     // follows it.
@@ -195,7 +232,7 @@ mod tests {
             let one = dir.join("mods").join("My Mod");
             std::fs::create_dir_all(one.join("riivolution")).unwrap();
             std::fs::write(one.join("riivolution/mod.xml"), format!("{round}")).unwrap();
-            to_free_desktop_trash(&trash, &one, "2026-12-18T20:00:00").unwrap();
+            to_free_desktop_trash(&trash, &one, "2026-12-18T20:00:00", None).unwrap();
             assert!(!one.exists());
             // The second gets a name of its own beside the first.
             let name = if round == 1 { "My Mod".to_string() } else { "My Mod 2".to_string() };
@@ -207,9 +244,17 @@ mod tests {
         std::fs::write(trash.join("info/Old Mod.trashinfo"), "[Trash Info]\n").unwrap();
         let old = dir.join("mods").join("Old Mod");
         std::fs::create_dir_all(&old).unwrap();
-        to_free_desktop_trash(&trash, &old, "2026-12-18T20:00:00").unwrap();
+        to_free_desktop_trash(&trash, &old, "2026-12-18T20:00:00", None).unwrap();
         assert!(trash.join("files/Old Mod 2").is_dir() && trash.join("info/Old Mod 2.trashinfo").is_file());
         assert!(!trash.join("files/Old Mod").exists());
+        // In a drive's own Trash, where it was from the drive's top.
+        let drive = dir.join(".Trash-1000");
+        let third = dir.join("mods").join("Third");
+        std::fs::create_dir_all(&third).unwrap();
+        to_free_desktop_trash(&drive, &third, "2026-12-18T20:00:00", Some(&dir)).unwrap();
+        let note = std::fs::read_to_string(drive.join("info/Third.trashinfo")).unwrap();
+        let from_top = escaped(&Path::new("mods").join("Third").to_string_lossy());
+        assert!(note.starts_with(&format!("[Trash Info]\nPath={from_top}\n")), "{note}");
         assert!(to_bin(&dir.join("mods/none")).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }

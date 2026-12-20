@@ -437,12 +437,17 @@ pub fn hle_shadow_edge(c: &mut Cpu) {
         fn_80063f20(c);
         mem.w32(PIPE, color);
     };
+    // (Marked, with the light traced: see `shadow_swap`.)
+    let marked = crate::shadow_swap::mark_shadow_picture(c);
     (c.r[3], c.r[4], c.r[5]) = (TRIANGLE_FAN, 0, corners + 2);
     fn_805cc730(c);
     vertex(c, centre[0], centre[1], middle);
     for i in 0..=corners {
         let (sin, cos) = (std::f32::consts::TAU * i as f32 / corners as f32).sin_cos();
         vertex(c, centre[0] - across * cos, centre[1] + radius * sin, rim);
+    }
+    if marked {
+        crate::shadow_swap::unmark(c);
     }
 }
 

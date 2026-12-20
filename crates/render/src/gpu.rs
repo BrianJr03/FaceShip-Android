@@ -259,9 +259,18 @@ fn create_host_buffer(device: &ash::Device, memory: &vk::PhysicalDeviceMemoryPro
             }
         },
     };
-    unsafe { device.bind_buffer_memory(buffer, memory, 0) }.map_err(vk_err("bind buffer memory"))?;
-    let ptr = unsafe { device.map_memory(memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty()) }.map_err(vk_err("map buffer memory"))? as *mut u8;
-    Ok(HostBuffer { buffer, memory, size, ptr })
+    let bound = unsafe { device.bind_buffer_memory(buffer, memory, 0) }.map_err(vk_err("bind buffer memory"));
+    let mapped = bound.and_then(|()| unsafe { device.map_memory(memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty()) }.map_err(vk_err("map buffer memory")));
+    match mapped {
+        Ok(ptr) => Ok(HostBuffer { buffer, memory, size, ptr: ptr as *mut u8 }),
+        Err(e) => {
+            unsafe {
+                device.destroy_buffer(buffer, None);
+                device.free_memory(memory, None);
+            }
+            Err(e)
+        }
+    }
 }
 
 fn destroy_host_buffer(device: &ash::Device, b: &mut HostBuffer) {
@@ -1449,7 +1458,15 @@ impl Gpu {
         sb4_perf::milestone("Vulkan instance made");
         let surface_fn = ash::khr::surface::Instance::new(&entry, &instance);
         // (Moved by the kit's own surface where there is one: see below.)
-        let mut surface = window.make_surface(&entry, &instance)?;
+        let mut surface = match window.make_surface(&entry, &instance) {
+            Ok(surface) => surface,
+            Err(e) => {
+                unsafe { instance.destroy_instance(None) };
+                return Err(e);
+            }
+        };
+        // Until the device is made, a step that fails lets go of the instance and the surface.
+        let unmade = Unmade { instance: instance.clone(), surface_fn: surface_fn.clone(), surface };
 
         // Pick a Vulkan 1.3 device that can present to the window, preferring a discrete GPU;
         // in VR, the one the headset is on.
@@ -1798,6 +1815,7 @@ impl Gpu {
             Some(host) => host.create_device(&entry, &instance, physical, &info)?,
             None => unsafe { instance.create_device(physical, &info, None) }.map_err(vk_err("create Vulkan device"))?,
         };
+        std::mem::forget(unmade);
         let queue = unsafe { device.get_device_queue(queue_family, 0) };
         let fg_queues = fg_picked.map(|[present, acquire]| {
             let get = |(f, q): (u32, u32)| (f, unsafe { device.get_device_queue(f, q) });
@@ -2374,10 +2392,25 @@ impl Gpu {
             .sharing_mode(vk::SharingMode::EXCLUSIVE);
         let buffer = unsafe { self.device.create_buffer(&info, None) }.map_err(vk_err("create buffer"))?;
         let req = unsafe { self.device.get_buffer_memory_requirements(buffer) };
-        let type_index = self.memory_type(req.memory_type_bits, vk::MemoryPropertyFlags::DEVICE_LOCAL).ok_or("no device-local memory type")?;
-        let alloc = vk::MemoryAllocateInfo::default().allocation_size(req.size).memory_type_index(type_index);
-        let memory = unsafe { self.device.allocate_memory(&alloc, None) }.map_err(vk_err("allocate geometry memory"))?;
-        unsafe { self.device.bind_buffer_memory(buffer, memory, 0) }.map_err(vk_err("bind geometry memory"))?;
+        // (What was made before a step that fails is let go of.)
+        let memory = self.memory_type(req.memory_type_bits, vk::MemoryPropertyFlags::DEVICE_LOCAL).ok_or_else(|| "no device-local memory type".to_string()).and_then(|type_index| {
+            let alloc = vk::MemoryAllocateInfo::default().allocation_size(req.size).memory_type_index(type_index);
+            unsafe { self.device.allocate_memory(&alloc, None) }.map_err(vk_err("allocate geometry memory"))
+        });
+        let memory = match memory {
+            Ok(memory) => memory,
+            Err(e) => {
+                unsafe { self.device.destroy_buffer(buffer, None) };
+                return Err(e);
+            }
+        };
+        if let Err(e) = unsafe { self.device.bind_buffer_memory(buffer, memory, 0) }.map_err(vk_err("bind geometry memory")) {
+            unsafe {
+                self.device.destroy_buffer(buffer, None);
+                self.device.free_memory(memory, None);
+            }
+            return Err(e);
+        }
         Ok(Arena { buffer, memory, bytes: req.size, units, free: vec![(0, units)] })
     }
 
@@ -2494,6 +2527,23 @@ impl Gpu {
             return;
         }
         unsafe { self.surface_fn.destroy_surface(surface, None) }
+    }
+}
+
+/// The instance and the window's surface while the device is not made yet: let go of if a step
+/// of making it fails (see [`Gpu::new`]), kept (forgotten) once it is made.
+struct Unmade {
+    instance: ash::Instance,
+    surface_fn: ash::khr::surface::Instance,
+    surface: vk::SurfaceKHR,
+}
+
+impl Drop for Unmade {
+    fn drop(&mut self) {
+        unsafe {
+            self.surface_fn.destroy_surface(self.surface, None);
+            self.instance.destroy_instance(None);
+        }
     }
 }
 

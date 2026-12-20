@@ -3,6 +3,12 @@
 //! development files and pkg-config to build. A Steam Deck has neither, and building must need
 //! nothing from the system.
 //!
+//! On Windows too, where SDL's library (`SDL3.dll`) is beside the launcher or beside the game (a
+//! build puts it beside the game): XInput's gamepads and SDL's, read as the game reads them. gilrs
+//! reads there what Windows.Gaming.Input lists, and that left a DualSense on USB out altogether,
+//! plugged in before the launcher started or after, while SDL read it at once (19 Dec). Without
+//! the library, gilrs reads them as before (`capture.rs`).
+//!
 //! What the launcher does with a gamepad is the same as with gilrs: a button pressed becomes a menu
 //! move (the d-pad, A, B) and a binding for the capture prompt, a stick pushed past the threshold
 //! after being at rest becomes one too, the pad touched last is the one the Controls page shows and
@@ -10,7 +16,8 @@
 //! [`Connected`], as the game reads it, so it is the same pad with the same names and kinds.
 //!
 //! The logic is in [`Watch`], which takes the list of connected gamepads as it is each frame and
-//! is tested on every system; `Pads`, which asks SDL for that list, is for Linux.
+//! is tested on every system; `Pads`, which asks SDL (and on Windows XInput) for that list, is for
+//! Linux and Windows.
 
 use crate::capture::{AXIS_BIND_THRESHOLD, AXIS_REST_THRESHOLD, Nav};
 use sb4_input::{Connected, Pad};
@@ -28,7 +35,7 @@ const MENU: [(PadButton, Nav); 6] = [
 
 /// What the gamepads did, frame by frame.
 #[derive(Default)]
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 pub struct Watch {
     /// The gamepads as they were the frame before, by name.
     before: Vec<(String, Pad)>,
@@ -44,7 +51,7 @@ pub struct Watch {
     nav: Vec<Nav>,
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 impl Watch {
     pub fn new() -> Watch {
         Watch { rested: [true; 6], ..Watch::default() }
@@ -135,10 +142,12 @@ impl Watch {
     }
 }
 
-/// The gamepads, through SDL 3.
-#[cfg(target_os = "linux")]
+/// The gamepads, through SDL 3 (and on Windows XInput's, which SDL leaves to XInput).
+#[cfg(any(target_os = "linux", windows))]
 pub struct Pads {
     sdl: Option<sb4_input::SdlPads>,
+    #[cfg(windows)]
+    xinput: sb4_input::XInputPads,
     watch: Watch,
 }
 
@@ -149,10 +158,11 @@ impl Default for Pads {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 impl Pads {
     /// Without an SDL 3 there are no gamepads in the launcher: the keyboard and mouse do all it
     /// needs, and the game says what is missing.
+    #[cfg(target_os = "linux")]
     pub fn new() -> Pads {
         let sdl = match sb4_input::SdlPads::new() {
             Ok(sdl) => Some(sdl),
@@ -164,6 +174,23 @@ impl Pads {
         Pads { sdl, watch: Watch::new() }
     }
 
+    /// Windows: XInput's gamepads and SDL's, with SDL's library beside the launcher or in
+    /// `game_folder` (the game's own); or why not, where it is in neither (gilrs reads them then).
+    #[cfg(windows)]
+    pub fn open(game_folder: Option<&std::path::Path>) -> Result<Pads, String> {
+        let sdl = match game_folder {
+            Some(folder) => sb4_input::SdlPads::new_also_in(folder),
+            None => sb4_input::SdlPads::new(),
+        }?;
+        Ok(Pads { sdl: Some(sdl), xinput: sb4_input::XInputPads::new(), watch: Watch::new() })
+    }
+
+    /// Windows: SDL's library loaded but SDL would not start, and why (gilrs takes over then).
+    #[cfg(windows)]
+    pub fn failed(&self) -> Option<String> {
+        self.sdl.as_ref().and_then(sb4_input::SdlPads::failed)
+    }
+
     /// The menu moves made since the last call.
     pub fn take_nav(&mut self) -> Vec<Nav> {
         self.watch.take_nav()
@@ -173,6 +200,8 @@ impl Pads {
     pub fn poll(&mut self, _now: f64) {
         let Some(sdl) = &self.sdl else { return };
         let mut list = Vec::new();
+        #[cfg(windows)]
+        self.xinput.read(&mut list);
         sdl.peek(&mut list);
         self.watch.update(list);
     }

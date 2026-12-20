@@ -114,6 +114,17 @@ fn a_discord_that_restarts_is_found_again_and_given_the_latest() {
 }
 
 #[test]
+fn a_discord_that_restarts_is_told_again_with_nothing_new_asked() {
+    let n = name("k");
+    let standin = Standin::start(&n, Mode::Normal);
+    let presence = Presence::start_with("1", Some(n), fast()).unwrap();
+    presence.set(Some(activity("still", "")));
+    assert!(standin.wait(5.0, |_| !sets(&standin).is_empty()));
+    standin.kick();
+    assert!(standin.wait(8.0, |_| standin.connections() >= 2 && sets(&standin).iter().filter(|s| s.contains("still")).count() >= 2));
+}
+
+#[test]
 fn a_discord_that_starts_later_is_found_and_none_at_all_is_quiet() {
     let n = name("g");
     let presence = Presence::start_with("1", Some(n.clone()), fast()).unwrap();

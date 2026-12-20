@@ -176,7 +176,7 @@ fn local(utc: Stamp) -> Stamp {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 fn local(utc: Stamp) -> Stamp {
     // SAFETY: `tm` is plain data that the calls fill in; the time zone is the process's own.
     unsafe {
@@ -201,11 +201,6 @@ fn local(utc: Stamp) -> Stamp {
             second: to.tm_sec as u32,
         }
     }
-}
-
-#[cfg(not(any(windows, target_os = "macos")))]
-fn local(utc: Stamp) -> Stamp {
-    utc
 }
 
 // ---------------------------------------------------------------------------------------------

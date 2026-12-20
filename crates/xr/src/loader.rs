@@ -220,7 +220,7 @@ fn available_runtimes() -> Vec<PathBuf> {
 const SERVERS: [Server; 3] = [
     Server { process: "wivrn-server", setting: VrServer::WiVRn, name: "WiVRn", up: 1, file: "share/openxr/1/" },
     Server { process: "monado-service", setting: VrServer::Monado, name: "Monado", up: 1, file: "share/openxr/1/" },
-    Server { process: "vrserver", setting: VrServer::SteamVr, name: "SteamVR", up: 3, file: "steamxr_linux64.json" },
+    Server { process: "vrserver", setting: VrServer::SteamVr, name: "SteamVR", up: 2, file: "steamxr_linux64.json" },
 ];
 
 #[cfg(not(windows))]
@@ -271,11 +271,7 @@ fn running_servers() -> Vec<(VrServer, u32)> {
 #[cfg(not(windows))]
 fn server_manifest(pid: u32, s: &Server) -> Option<PathBuf> {
     let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
-    let mut dir = exe.as_path();
-    for _ in 0..=s.up {
-        dir = dir.parent()?;
-    }
-    let mut dir = dir.to_path_buf();
+    let mut dir = server_folder(&exe, s.up)?.to_path_buf();
     if let Ok(rest) = dir.strip_prefix("/app") {
         let info = std::fs::read_to_string(format!("/proc/{pid}/root/.flatpak-info")).ok();
         if let Some(app) = info.as_deref().and_then(|i| i.lines().find_map(|l| l.strip_prefix("app-path="))) {
@@ -290,6 +286,16 @@ fn server_manifest(pid: u32, s: &Server) -> Option<PathBuf> {
     let mut manifests: Vec<PathBuf> = std::fs::read_dir(&at).ok()?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json")).collect();
     manifests.sort();
     manifests.into_iter().next()
+}
+
+/// The folder `up` folders up from the one a server's program `exe` is in.
+#[cfg(not(windows))]
+fn server_folder(exe: &Path, up: usize) -> Option<&Path> {
+    let mut dir = exe.parent()?;
+    for _ in 0..up {
+        dir = dir.parent()?;
+    }
+    Some(dir)
 }
 
 /// Where the library a manifest names is: as given if absolute, beside the manifest if it has
@@ -460,6 +466,22 @@ fn negotiate_with(negotiate: Negotiate, name: &str) -> Result<sys::pfn::GetInsta
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_servers_manifest_is_looked_for_where_it_installs_it() {
+        let at = |process: &str, exe: &str| {
+            let s = SERVERS.iter().find(|s| s.process == process).unwrap();
+            server_folder(Path::new(exe), s.up).map(|dir| dir.join(s.file.trim_end_matches('/')))
+        };
+        assert_eq!(at("wivrn-server", "/usr/bin/wivrn-server"), Some(PathBuf::from("/usr/share/openxr/1")));
+        assert_eq!(at("monado-service", "/usr/local/bin/monado-service"), Some(PathBuf::from("/usr/local/share/openxr/1")));
+        assert_eq!(
+            at("vrserver", "/home/deck/.local/share/Steam/steamapps/common/SteamVR/bin/linux64/vrserver"),
+            Some(PathBuf::from("/home/deck/.local/share/Steam/steamapps/common/SteamVR/steamxr_linux64.json"))
+        );
+        assert_eq!(at("vrserver", "/vrserver"), None);
+    }
 
     #[test]
     fn reads_a_runtime_manifest() {

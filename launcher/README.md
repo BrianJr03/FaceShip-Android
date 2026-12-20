@@ -44,7 +44,7 @@ movements never pile sounds up.
 |---|---|---|
 | Home | Play, Game Files, Settings, Music, Mods, Check for Updates, Quit | None: a glass plate at the bottom right with Installed or what is missing, and the music playing |
 | Game Files | Game Folder, Disc Image, Common Key, Reload Look, Import Save, Save Options, Back | The three paths with Browse and Clear, what was read from the game, and "Save data": where the save is, when it was last written, its three files and its backups (on the two save items it comes first) |
-| Settings | Display, Graphics, Audio, Controls, VR, Back | That page's settings, ending in "Reset This Page". Graphics has "FPS counter": Off, On (a frame-rate counter in the game's own lettering) or Dev (a panel with frame times, 1% lows, a graph, CPU, GPU and memory use); F3 in the game switches |
+| Settings | Display, Graphics, Audio, Controls, VR, Back | That page's settings, ending in "Reset This Page". Display has "FPS counter" (under Frame rate): Off, On (a frame-rate counter in the game's own lettering) or Dev (a panel with frame times, 1% lows, a graph, CPU, GPU and memory use); F3 in the game switches |
 | Music | Shuffle, Music on/off, Back | The soundtrack in album order, each title the game has a recording of |
 | Mods | Installed, GameBanana, Open Mods Folder, Back | Installed: each folder in `mods/` beside the settings file with an On/Off switch (`[game] mods`, read by the game at its next start). GameBanana: the game's mods there, each with its picture, author, kind, likes, views and date, and Install; a click on a mod opens its page (pictures, description, files, credits). Install downloads the mod's file (zip, 7z or rar; only one GameBanana's scan calls clean, from its hosts, with its MD5), unpacks it and installs it, turned on |
 | Updates | Check Now, Update Now, Check at Start, Install by Itself, Follow, HD Texture Pack, HD Pack, NVIDIA DLSS, Back | The version installed, the state of updating, the three settings, and what an update builds |
@@ -80,9 +80,10 @@ page's "Test effects" row with its "Play a Sound" button is left out there, wher
 own sound is the test.
 
 What the running game can change takes effect at once: the frame-rate cap, vsync, frame
-interpolation, the FPS counter, internal resolution, anisotropic and texture filtering, HUD
+interpolation, the FPS counter, the render resolution, anisotropic and texture filtering, HUD
 placement, the master, music and effects volume, the output device, and every control setting
-and binding. Window mode, monitor, resolution, refresh rate, aspect ratio, anti-aliasing and HD
+and binding. The monitor, the window size and the screen mode (size and refresh rate) follow a
+moment after the last change. Window mode, aspect ratio, anti-aliasing, the upscaler and HD
 textures apply the next time the game starts, and say so under the option in the game.
 "Launcher music" is the launcher's own and is only saved there.
 

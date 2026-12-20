@@ -25,6 +25,7 @@ use crate::gpu::{Allocator, Gpu, Image, barrier, barriers};
 use crate::fsr3;
 use crate::kits::{self, dlss, ffx, xess};
 use crate::moved::{self, MovedPass};
+use crate::sky_albedo::SkyAlbedoPass;
 use ash::vk;
 use std::path::Path;
 
@@ -81,7 +82,19 @@ impl Backend {
             sb4_settings::Upscaler::Xess => xess::Xess::load(&program).map(Backend::Xess),
             _ => dlss::Dlss::load(&program, dlss_generation).map(|d| Backend::Dlss(std::rc::Rc::new(d))),
         };
-        loaded.inspect_err(|e| eprintln!("[render] {}: {e}: drawn without it", upscaler.label())).ok()
+        match loaded {
+            Ok(backend) => Some(backend),
+            // AMD's library there but not loading (on Linux a C++ runtime or driver it lacks, say):
+            // FSR is the game's own passes then, as where there is none.
+            Err(e) if upscaler == sb4_settings::Upscaler::Fsr => {
+                eprintln!("[render] {}: {e}: the game's own passes instead", upscaler.label());
+                Some(Backend::OwnFsr)
+            }
+            Err(e) => {
+                eprintln!("[render] {}: {e}: drawn without it", upscaler.label());
+                None
+            }
+        }
     }
 
     pub(crate) fn label(&self) -> &'static str {
@@ -313,6 +326,9 @@ pub(crate) struct Job {
     /// Reconstruction denoises it by (albedo, specular albedo, normal and roughness), at the
     /// render target's size (the region `src` in them too). See [`Upscale::denoises`].
     pub guides: Option<[Guide; 3]>,
+    /// What the picture's colour is multiplied by to read the signal (an HDR target holds it
+    /// divided down).
+    pub signal: f32,
 }
 
 /// An image of the path tracer's, as the upscaler is given it (in `GENERAL`, written by compute
@@ -367,9 +383,16 @@ pub(crate) struct Upscale {
     whole: bool,
     between: Option<MovedPass>,
     moved: Option<Image>,
+    /// With DLSS Ray Reconstruction: the pass that gives it the sky's colour as its albedo (see
+    /// [`crate::sky_albedo`]), made with the first guides.
+    sky_albedo: Option<SkyAlbedoPass>,
     /// The depth of the last picture the kit made (`kept_for`: of how much of the image), for what
     /// is in sight now and was hidden then to be told by.
     kept_depth: Option<Image>,
+    /// And its colour as it was drawn, by which those between tell what has changed since.
+    kept_color: Option<Image>,
+    /// And its mask, by which they tell where it had a particle, which has moved on since.
+    kept_mask: Option<Image>,
     kept_for: Option<vk::Extent2D>,
     /// Pictures may be made between the kit's (see [`Upscale::plan`]).
     may: bool,
@@ -429,8 +452,11 @@ impl Upscale {
             dumps_motion: std::env::var_os("SB4_DUMP_MOTION").is_some(),
             whole: true,
             between: None,
+            sky_albedo: None,
             moved: None,
             kept_depth: None,
+            kept_color: None,
+            kept_mask: None,
             kept_for: None,
             may: false,
             every: std::env::var("SB4_UPSCALE_EVERY").ok().and_then(|v| v.trim().parse().ok()).filter(|&n| n > 0),
@@ -576,10 +602,11 @@ impl Upscale {
         Ok(())
     }
 
-    /// Keeps the depth of the picture the kit was just given (`drawn` of it, from the corner), where
-    /// pictures may be made between it and the next: see [`crate::moved`]. `depth` is taken and
-    /// left as the render target's.
-    pub(crate) fn keep_depth(&mut self, gpu: &Gpu, alloc: &mut Allocator, cmd: vk::CommandBuffer, depth: &Image, drawn: vk::Extent2D, garbage: &mut Vec<Image>) {
+    /// Keeps the depth of the picture the kit was just given (`drawn` of it, from the corner), its
+    /// colour and its mask, where pictures may be made between it and the next: see
+    /// [`crate::moved`]. `depth` and `mask` are taken and left as the render target's.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn keep_depth(&mut self, gpu: &Gpu, alloc: &mut Allocator, cmd: vk::CommandBuffer, picture: &Image, depth: &Image, mask: &Image, drawn: vk::Extent2D, garbage: &mut Vec<Image>) {
         use vk::ImageUsageFlags as U;
         self.kept_for = None;
         if !self.may || !self.uses_kit() {
@@ -593,15 +620,55 @@ impl Upscale {
                 Err(_) => return,
             }
         }
-        let Some(kept) = &self.kept_depth else { return };
+        let color = vk::ImageAspectFlags::COLOR;
+        if self.kept_color.as_ref().is_none_or(|k| k.extent != picture.extent || k.format != picture.format) {
+            match gpu.create_image(alloc, picture.format, picture.extent, 1, U::TRANSFER_DST | U::SAMPLED, color) {
+                Ok(made) => garbage.extend(self.kept_color.replace(made)),
+                Err(_) => return,
+            }
+        }
+        if self.kept_mask.as_ref().is_none_or(|k| k.extent != mask.extent || k.format != mask.format) {
+            match gpu.create_image(alloc, mask.format, mask.extent, 1, U::TRANSFER_DST | U::SAMPLED, color) {
+                Ok(made) => garbage.extend(self.kept_mask.replace(made)),
+                Err(_) => return,
+            }
+        }
+        let (Some(kept), Some(kept_color), Some(kept_mask)) = (&self.kept_depth, &self.kept_color, &self.kept_mask) else { return };
         let written = (vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_WRITE);
-        let before = (vk::ImageLayout::UNDEFINED, vk::PipelineStageFlags2::ALL_COMMANDS, vk::AccessFlags2::NONE);
+        let before = (vk::ImageLayout::UNDEFINED, vk::PipelineStageFlags2::ALL_COMMANDS, vk::AccessFlags2::MEMORY_WRITE);
         let read = (vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL, vk::PipelineStageFlags2::FRAGMENT_SHADER, vk::AccessFlags2::SHADER_READ);
         let layers = vk::ImageSubresourceLayers::default().aspect_mask(aspect).layer_count(1);
         let region = vk::ImageCopy::default().src_subresource(layers).dst_subresource(layers).extent(vk::Extent3D { width: drawn.width, height: drawn.height, depth: 1 });
-        barriers(&gpu.device, cmd, &[(depth.image, aspect, DEPTH_ATTACHMENT, SRC_READ), (kept.image, aspect, before, written)]);
-        unsafe { gpu.device.cmd_copy_image(cmd, depth.image, SRC_READ.0, kept.image, written.0, &[region]) };
-        barriers(&gpu.device, cmd, &[(depth.image, aspect, SRC_READ, DEPTH_ATTACHMENT), (kept.image, aspect, written, read)]);
+        let color_layers = vk::ImageSubresourceLayers::default().aspect_mask(color).layer_count(1);
+        let color_region = region.src_subresource(color_layers).dst_subresource(color_layers);
+        // (The picture is left by `record` ready to be copied from.)
+        barriers(
+            &gpu.device,
+            cmd,
+            &[
+                (depth.image, aspect, DEPTH_ATTACHMENT, SRC_READ),
+                (mask.image, color, ATTACHMENT, SRC_READ),
+                (kept.image, aspect, before, written),
+                (kept_color.image, color, before, written),
+                (kept_mask.image, color, before, written),
+            ],
+        );
+        unsafe {
+            gpu.device.cmd_copy_image(cmd, depth.image, SRC_READ.0, kept.image, written.0, &[region]);
+            gpu.device.cmd_copy_image(cmd, picture.image, SRC_READ.0, kept_color.image, written.0, &[color_region]);
+            gpu.device.cmd_copy_image(cmd, mask.image, SRC_READ.0, kept_mask.image, written.0, &[color_region]);
+        }
+        barriers(
+            &gpu.device,
+            cmd,
+            &[
+                (depth.image, aspect, SRC_READ, DEPTH_ATTACHMENT),
+                (mask.image, color, SRC_READ, ATTACHMENT),
+                (kept.image, aspect, written, read),
+                (kept_color.image, color, written, read),
+                (kept_mask.image, color, written, read),
+            ],
+        );
         self.kept_for = Some(drawn);
     }
 
@@ -611,12 +678,16 @@ impl Upscale {
     /// Called outside a render pass, after [`Upscale::fit_between`].
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_between(&self, gpu: &Gpu, cmd: vk::CommandBuffer, picture: &Image, depth: &Image, motion: &MotionTargets, drawn: vk::Extent2D, signal: f32, camera: Camera) {
-        let (Some(pass), Some(last), Some(moved), Some(last_depth)) = (&self.between, &self.output, &self.moved, &self.kept_depth) else { return };
+        let (Some(pass), Some(last), Some(moved), Some(last_depth), Some(last_picture), Some(last_mask)) =
+            (&self.between, &self.output, &self.moved, &self.kept_depth, &self.kept_color, &self.kept_mask)
+        else {
+            return;
+        };
         let color = vk::ImageAspectFlags::COLOR;
         let read = (vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL, vk::PipelineStageFlags2::FRAGMENT_SHADER, vk::AccessFlags2::SHADER_READ);
         let written = (vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT, vk::AccessFlags2::COLOR_ATTACHMENT_WRITE);
         // (The picture moved on before may still be on its way to the window.)
-        let before = (vk::ImageLayout::UNDEFINED, vk::PipelineStageFlags2::ALL_COMMANDS, vk::AccessFlags2::NONE);
+        let before = (vk::ImageLayout::UNDEFINED, vk::PipelineStageFlags2::ALL_COMMANDS, vk::AccessFlags2::MEMORY_WRITE);
         let held = [
             (picture, color, SRC_READ),
             (depth, vk::ImageAspectFlags::DEPTH, DEPTH_ATTACHMENT),
@@ -626,7 +697,7 @@ impl Upscale {
         ];
         let [a, b, c, e, g] = held.map(|(image, aspect, held)| (image.image, aspect, held, read));
         barriers(&gpu.device, cmd, &[a, b, c, e, g, (moved.image, color, before, written)]);
-        pass.record(gpu, cmd, &moved::Inputs { picture, depth, motion: &motion.motion, mask: &motion.reactive, last, last_depth, drawn, signal, camera }, moved);
+        pass.record(gpu, cmd, &moved::Inputs { picture, depth, motion: &motion.motion, mask: &motion.reactive, last, last_depth, last_picture, last_mask, drawn, signal, camera }, moved);
         let [a, b, c, e, g] = held.map(|(image, aspect, held)| (image.image, aspect, read, held));
         barriers(&gpu.device, cmd, &[a, b, c, e, g, (moved.image, color, written, SRC_READ)]);
     }
@@ -682,6 +753,13 @@ impl Upscale {
         self.waits = !settled;
         self.active = !matches!(self.backend, Backend::Stretch) && !larger && settled && self.unfit != Some(sizes);
         let kit = self.uses_kit();
+        if job.guides.is_some() && self.sky_albedo.is_none() {
+            // (Without it, the sky is given as before: white, all of its colour light.)
+            match SkyAlbedoPass::new(&gpu.device) {
+                Ok(pass) => self.sky_albedo = Some(pass),
+                Err(e) => eprintln!("[render] DLSS Ray Reconstruction's sky albedo: {e}"),
+            }
+        }
         let in_format = if kit { kit_format(color_format) } else { color_format };
         let mask_format = if kit { self.backend.mask_format() } else { REACTIVE_FORMAT };
         let mut remade = false;
@@ -890,7 +968,7 @@ impl Upscale {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn record(
         &mut self,
-        d: &ash::Device,
+        gpu: &Gpu,
         cmd: vk::CommandBuffer,
         picture: &Image,
         depth: &Image,
@@ -899,12 +977,13 @@ impl Upscale {
         then: &mut dyn FnMut(ffx::Image, ffx::Image, vk::Extent2D),
     ) {
         let Some(output) = &self.output else { return };
+        let d = &gpu.device;
         let color = vk::ImageAspectFlags::COLOR;
         let depth_aspect = vk::ImageAspectFlags::DEPTH;
         // What was in the inputs and the output is not kept, but the frame before may still be
         // reading them (copies, the kit's passes, the blit, the present pass): written only after that.
         let none = (vk::ImageLayout::UNDEFINED, vk::PipelineStageFlags2::from_raw(vk::PipelineStageFlags2::ALL_TRANSFER.as_raw() | vk::PipelineStageFlags2::COMPUTE_SHADER.as_raw()), vk::AccessFlags2::NONE);
-        let shown = (vk::ImageLayout::UNDEFINED, vk::PipelineStageFlags2::ALL_COMMANDS, vk::AccessFlags2::NONE);
+        let shown = (vk::ImageLayout::UNDEFINED, vk::PipelineStageFlags2::ALL_COMMANDS, vk::AccessFlags2::MEMORY_WRITE);
         let src_read = SRC_READ;
         let dst_write = (vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_WRITE);
         let (attachment, depth_attachment) = (ATTACHMENT, DEPTH_ATTACHMENT);
@@ -987,7 +1066,7 @@ impl Upscale {
             barrier(d, cmd, output.image, color, dst_write, src_read);
         };
         let ready = self.uses_kit() && !(self.denoising && job.guides.is_none());
-        let ran = if ready { self.run_kit(d, cmd, &given, output, job, shown) } else { Err(String::new()) };
+        let ran = if ready { self.run_kit(gpu, cmd, &given, output, job, shown) } else { Err(String::new()) };
         match ran {
             Ok(()) => {
                 // Frame generation reads what the kit read, as the kit left it.
@@ -1051,7 +1130,7 @@ impl Upscale {
     /// recorded but the barriers, the inputs left as they were.
     fn run_kit(
         &self,
-        d: &ash::Device,
+        gpu: &Gpu,
         cmd: vk::CommandBuffer,
         inputs: &[Given; 4],
         output: &Image,
@@ -1059,6 +1138,7 @@ impl Upscale {
         shown: (vk::ImageLayout, vk::PipelineStageFlags2, vk::AccessFlags2),
     ) -> Result<(), String> {
         let (Some(engine), backend) = (&self.engine, &self.backend) else { return Err("not started".into()) };
+        let d = &gpu.device;
         let color = vk::ImageAspectFlags::COLOR;
         let [in_color, in_depth, in_motion, in_reactive] = inputs.each_ref().map(|given| given.image);
         let target = self.kit_output.as_ref().unwrap_or(output);
@@ -1130,7 +1210,14 @@ impl Upscale {
                 let usage = |n: usize, own: vk::ImageUsageFlags| if self.inputs[n].is_some() { INPUT_USAGE } else { own };
                 let out_usage = if self.kit_output.is_some() { KIT_OUTPUT_USAGE } else { INPUT_USAGE | vk::ImageUsageFlags::STORAGE };
                 let guide = |g: &Guide| dlss::Image { image: g.image, view: g.view, format: g.format, extent: g.extent, usage: GUIDE_USAGE };
-                let guides = job.guides.filter(|_| self.denoising).map(|[albedo, specular_albedo, normal_roughness]| dlss::Guides {
+                let guides = job.guides.filter(|_| self.denoising);
+                if let (Some([albedo, specular_albedo, _]), Some(pass)) = (&guides, &self.sky_albedo) {
+                    // The colour starts at the copy's corner, or where the guides' region does.
+                    let color_at = if self.inputs[0].is_some() { vk::Offset2D::default() } else { job.src.offset };
+                    let size = vk::Extent2D { width: self.kit_input.width.min(job.src.extent.width), height: self.kit_input.height.min(job.src.extent.height) };
+                    pass.record(gpu, cmd, in_color, color_at, albedo, specular_albedo, job.src.offset, size, 1.0 / job.signal);
+                }
+                let guides = guides.map(|[albedo, specular_albedo, normal_roughness]| dlss::Guides {
                     albedo: guide(&albedo),
                     specular_albedo: guide(&specular_albedo),
                     normal_roughness: guide(&normal_roughness),
@@ -1183,7 +1270,10 @@ impl Upscale {
         if let Some(pass) = self.between.take() {
             pass.destroy(&gpu.device);
         }
-        let images = std::mem::take(&mut self.inputs).into_iter().flatten().chain(self.output.take()).chain(self.moved.take()).chain(self.kept_depth.take()).chain(self.kit_output.take()).chain(self.exposure.take());
+        if let Some(pass) = self.sky_albedo.take() {
+            pass.destroy(&gpu.device);
+        }
+        let images = std::mem::take(&mut self.inputs).into_iter().flatten().chain(self.output.take()).chain(self.moved.take()).chain(self.kept_depth.take()).chain(self.kept_color.take()).chain(self.kept_mask.take()).chain(self.kit_output.take()).chain(self.exposure.take());
         for image in images {
             gpu.destroy_image(alloc, &image);
         }

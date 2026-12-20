@@ -36,9 +36,11 @@ pub const EFB_HEIGHT: u32 = 528;
 /// The framebuffer lines the picture shows.
 const PICTURE_LINES: u32 = 456;
 /// VR's immersive view: the words of an eye (see `sb4_gx::frame::Blocks::eye`): its matrix, its
-/// lens, the interface's panel, its near plane, and the panel the game's whole view spans (for
-/// the cursor aiming at the world).
-pub const EYE_WORDS: usize = 26;
+/// lens, the interface's panel, its near plane, the panel the game's whole view spans (for the
+/// cursor aiming at the world), the first player's cursor (23–25), and in first person the eye's
+/// place beside the middle in the head's own space (26–28) with a 1 where the panel goes with the
+/// head as it is now (29: see `vr::immersive_eye`).
+pub const EYE_WORDS: usize = 30;
 /// `Blocks::eye`'s bit for a draw of the game's interface, put on the panel; and with it, the
 /// bit for one put on the panel the game's whole view spans instead.
 const EYE_PANEL: u32 = 1 << 31;
@@ -62,6 +64,15 @@ const MARKED_NOT_IN_EYES: u32 = 3;
 /// And, the same kind with a depth of 1, the other way round: what is drawn in the eyes alone
 /// (the gloves on the player's hands, while the window shows Mario's own).
 const MARKED_EYES_ONLY: u32 = 1;
+/// The BP register the game marks Mario's draws by while the light is traced (see the game's
+/// `shadow_swap`): in its low two bits one of his own models ([`MARKED_PLAYER`]), or the draw that
+/// makes the picture of him his shadow is laid from ([`MARKED_PLAYER_SHADOW`]); above them how far
+/// his shadow has gone over from the light traced to the game's own as he is in the air, 0 to
+/// [`PLAYER_AIR_FULL`]. (Nothing is marked with the setting off.)
+const PLAYER_MARK: u32 = 0x6E;
+const MARKED_PLAYER: u32 = 1;
+const MARKED_PLAYER_SHADOW: u32 = 2;
+const PLAYER_AIR_FULL: u32 = 63;
 
 /// Whether a draw marked `mark` (its kind), `depth`, is left out of a VR eye's pass (`eye`) or the
 /// window's.
@@ -191,24 +202,28 @@ const PANE: u8 = 8;
 /// Whether a flat draw is a pane laid over the picture: a quad over all of its viewport, so that
 /// it has no edges but the viewport's, which shows over at least half of the picture.
 fn is_pane(frame: &Frame, draw: &Draw) -> bool {
+    shows_half(draw) && pane_share(frame, draw) > 0.999
+}
+
+/// Whether a draw's viewport, as the scissor leaves it, is at least half of the picture.
+fn shows_half(draw: &Draw) -> bool {
     let [x, y, w, h] = draw.state.viewport.map(f32::from_bits);
     let cut = draw.state.scissor;
     // What the scissor leaves of the viewport, across and down (the framebuffer's own pixels).
     let left = |from: f32, size: f32, cut: i32, cut_size: i32| (from.max(from + size).min((cut + cut_size) as f32) - from.min(from + size).max(cut as f32)).max(0.0);
     let shown = left(x, w, cut.x, cut.width) * left(y, h, cut.y, cut.height);
-    [x, y, w, h].iter().all(|v| v.is_finite()) && shown >= (EFB_WIDTH * PICTURE_LINES / 2) as f32 && pane_share(frame, draw) > 0.999
+    [x, y, w, h].iter().all(|v| v.is_finite()) && shown >= (EFB_WIDTH * PICTURE_LINES / 2) as f32
 }
 
-/// How much of its viewport (0 to 1) a flat draw of a single quad or triangle covers; 0 for any
-/// other draw, and where it cannot be said. (Exact for a quad over all of it, and for an upright
-/// one; other quads that pass the viewport's edges come out a little off, but never whole.)
-fn pane_share(frame: &Frame, draw: &Draw) -> f32 {
+/// The triangles of a flat draw of a single quad or triangle, by where their corners are in its
+/// viewport: -1 to 1 each way where they are in it (as the shader's `eye_position` and
+/// `clip_position` have it; which way is up does not matter here), and further out past its
+/// edges. None for any other draw; none of a triangle with a corner that cannot be said.
+fn pane_triangles(frame: &Frame, draw: &Draw) -> [Option<[[f32; 2]; 3]>; 2] {
     if draw.geometry != 0 || draw.index_count > 6 || draw.topology != Topology::Triangles {
-        return 0.0;
+        return [None; 2];
     }
     let float = |at: u32| frame.consts.get(at as usize).map(|&w| f32::from_bits(w));
-    // Where a vertex is in the viewport, -1 to 1 each way (as the shader's `eye_position` and
-    // `clip_position` have it; which way is up does not matter here).
     let place = |index: u32| -> Option<[f32; 2]> {
         let v = frame.vertices.get(index as usize * VERTEX_SIZE..)?.get(..VERTEX_SIZE)?;
         let at = |i: usize| f32::from_le_bytes([v[i], v[i + 1], v[i + 2], v[i + 3]]);
@@ -218,17 +233,110 @@ fn pane_share(frame: &Frame, draw: &Draw) -> f32 {
             let row = draw.blocks.matrices + (first + axis).min(63) * 4;
             let eye = float(row)? * at(0) + float(row + 1)? * at(4) + float(row + 2)? * at(8) + float(row + 3)?;
             let projection = draw.blocks.xf_regs + 0x20 + 2 * axis;
-            *out = (float(projection)? * eye + float(projection + 1)?).clamp(-1.0, 1.0);
+            *out = float(projection)? * eye + float(projection + 1)?;
         }
         Some(place)
     };
-    let indices = frame.indices.get(draw.first_index as usize..).and_then(|i| i.get(..draw.index_count as usize));
-    let area = indices.unwrap_or(&[]).chunks_exact(3).map(|t| {
-        let (Some(a), Some(b), Some(c)) = (place(t[0]), place(t[1]), place(t[2])) else { return 0.0 };
+    let indices = frame.indices.get(draw.first_index as usize..).and_then(|i| i.get(..draw.index_count as usize)).unwrap_or(&[]);
+    let mut triangles = indices.chunks_exact(3).map(|t| Some([place(t[0])?, place(t[1])?, place(t[2])?]));
+    [triangles.next().flatten(), triangles.next().flatten()]
+}
+
+/// How much of its viewport (0 to 1) a flat draw of a single quad or triangle covers; 0 for any
+/// other draw, and where it cannot be said. (Exact for a quad over all of it, and for an upright
+/// one; other quads that pass the viewport's edges come out a little off, but never whole.)
+fn pane_share(frame: &Frame, draw: &Draw) -> f32 {
+    let area = pane_triangles(frame, draw).into_iter().flatten().map(|t| {
+        let [a, b, c] = t.map(|p| p.map(|v| v.clamp(-1.0, 1.0)));
         ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])).abs() / 2.0
     });
     // (The viewport is 2 by 2. What is not a number covers nothing.)
     (area.sum::<f32>() / 4.0).max(0.0)
+}
+
+/// Which cells of an 8 by 8 grid over its viewport a flat draw of a single quad or triangle
+/// covers the middles of, a bit each (row by row from bit 0); none for any other draw.
+fn pane_cells(frame: &Frame, draw: &Draw) -> u64 {
+    let edge = |p: [f32; 2], q: [f32; 2], r: [f32; 2]| (q[0] - p[0]) * (r[1] - p[1]) - (r[0] - p[0]) * (q[1] - p[1]);
+    let mut cells = 0;
+    for [a, b, c] in pane_triangles(frame, draw).into_iter().flatten() {
+        let area = edge(a, b, c);
+        // (Nothing of one with no area, nor of one that is not a number.)
+        if !(area.abs() > 0.0) {
+            continue;
+        }
+        for cell in 0..64 {
+            let middle = [((cell % 8) as f32 + 0.5) / 4.0 - 1.0, ((cell / 8) as f32 + 0.5) / 4.0 - 1.0];
+            let sides = [edge(b, c, middle), edge(c, a, middle), edge(a, b, middle)];
+            if sides.iter().all(|&s| s * area.signum() >= 0.0) {
+                cells |= 1 << cell;
+            }
+        }
+    }
+    cells
+}
+
+/// The most single quads in a row that a cover is looked for among ([`cover_draws`]).
+const COVER_RUN: usize = 8;
+
+/// VR's immersive view: the interface draws, by the kinds of [`Renderer::interface_kinds`], that
+/// together cover all of a picture that shows the world: a fade, or a wipe made of pieces. They
+/// are drawn over all the eye sees, as the game draws them over all its picture: on the
+/// interface's panel, the world was seen all round it. (At a death the game closes a wipe of
+/// Bowser's face: one quad with the face cut out, and four that fill the rest, out far past the
+/// picture's edges. Not one of them covers it whole, and none is a colour alone.)
+/// A cover is single quads ([`pane_cells`]) over viewports that show at least half the picture,
+/// at most [`COVER_RUN`] of them drawn in a row, each needed for all of it to be covered: not the
+/// interface drawn before or after, such as the cursor over the wipe.
+fn cover_draws(frame: &Frame, kinds: &[u8]) -> Vec<usize> {
+    let mut covers = Vec::new();
+    let mut quads: Vec<(usize, u64)> = Vec::new();
+    let mut world = false;
+    let mut find = |quads: &[(usize, u64)]| {
+        for end in 0..quads.len() {
+            let mut all = 0;
+            for start in (end.saturating_sub(COVER_RUN - 1)..=end).rev() {
+                all |= quads[start].1;
+                if all != u64::MAX {
+                    continue;
+                }
+                let run = &quads[start..=end];
+                for (m, &(i, _)) in run.iter().enumerate() {
+                    let others = run.iter().enumerate().filter(|&(n, _)| n != m).fold(0, |all, (_, q)| all | q.1);
+                    if others != u64::MAX && !covers.contains(&i) {
+                        covers.push(i);
+                    }
+                }
+                break;
+            }
+        }
+    };
+    for (i, command) in frame.commands.iter().enumerate() {
+        match command {
+            Command::Present { .. } => {
+                if world {
+                    find(&quads);
+                }
+                (quads, world) = (Vec::new(), false);
+            }
+            Command::Draw(draw) if draw.state.blend >> 3 & 1 != 0 => {
+                if frame.consts.get(draw.blocks.xf_regs as usize + 0x26) == Some(&0) {
+                    world = true;
+                } else if kinds.get(i).is_some_and(|&k| k != 0) && shows_half(draw) {
+                    let cells = pane_cells(frame, draw);
+                    if cells != 0 {
+                        quads.push((i, cells));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    // (A frame whose last picture is not shown in it.)
+    if world {
+        find(&quads);
+    }
+    covers
 }
 
 /// The game's camera's lens in `frame`: the first four projection words (across: scale and
@@ -262,12 +370,6 @@ fn third_person_words(frame: &Frame) -> Option<[f32; EYE_WORDS]> {
 /// A viewport this large or larger (framebuffer pixels across and down) shows the world (the
 /// shader's `WHOLE_VIEWPORT`).
 const WHOLE_VIEWPORT: [f32; 2] = [600.0, 400.0];
-
-/// VR's immersive view: whether an interface draw of a kind of [`Renderer::interface_kinds`]'s is a
-/// fade: a pane ([`is_pane`]) of a colour alone, blended over the picture.
-fn is_fade(kind: u8, draw: &Draw) -> bool {
-    kind & PANE != 0 && kind & 7 == 2 && draw.textures.iter().all(|t| t.id == 0)
-}
 
 /// The words a row of the interface's coverage has for a render target of `extent`: one for
 /// each two pixels.
@@ -480,6 +582,7 @@ static SHADER_FEW_STAGES: &[u8] = include_bytes!("../shaders/uber_few.spv");
 static COPY_SHADER: &[u8] = include_bytes!("../shaders/copy.spv");
 /// And from `shaders/present.wgsl`.
 static PRESENT_SHADER: &[u8] = include_bytes!("../shaders/present.spv");
+static CLEAR_SHADER: &[u8] = include_bytes!("../shaders/clear.spv");
 
 /// Push constants of the copy shader.
 #[repr(C)]
@@ -1125,6 +1228,10 @@ pub(crate) enum Traced {
     /// showing a copy of the screen (water, ice), given what it reflects alone.
     SeeThrough { lit: bool, reflects: bool },
     Hidden,
+    /// One of the game's shadows of Mario as he is in the air, a darkening, drawn part of the way:
+    /// by `n` of [`PLAYER_AIR_FULL`] (see [`player_shadow`]). The framebuffer's alpha, which it
+    /// darkens by, is scaled down by that first.
+    Faded(u8),
 }
 
 /// The game's own shadows (see [`Traced::Hidden`]): its shadow volumes, drawn into the
@@ -1257,6 +1364,58 @@ fn game_shadows<'a>(commands: impl Iterator<Item = Shading<'a>>) -> (Vec<usize>,
         }
     }
     (shadows, cut)
+}
+
+/// How the draws of Mario's shadow in the air are drawn (`group`, from [`player_shadow`], `air` of
+/// [`PLAYER_AIR_FULL`] into the air): a darkening by it faded as far as it has gone over to the
+/// traced one, the rest whole. A fade scales the alpha the darkening goes by, and stands until a
+/// draw writes alpha again: a darkening after another with none between goes by the alpha faded
+/// already, and is not faded twice. (The game's darkenings write the constant alpha as they
+/// darken, and the alpha is made again before the next: each is faded.)
+fn faded_shadow(commands: &[Command], group: &[usize], air: u32) -> Vec<(usize, Traced)> {
+    let mut stands = false;
+    group
+        .iter()
+        .map(|&i| {
+            let blend = match commands.get(i) {
+                Some(Command::Draw(d)) => d.state.blend,
+                _ => 0,
+            };
+            let darkens = blend >> 3 & 1 != 0 && air < PLAYER_AIR_FULL;
+            let how = if darkens && !stands { Traced::Faded(air as u8) } else { Traced::No };
+            stands = (stands || darkens) && blend >> 4 & 1 == 0;
+            (i, how)
+        })
+        .collect()
+}
+
+/// Of the game's shadows (`shadows`, see [`game_shadows`]), Mario's own, and how far his shadow
+/// has gone over to them from the light traced as he is in the air (see [`PLAYER_MARK`]). The game
+/// draws a picture of him from the light, into a corner of the framebuffer (the draw marked
+/// [`MARKED_PLAYER_SHADOW`] is the last of it), takes a copy of it, and lays that on the ground
+/// through his shadow's volumes: his are the shadows' draws after that copy, up to the last draw
+/// that reads it (before another is taken under its name).
+fn player_shadow(commands: &[Command], consts: &[u32], shadows: &[usize]) -> Option<(u32, Vec<usize>)> {
+    let mark = |d: &Draw| consts.get((d.blocks.bp + PLAYER_MARK) as usize).copied().unwrap_or(0);
+    let (made, air) = commands.iter().enumerate().find_map(|(i, c)| match c {
+        Command::Draw(d) if mark(d) & 3 == MARKED_PLAYER_SHADOW => Some((i, (mark(d) >> 2).min(PLAYER_AIR_FULL))),
+        _ => None,
+    })?;
+    let (copied, id) = commands.iter().enumerate().skip(made + 1).find_map(|(i, c)| match c {
+        Command::CopyToTexture(t) => Some((i, t.id)),
+        _ => None,
+    })?;
+    let mut last = None;
+    for (i, c) in commands.iter().enumerate().skip(copied + 1) {
+        match c {
+            Command::CopyToTexture(t) if t.id == id => break,
+            Command::Draw(d) if d.textures.iter().any(|t| t.id == id) => last = Some(i),
+            _ => {}
+        }
+    }
+    let last = last?;
+    let group: Vec<usize> = shadows.iter().copied().filter(|&i| i > copied && i <= last).collect();
+    (!group.is_empty()).then_some((air, group))
 }
 
 /// Which lights from afar (with no fall-off with distance or angle: see `light_from_afar` in
@@ -1485,6 +1644,12 @@ fn depth_test_kept(static_depth_test: bool, key: PipelineKey) -> bool {
     static_depth_test && key.depth_from_texture
 }
 
+/// In [`PipelineKey::blend`], not a blend mode of the game's: the pass before a darkening of Mario's
+/// shadow in the air ([`Traced::Faded`]), which scales the framebuffer's alpha by the blend
+/// constant's and writes nothing else. (Its pipelines take the blend constants as dynamic state;
+/// they are kept apart from the others with dynamic blend state too: see `Renderer::shape`.)
+const FADE_ALPHA: u32 = 1 << 30;
+
 /// [`PipelineKey::motion`]: the draw leaves the motion vectors as they are (what is drawn through or
 /// added on), and the card is asked to do nothing for them;
 const MOTION_LEFT: u8 = 1;
@@ -1606,6 +1771,19 @@ impl Builder {
     /// with dynamic blend state, set as it is drawn.
     fn blend_state(&self, key: &PipelineKey) -> BlendState {
         let b = key.blend;
+        if b & FADE_ALPHA != 0 {
+            let kept = vk::PipelineColorBlendAttachmentState::default().color_write_mask(vk::ColorComponentFlags::empty());
+            let scaled = vk::PipelineColorBlendAttachmentState::default()
+                .color_write_mask(vk::ColorComponentFlags::A)
+                .blend_enable(true)
+                .src_color_blend_factor(vk::BlendFactor::ZERO)
+                .dst_color_blend_factor(vk::BlendFactor::ONE)
+                .color_blend_op(vk::BlendOp::ADD)
+                .src_alpha_blend_factor(vk::BlendFactor::ZERO)
+                .dst_alpha_blend_factor(vk::BlendFactor::CONSTANT_ALPHA)
+                .alpha_blend_op(vk::BlendOp::ADD);
+            return BlendState { attachments: [scaled, kept, kept], count: if key.motion == 0 { 1 } else { 3 }, logic: None };
+        }
         let motion_out = key.motion == MOTION_SOLID;
         let blend_on = b & 1 != 0;
         let logic_on = b >> 1 & 1 != 0;
@@ -1794,6 +1972,9 @@ impl Builder {
             if self.logic_op {
                 dynamic_states.extend([vk::DynamicState::LOGIC_OP_ENABLE_EXT, vk::DynamicState::LOGIC_OP_EXT]);
             }
+        }
+        if key.blend & FADE_ALPHA != 0 {
+            dynamic_states.push(vk::DynamicState::BLEND_CONSTANTS);
         }
         let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
         let color_formats = [self.color_format, upscale::MOTION_FORMAT, upscale::REACTIVE_FORMAT];
@@ -2093,6 +2274,86 @@ impl PresentPass {
     }
 }
 
+/// Clears the render target's colour or its alpha alone (see `clear.wgsl`): a pipeline for each
+/// of the two, and each number of colour attachments the render target is drawn with, made the
+/// first time it is asked for.
+struct ClearPass {
+    layout: vk::PipelineLayout,
+    shader: vk::ShaderModule,
+    pipelines: Vec<((bool, usize), vk::Pipeline)>,
+}
+
+impl ClearPass {
+    fn new(d: &ash::Device) -> Result<ClearPass> {
+        let ranges = [vk::PushConstantRange::default().stage_flags(vk::ShaderStageFlags::FRAGMENT).size(16)];
+        let layout = unsafe { d.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().push_constant_ranges(&ranges), None) }
+            .map_err(vk_err("create clear pipeline layout"))?;
+        let code = ash::util::read_spv(&mut std::io::Cursor::new(CLEAR_SHADER)).map_err(|e| format!("read clear shader: {e}"))?;
+        let shader = match unsafe { d.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&code), None) } {
+            Ok(shader) => shader,
+            Err(e) => {
+                unsafe { d.destroy_pipeline_layout(layout, None) };
+                return Err(format!("create clear shader module: {e}"));
+            }
+        };
+        Ok(ClearPass { layout, shader, pipelines: Vec::new() })
+    }
+
+    /// The pipeline that clears the alpha alone (`alpha`) or the colour alone, of a render target
+    /// drawn with `count` colour attachments (the others are left as they are), as `builder`
+    /// makes the draws' pipelines.
+    fn pipeline(&mut self, builder: &Builder, alpha: bool, count: usize) -> Result<vk::Pipeline> {
+        if let Some(&(_, pipeline)) = self.pipelines.iter().find(|(key, _)| *key == (alpha, count)) {
+            return Ok(pipeline);
+        }
+        let stages = [
+            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(self.shader).name(c"vs_clear"),
+            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(self.shader).name(c"fs_clear"),
+        ];
+        let vertex_input = vk::PipelineVertexInputStateCreateInfo::default();
+        let assembly = vk::PipelineInputAssemblyStateCreateInfo::default().topology(vk::PrimitiveTopology::TRIANGLE_LIST);
+        let viewport = vk::PipelineViewportStateCreateInfo::default().viewport_count(1).scissor_count(1);
+        let raster = vk::PipelineRasterizationStateCreateInfo::default().polygon_mode(vk::PolygonMode::FILL).line_width(1.0);
+        let multisample = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(builder.samples);
+        let depth = vk::PipelineDepthStencilStateCreateInfo::default();
+        let mask = if alpha { vk::ColorComponentFlags::A } else { vk::ColorComponentFlags::R | vk::ColorComponentFlags::G | vk::ColorComponentFlags::B };
+        let kept = vk::PipelineColorBlendAttachmentState::default().color_write_mask(vk::ColorComponentFlags::empty());
+        let attachments = [vk::PipelineColorBlendAttachmentState::default().color_write_mask(mask), kept, kept];
+        let blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&attachments[..count]);
+        let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
+        let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
+        let color_formats = [builder.color_format, upscale::MOTION_FORMAT, upscale::REACTIVE_FORMAT];
+        let mut rendering =
+            vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&color_formats[..count]).depth_attachment_format(DEPTH_FORMAT);
+        let info = vk::GraphicsPipelineCreateInfo::default()
+            .stages(&stages)
+            .vertex_input_state(&vertex_input)
+            .input_assembly_state(&assembly)
+            .viewport_state(&viewport)
+            .rasterization_state(&raster)
+            .multisample_state(&multisample)
+            .depth_stencil_state(&depth)
+            .color_blend_state(&blend)
+            .dynamic_state(&dynamic)
+            .layout(self.layout)
+            .push_next(&mut rendering);
+        let pipeline = unsafe { builder.device.create_graphics_pipelines(vk::PipelineCache::null(), &[info], None) }
+            .map_err(|(_, e)| format!("create clear pipeline: {e}"))?[0];
+        self.pipelines.push(((alpha, count), pipeline));
+        Ok(pipeline)
+    }
+
+    fn destroy(&mut self, d: &ash::Device) {
+        unsafe {
+            for (_, pipeline) in self.pipelines.drain(..) {
+                d.destroy_pipeline(pipeline, None);
+            }
+            d.destroy_shader_module(self.shader, None);
+            d.destroy_pipeline_layout(self.layout, None);
+        }
+    }
+}
+
 /// What a swapchain image is, taken out of the swapchain so that the renderer can go on using
 /// itself while it draws on it.
 #[derive(Clone, Copy)]
@@ -2162,6 +2423,8 @@ pub struct Renderer {
     /// What the window's swapchain is asked to hold.
     signal_wanted: Wanted,
     present: PresentPass,
+    /// Clears of the colour or the alpha alone.
+    clear: ClearPass,
     /// HDR: the interface's own layer (the settings menu, the FPS counter), which the present
     /// pass lays over the picture.
     ui_layer: Option<Image>,
@@ -2353,8 +2616,10 @@ pub struct Renderer {
     hd: Option<HdLoader>,
     /// …the copies loaded and not yet put in place…
     hd_ready: VecDeque<Loaded>,
-    /// …the textures whose copies are asked for and not yet in place…
-    hd_pending: FastSet<u64>,
+    /// …the textures whose copies are asked for and not yet in place, with the latest asking
+    /// for each (counted by `hd_asked`: see [`Loaded::ask`])…
+    hd_pending: FastMap<u64, u32>,
+    hd_asked: u32,
     /// …and the textures showing their copy, with how many levels further up the copy's largest
     /// level is than the texture's own, in eighths of a level (see [`crate::hd::lod_shift`]).
     hd_shown: FastMap<u64, i8>,
@@ -3190,6 +3455,19 @@ fn mixes_or_adds_by_alpha(b: u32) -> bool {
     b & 1 != 0 && b >> 11 & 1 == 0 && b >> 3 & 1 != 0 && matches!((b >> 8 & 7, b >> 5 & 7), (4, 1 | 5))
 }
 
+/// Whether a draw is a particle, for the upscalers' mask (mode 5 of `motion_out` in the shader): in
+/// the scene, mixed in or added by its alpha, writing no depth, and flying across the view on its
+/// own (bit 1 of the motion word of the picture before, see `Between::shown_blocks`): a drop of
+/// lava, a fireball. What it is over keeps its motion, and so where it shows now and where the
+/// last upscaled picture had it, a picture moved on from that one takes what is drawn
+/// (`moved.wgsl`), and the upscalers are told not to trust the pictures before. (Left to the
+/// motion of what it was over, the lava drops round Bowser's lava tower flickered: where the last
+/// picture had them they were moved with the tower behind, held to the tower's colours drawn
+/// there now, so between two pictures of Ray Reconstruction's they showed as faint rings.)
+fn particle(s: &RenderState, blend: u32, perspective: bool, of_picture: bool, before_motion: u32) -> bool {
+    perspective && !of_picture && !s.depth_from_texture && s.depth >> 4 & 1 == 0 && mixes_or_adds_by_alpha(blend) && before_motion >> 1 & 1 != 0
+}
+
 /// Whether a draw of this blend kind may take a pass of its own for its motion alone (see `draw`):
 /// the interface's, and what [`cuts_softly`] cuts. Their pipelines are made ahead.
 fn has_motion_pass(blend: u32) -> bool {
@@ -3341,6 +3619,11 @@ impl Renderer {
             };
         // An upscaler kit is loaded first: XeSS needs more of the instance and device.
         let backend = if host.is_some() { None } else { upscale::Backend::find(settings.upscaler, settings.kits.as_deref(), dlss_generation) };
+        // (Said, as the one that is on is: a session that started with none, its upscaler chosen in
+        // the menu meanwhile, was path traced whole at 5120 by 2160, and its log did not tell.)
+        if host.is_none() && settings.upscaler == sb4_settings::Upscaler::Off {
+            eprintln!("[render] upscaler: off in the settings (one chosen in the game's menu is on from the next start)");
+        }
         // FSR's presents from queues of its own, asked for with the device.
         let mut framegen = match backend.as_ref() {
             // (Not with the built-in upscaler: untried together.)
@@ -3608,6 +3891,7 @@ impl Renderer {
         });
         let copy = CopyPass::new(&d, color.format(), color.copy_format())?;
         let present = PresentPass::new(&d)?;
+        let clear = ClearPass::new(&d)?;
         let reflex_start = match &gpu.low_latency {
             Some(_) => {
                 let mut kind = vk::SemaphoreTypeCreateInfo::default().semaphore_type(vk::SemaphoreType::TIMELINE).initial_value(0);
@@ -3704,6 +3988,7 @@ impl Renderer {
             color,
             signal_wanted,
             present,
+            clear,
             ui_layer: None,
             hudless: None,
             hudless_now: None,
@@ -3798,7 +4083,8 @@ impl Renderer {
             heap: Heap::default(),
             hd,
             hd_ready: VecDeque::new(),
-            hd_pending: FastSet::default(),
+            hd_pending: FastMap::default(),
+            hd_asked: 0,
             hd_shown: FastMap::default(),
             hd_held: FastMap::default(),
             hd_held_total: 0,
@@ -4147,11 +4433,12 @@ impl Renderer {
     /// [`Self::hud_kinds`]) and `peeks` the pixels the game asked for. The upscaler's picture to
     /// draw on and the depth the interface's pipelines ask for are made here, for the size of the
     /// picture shown.
-    fn plan_split(&mut self, f: usize, frame: &Frame, hud: &[u8], show: bool, peeks: &[Peek]) -> Option<Split> {
+    /// `shown`: where the frame's commands show its picture (its first `Present`).
+    fn plan_split(&mut self, f: usize, frame: &Frame, hud: &[u8], show: bool, peeks: &[Peek], shown: Option<usize>) -> Option<Split> {
         if !show || hud.is_empty() || !self.split_wanted() {
             return None;
         }
-        let shown = frame.commands.iter().position(|c| matches!(c, Command::Present { .. }))?;
+        let shown = shown?;
         let Command::Present { source, filter, gamma } = &frame.commands[shown] else { return None };
         let mixed = self.mix_shown_lines && filter.mixes();
         let plain = !mixed && filter.keeps_brightness() && *gamma == 1.0;
@@ -4294,7 +4581,8 @@ impl Renderer {
         let d = self.gpu.device.clone();
         let color = vk::ImageAspectFlags::COLOR;
         let to_src = (vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_READ);
-        let none = (vk::ImageLayout::UNDEFINED, vk::PipelineStageFlags2::ALL_COMMANDS, vk::AccessFlags2::NONE);
+        // (After the writes of the pictures before: the layouts' changes are writes too.)
+        let none = (vk::ImageLayout::UNDEFINED, vk::PipelineStageFlags2::ALL_COMMANDS, vk::AccessFlags2::MEMORY_WRITE);
         let attachment = Self::efb_attachment();
         if shown == image {
             barrier(&d, cmd, image, color, to_src, attachment);
@@ -4542,6 +4830,11 @@ impl Renderer {
         self.overlay.set_menu(frame);
     }
 
+    /// The VR options could not be drawn, and will not be.
+    pub fn menu_failed(&self) -> bool {
+        self.overlay.menu_failed()
+    }
+
     /// The most pixels per point the VR options were last drawn at (`None` before they are).
     pub fn menu_pixels_per_point(&self) -> Option<f32> {
         self.overlay.menu_pixels_per_point()
@@ -4763,7 +5056,7 @@ impl Renderer {
     /// blend state is made from, so that every blend mode shares one pipeline.
     fn shape(&self, key: PipelineKey) -> PipelineKey {
         match self.builder.dynamic_blend {
-            true => PipelineKey { blend: 0, has_alpha: false, ..key },
+            true => PipelineKey { blend: key.blend & FADE_ALPHA, has_alpha: false, ..key },
             false => key,
         }
     }
@@ -4777,24 +5070,23 @@ impl Renderer {
             return;
         }
         let state = self.builder.blend_state(key);
-        let attachments = &state.attachments[..state.count];
-        let enables: Vec<vk::Bool32> = attachments.iter().map(|a| a.blend_enable).collect();
-        let equations: Vec<vk::ColorBlendEquationEXT> = attachments
-            .iter()
-            .map(|a| vk::ColorBlendEquationEXT {
-                src_color_blend_factor: a.src_color_blend_factor,
-                dst_color_blend_factor: a.dst_color_blend_factor,
-                color_blend_op: a.color_blend_op,
-                src_alpha_blend_factor: a.src_alpha_blend_factor,
-                dst_alpha_blend_factor: a.dst_alpha_blend_factor,
-                alpha_blend_op: a.alpha_blend_op,
-            })
-            .collect();
-        let masks: Vec<vk::ColorComponentFlags> = attachments.iter().map(|a| a.color_write_mask).collect();
+        // (On the stack: this runs at every change of blend between draws.)
+        let n = state.count;
+        let a = &state.attachments;
+        let enables: [vk::Bool32; 3] = std::array::from_fn(|i| a[i].blend_enable);
+        let equations: [vk::ColorBlendEquationEXT; 3] = std::array::from_fn(|i| vk::ColorBlendEquationEXT {
+            src_color_blend_factor: a[i].src_color_blend_factor,
+            dst_color_blend_factor: a[i].dst_color_blend_factor,
+            color_blend_op: a[i].color_blend_op,
+            src_alpha_blend_factor: a[i].src_alpha_blend_factor,
+            dst_alpha_blend_factor: a[i].dst_alpha_blend_factor,
+            alpha_blend_op: a[i].alpha_blend_op,
+        });
+        let masks: [vk::ColorComponentFlags; 3] = std::array::from_fn(|i| a[i].color_write_mask);
         unsafe {
-            dynamic.eds3.cmd_set_color_blend_enable(cmd, 0, &enables);
-            dynamic.eds3.cmd_set_color_blend_equation(cmd, 0, &equations);
-            dynamic.eds3.cmd_set_color_write_mask(cmd, 0, &masks);
+            dynamic.eds3.cmd_set_color_blend_enable(cmd, 0, &enables[..n]);
+            dynamic.eds3.cmd_set_color_blend_equation(cmd, 0, &equations[..n]);
+            dynamic.eds3.cmd_set_color_write_mask(cmd, 0, &masks[..n]);
             if let Some(eds2) = &dynamic.eds2 {
                 dynamic.eds3.cmd_set_logic_op_enable(cmd, state.logic.is_some());
                 eds2.cmd_set_logic_op(cmd, state.logic.unwrap_or(vk::LogicOp::COPY));
@@ -4855,6 +5147,15 @@ impl Renderer {
                     continue;
                 }
                 made.push((rank(&key), key));
+            }
+        }
+        // Path tracing: the pass before a darkening of Mario's shadow in the air (see
+        // `Traced::Faded`), or the first jump makes it here.
+        if traced {
+            let motion = if self.motion_wanted() { MOTION_LEFT } else { 0 };
+            let key = self.shape(PipelineKey { blend: FADE_ALPHA, has_alpha: false, topology: Topology::Triangles, depth_from_texture: false, cutout: false, material: 0, ceiling: false, motion, cover: false, traced: false });
+            if !self.pipelines.contains_key(&key) && !self.wanted.contains_key(&key) {
+                made.push((FIRST.len() + 1, key));
             }
         }
         // (A stable sort: the kinds stay in the order of `KINDS` within each rank.)
@@ -4934,10 +5235,12 @@ impl Renderer {
         let part = |at: u32, len: usize| -> Option<&[u32]> { consts.get(at as usize..at as usize + len) };
         let id = match (part(blocks.bp, 256), part(blocks.xf_regs, 0x58)) {
             (Some(bp), Some(xf)) => {
-                let words = Arc::new(specialize::words(bp, xf));
+                // (Looked up before it is put in an `Arc`: most are there already.)
+                let words = specialize::words(bp, xf);
                 match self.material_ids.get(&words) {
                     Some(&id) => id,
                     None => {
+                        let words = Arc::new(words);
                         self.materials.push(words.clone());
                         let id = self.materials.len() as u32;
                         self.material_ids.insert(words, id);
@@ -5089,10 +5392,14 @@ impl Renderer {
         let own = frame.uploads.iter().map(|u| u.rgba.len().div_ceil(16) * 16).sum::<usize>() + geometry;
         while let Some(loaded) = self.hd_ready.pop_front() {
             let held = loaded.bytes();
-            // A texture let go of meanwhile, or a copy that could not be read (the original stays).
-            let wanted = self.hd_pending.contains(&loaded.id);
+            // A texture let go of meanwhile, or uploaded anew and its copy asked for again (the
+            // answer to that is still to come), or a copy that could not be read (the original
+            // stays).
+            let wanted = self.hd_pending.get(&loaded.id) == Some(&loaded.ask);
             let Some(texture) = loaded.picture.filter(|_| wanted) else {
-                self.hd_pending.remove(&loaded.id);
+                if wanted {
+                    self.hd_pending.remove(&loaded.id);
+                }
                 if let Some(hd) = &self.hd {
                     hd.taken(held);
                 }
@@ -5129,7 +5436,7 @@ impl Renderer {
                 continue;
             }
             if !hd_now.is_empty() && (hd_bytes + own + size > HD_UPLOAD_BUDGET || hd_now.len() >= HD_UPLOADS_PER_FRAME) {
-                self.hd_ready.push_front(Loaded { id: loaded.id, picture: Some(texture), original: loaded.original, fallback: loaded.fallback });
+                self.hd_ready.push_front(Loaded { id: loaded.id, ask: loaded.ask, picture: Some(texture), original: loaded.original, fallback: loaded.fallback });
                 break;
             }
             // It leaves the loader's hands here: the loading threads may read that much more.
@@ -5294,8 +5601,12 @@ impl Renderer {
             // its textures have until they are uploaded anew. One more thing unfinished here.)
             let too_fine = up.painted_mips.any() && self.efb_scale.iter().any(|scale| *scale < PAINTED_HD_SCALE);
             if let (Some(copy), Some(hd), false) = (up.hd, &self.hd, too_fine) {
-                hd.request(up.id, copy, (up.width, up.height), pack.clone());
-                self.hd_pending.insert(up.id);
+                self.hd_asked = self.hd_asked.wrapping_add(1);
+                hd.request(up.id, self.hd_asked, copy, (up.width, up.height), pack.clone());
+                self.hd_pending.insert(up.id, self.hd_asked);
+            } else {
+                // (A copy asked for the texture as it was is not for it now.)
+                self.hd_pending.remove(&up.id);
             }
         }
         for (id, texture, original, fallback) in &hd_now {
@@ -5474,8 +5785,9 @@ impl Renderer {
         if let (Some(key), Some(hd)) = (fallback, &self.hd)
             && self.textures.contains_key(&id)
         {
-            hd.request(id, sb4_gx::frame::HdCopy::Built(key), original, None);
-            self.hd_pending.insert(id);
+            self.hd_asked = self.hd_asked.wrapping_add(1);
+            hd.request(id, self.hd_asked, sb4_gx::frame::HdCopy::Built(key), original, None);
+            self.hd_pending.insert(id, self.hd_asked);
         }
     }
 
@@ -5612,7 +5924,7 @@ impl Renderer {
         let from = (vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_READ);
         let to = (vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_WRITE);
         // (What the pictures before did with it is done first; its old content is not kept.)
-        let old = (vk::ImageLayout::UNDEFINED, vk::PipelineStageFlags2::ALL_COMMANDS, vk::AccessFlags2::NONE);
+        let old = (vk::ImageLayout::UNDEFINED, vk::PipelineStageFlags2::ALL_COMMANDS, vk::AccessFlags2::MEMORY_WRITE);
         barrier(d, cmd, self.efb_depth.image, depth, Self::depth_attachment(), from);
         barrier(d, cmd, saved.image, depth, old, to);
         let layers = vk::ImageSubresourceLayers::default().aspect_mask(depth).layer_count(1);
@@ -5737,6 +6049,17 @@ impl Renderer {
     fn count_shown_anew(&mut self) {
         (self.shown_of_frame, self.shown_more_from, self.shown_more_after, self.shown_added_at, self.shown_timed) = (1, None, Duration::ZERO, None, 0);
         (self.gpu_ms, self.between_ms, self.gpu_most) = (None, None, None);
+    }
+
+    /// Another scene (a cut, a warp, another galaxy): the wait the last one's tries of one more
+    /// picture left, and its costliest pictures, are its own: [`Renderer::shown_of_traced`] may
+    /// try one more without a wait, where what pictures cost now leaves room. (Each try that did not hold
+    /// doubled the wait, up to a minute, and nothing but a new size or new settings undid it: the
+    /// longer a session was played, the longer each stretch at one picture a game frame lasted,
+    /// in scenes that could show two.) What pictures cost on average is kept, to be timed anew.
+    fn pace_scene_anew(&mut self) {
+        (self.shown_more_after, self.shown_more_from, self.shown_added_at) = (Duration::ZERO, None, None);
+        self.gpu_most = self.gpu_ms;
     }
 
     pub fn shown_of_traced(&mut self, period: f32, most: u32) -> Option<u32> {
@@ -5874,6 +6197,9 @@ impl Renderer {
             return;
         }
         self.trace_cut |= reset || before.is_none();
+        if reset || before.is_none() {
+            self.pace_scene_anew();
+        }
         let mut kept = self.motion_before.take().unwrap_or_else(|| std::mem::take(&mut self.motion_spare));
         kept.clear();
         self.motion_reset |= reset || before.is_none();
@@ -5961,7 +6287,8 @@ impl Renderer {
         let since = upscale.last.map(|t| now.duration_since(t).as_secs_f32() * 1000.0);
         let frame_time = since.map_or(1000.0 / 60.0, |ms| ms.min(100.0));
         let guides = if self.traced_for_reconstruction { self.tracer.as_ref().and_then(trace::Tracer::guides) } else { None };
-        let mut job = upscale::Job { src, output, jitter: upscale.jitter(), reset: false, frame_time, camera: self.camera, guides };
+        let signal = if self.color == Color::Hdr { 1.0 / hdr::HEADROOM } else { 1.0 };
+        let mut job = upscale::Job { src, output, jitter: upscale.jitter(), reset: false, frame_time, camera: self.camera, guides, signal };
         upscale.wants_denoise = wants_denoise;
         let mut garbage = Vec::new();
         let fitted = upscale.fit(&self.gpu, &mut self.alloc, self.color.format(), &job, &mut garbage);
@@ -5987,7 +6314,6 @@ impl Renderer {
             self.frames[f].garbage.extend(garbage);
             match fitted {
                 Ok(()) => {
-                    let signal = if self.color == Color::Hdr { 1.0 / hdr::HEADROOM } else { 1.0 };
                     upscale.record_between(&self.gpu, cmd, drawn, depth, motion, src.extent, signal, self.camera.unwrap_or(upscale::SOME_CAMERA));
                     return Ok(upscale.moved().map(|o| (o.image, vk::Rect2D { offset: vk::Offset2D::default(), extent: output })));
                 }
@@ -6011,10 +6337,10 @@ impl Renderer {
                 framegen.prepare(gpu, sc, cmd, depth, motion, hudless, render, &job, camera, (x0, y0, x1 - x0, y1 - y0));
             }
         };
-        upscale.record(&self.gpu.device, cmd, drawn, depth, motion, &job, &mut then);
+        upscale.record(&self.gpu, cmd, drawn, depth, motion, &job, &mut then);
         if src.offset == vk::Offset2D::default() {
             let mut garbage = Vec::new();
-            upscale.keep_depth(&self.gpu, &mut self.alloc, cmd, depth, src.extent, &mut garbage);
+            upscale.keep_depth(&self.gpu, &mut self.alloc, cmd, drawn, depth, &motion.reactive, src.extent, &mut garbage);
             self.frames[f].garbage.extend(garbage);
         }
         Ok(upscale.output().map(|o| (o.image, vk::Rect2D { offset: vk::Offset2D::default(), extent: output })))
@@ -6189,7 +6515,11 @@ impl Renderer {
             // the light they are drawn by shows only where that had nothing, see `moved.wgsl`.)
             let tracing = self.tracing_wanted();
             let allowed = one_of_many && self.motion_on && !self.motion_reset && !self.generates_frames();
-            let times = if self.upscaled_of == frame.number { 3.0 } else { 1.2 };
+            // (With Ray Reconstruction, one a game frame and no more, the first: each it makes is
+            // the light traced anew, and two in a frame of the game's where the card's time was near
+            // a third of it, then one, then two, lit it again at no steady beat, which flickered.)
+            let again = if tracing && self.reconstructs() { 1000.0 } else { 3.0 };
+            let times = if self.upscaled_of == frame.number { again } else { 1.2 };
             let mut least = if tracing { Duration::from_secs_f32((self.gpu_ms.unwrap_or(0.0) * times / 1000.0).min(0.05)) } else { Duration::ZERO };
             if self.shown_dumped.is_some() && shown_at_pace().is_none() {
                 // (Dumping every picture: the kit makes the first of each game frame, as it does
@@ -6325,11 +6655,12 @@ impl Renderer {
         let mut last_mark = Self::last_mark(&hud, frame);
         // With an upscaler, the interface may be drawn over the upscaled picture instead (see
         // `Split`). A frame's first drawing plans it once its textures are in.
-        let mut split = if first_time { None } else { self.plan_split(f, frame, &hud, show && game, &[]) };
+        // (Where the picture is shown, looked for once: the list is long, and that is at its end.)
+        let first_shown = frame.commands.iter().position(|c| matches!(c, Command::Present { .. }));
+        let mut split = if first_time { None } else { self.plan_split(f, frame, &hud, show && game, &[], first_shown) };
         // (A scene is kept only where all the interface marks is marked before it is shown: a
         // mark made after, by a later number, would outweigh the scene's own when it is handed
         // over again.)
-        let first_shown = frame.commands.iter().position(|c| matches!(c, Command::Present { .. }));
         let marks_after = last_mark.zip(first_shown).is_some_and(|(mark, shown)| mark > shown);
         // One of the pictures between two game frames: what it draws up to where it is shown is
         // recorded apart, once, and handed over again for those that are drawn alike. (The frame's
@@ -6380,7 +6711,7 @@ impl Renderer {
             hud = self.hud_for(frame, blocks, blended, wants_hud);
             last_mark = Self::last_mark(&hud, frame);
             let asked: &[Peek] = if game && frame.peek_answers.is_some() { &frame.peeks } else { &[] };
-            split = self.plan_split(f, frame, &hud, show && game, asked);
+            split = self.plan_split(f, frame, &hud, show && game, asked, first_shown);
             if game {
                 self.prepared = frame.number;
             } else {
@@ -6393,7 +6724,7 @@ impl Renderer {
         // The waits for the screen before it (Reflex's sleep, the image): not what the picture
         // costs (see `picture_cost`).
         let mut paced = Duration::ZERO;
-        if game && show && !self.unseen && frame.commands.iter().any(|c| matches!(c, Command::Present { .. })) {
+        if game && show && !self.unseen && first_shown.is_some() {
             // Reflex: the frame starts when the driver says, just in time for the graphics
             // card to take it, so none waits in a queue.
             let sleeping = Instant::now();
@@ -6490,8 +6821,11 @@ impl Renderer {
         }
         // The motion vectors are cleared as the frame's drawing begins.
         if !again && self.motion_on && let Some(motion) = &self.motion {
-            // What was there is not kept: the earlier frame's copies out are done with it first.
-            let from = (vk::ImageLayout::UNDEFINED, vk::PipelineStageFlags2::ALL_TRANSFER | vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT, vk::AccessFlags2::NONE);
+            // What was there is not kept: the earlier frame's copies out are done with it first,
+            // and its writes, which the layout's change would otherwise race (the validation
+            // layer's synchronisation check found it).
+            let wrote = vk::AccessFlags2::COLOR_ATTACHMENT_WRITE | vk::AccessFlags2::TRANSFER_WRITE;
+            let from = (vk::ImageLayout::UNDEFINED, vk::PipelineStageFlags2::ALL_TRANSFER | vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT, wrote);
             let color = vk::ImageAspectFlags::COLOR;
             barriers(&d, cmd, &[(motion.motion.image, color, from, Self::efb_attachment()), (motion.reactive.image, color, from, Self::efb_attachment())]);
         }
@@ -6621,7 +6955,6 @@ impl Renderer {
                     let mark = mark.map(|m| m & 3);
                     self.cursor_now = matches!(mark, Some(MARKED_CURSOR | MARKED_IN_WORLD));
                     self.depth_now = depth_marked;
-            self.pointer_now = mark == Some(MARKED_CURSOR);
                     self.pointer_now = mark == Some(MARKED_CURSOR);
                     if left_out(mark, depth_marked, self.eye_pass, self.cursor_in_world) {
                         continue;
@@ -6647,19 +6980,34 @@ impl Renderer {
                     self.resolved_since = [None; 2];
                     let Some(rect) = scaled_rect(clear.rect, self.efb_scale, self.efb_extent()) else { continue };
                     let mut attachments = Vec::new();
-                    if clear.clear_color || clear.clear_alpha {
-                        let mut c = clear.color.map(|v| v as f32 / 255.0);
-                        if self.color == Color::Hdr {
-                            // The colour channels hold the signal divided down.
-                            for v in &mut c[..3] {
-                                *v /= hdr::HEADROOM;
-                            }
+                    let mut c = clear.color.map(|v| v as f32 / 255.0);
+                    if self.color == Color::Hdr {
+                        // The colour channels hold the signal divided down.
+                        for v in &mut c[..3] {
+                            *v /= hdr::HEADROOM;
                         }
+                    }
+                    if clear.clear_color && clear.clear_alpha {
                         attachments.push(vk::ClearAttachment {
                             aspect_mask: vk::ImageAspectFlags::COLOR,
                             color_attachment: 0,
                             clear_value: vk::ClearValue { color: vk::ClearColorValue { float32: c } },
                         });
+                    } else if clear.clear_color || clear.clear_alpha {
+                        // The colour or the alpha alone, which a clear cannot keep apart: drawn.
+                        let count = if self.motion_on && self.motion.is_some() { 3 } else { 1 };
+                        let pipeline = self.clear.pipeline(&self.builder, clear.clear_alpha, count)?;
+                        let extent = self.efb_extent();
+                        let viewport = vk::Viewport { x: 0.0, y: 0.0, width: extent.width as f32, height: extent.height as f32, min_depth: 0.0, max_depth: 1.0 };
+                        let bytes: Vec<u8> = c.iter().flat_map(|v| v.to_ne_bytes()).collect();
+                        unsafe {
+                            d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipeline);
+                            d.cmd_set_viewport(cmd, 0, &[viewport]);
+                            d.cmd_set_scissor(cmd, 0, &[rect]);
+                            d.cmd_push_constants(cmd, self.clear.layout, vk::ShaderStageFlags::FRAGMENT, 0, &bytes);
+                            d.cmd_draw(cmd, 3, 1, 0, 0);
+                        }
+                        bound = Bound::default();
                     }
                     if clear.clear_color && self.motion_on {
                         // A new picture: nothing has moved yet.
@@ -7313,14 +7661,11 @@ impl Renderer {
             }
         }
         // (The game's interface goes on the panel: which draws it is, as the window's HDR finds it.
-        // A fade is drawn over all the eye sees instead, as the game draws it over all its picture.)
+        // A fade or a wipe is drawn over all the eye sees instead, as the game draws it over all
+        // its picture.)
         self.immersive_hud = self.interface_kinds(frame, None, None);
-        for (kind, command) in self.immersive_hud.iter_mut().zip(&frame.commands) {
-            if let Command::Draw(draw) = command
-                && is_fade(*kind, draw)
-            {
-                *kind = 0;
-            }
+        for i in cover_draws(frame, &self.immersive_hud) {
+            self.immersive_hud[i] = 0;
         }
         self.swap_copies(eye);
         self.eye_vignette = vignette.filter(|(strength, _)| *strength > 0.0);
@@ -8866,6 +9211,10 @@ impl Renderer {
         // `cs_scene`, which leaves their triangles out).
         let mut unplaced = 0u32;
         let (shadows, cut) = game_shadows(shading(&frame.commands));
+        // (Mario's, as he is in the air: see `player_shadow`. Without them found, his traced
+        // shadow stays.)
+        let player = player_shadow(&frame.commands, consts, &shadows);
+        let player_air = player.as_ref().map_or(0, |(air, _)| *air);
         // (The cut is by a copy of the framebuffer.)
         let shows_copy = |draw: &Draw| draw.textures.iter().any(|t| t.id != 0 && (t.id & COPY_ID != 0 || self.copies.contains(&t.id)));
         let cut = cut.filter(|&(i, _)| matches!(&frame.commands[i], Command::Draw(draw) if shows_copy(draw)));
@@ -8991,7 +9340,14 @@ impl Renderer {
         let [across, down] = self.efb_scale;
         let aspect = self.settings.aspect as f32;
         let native_x = across * aspect.min(16.0 / 9.0) / aspect;
-        let mut parts: [Vec<trace::Record>; trace::PARTS] = Default::default();
+        // (Each part's list made as large as it will be at once, by the draws found for it.)
+        let mut sizes = [0usize; trace::PARTS];
+        for &(_, part, ..) in found.iter().filter(|x| x.2 == main) {
+            if let Some(size) = sizes.get_mut(part) {
+                *size += 1;
+            }
+        }
+        let mut parts: [Vec<trace::Record>; trace::PARTS] = sizes.map(Vec::with_capacity);
         let mut views: Vec<vk::ImageView> = vec![self.white.view];
         let mut samplers: Vec<vk::Sampler> = Vec::new();
         let mut view_slots: FastMap<vk::ImageView, u32> = FastMap::default();
@@ -9003,6 +9359,10 @@ impl Renderer {
         // (How many draws of this picture so far came from each place: a model drawn several
         // times, each with its own matrices.)
         let mut from_there: FastMap<(u64, u32), u32> = FastMap::default();
+        // (What a draw's lights and texture placing are, by the blocks they are read from: the
+        // draws of one model share them, and they are worked out once a scene.)
+        let mut told_by: FastMap<(u32, u32), u32> = FastMap::default();
+        let mut placing_by: FastMap<(u32, u32, u32), u64> = FastMap::default();
         // What the pack says each texture's surface is made of, where the surfaces are lit by it.
         let materials = self.settings.materials.as_ref().filter(|_| self.map_loader.is_some()).map(|(_, list)| list.clone());
         // The slots of a set of textures' views and samplers (the same wherever it comes again).
@@ -9127,7 +9487,7 @@ impl Renderer {
             if lit {
                 flags |= trace::LIT;
             }
-            let told = told_lights(&b, consts, blended, lights_with_camera());
+            let told = *told_by.entry((b.lights, b.xf_regs)).or_insert_with(|| told_lights(&b, consts, blended, lights_with_camera()));
             flags |= told << trace::LIGHTS_SHIFT;
             glows += u32::from(told & GLOW != 0);
             if part == trace::SEE_THROUGH {
@@ -9145,18 +9505,24 @@ impl Renderer {
                     let key = (from.0, from.1, *nth);
                     *nth += 1;
                     // (Once told to move, it does: no more is worked out of it.)
-                    match self.moving.get_mut(&key) {
-                        Some(seen) if seen.1 >= MOVES => seen.2 = scene_number,
+                    let mut placing = || *placing_by.entry((b.xf_regs, b.matrices, b.post)).or_insert_with(|| texture_placing(&b, consts, blended));
+                    let moves = match self.moving.get_mut(&key) {
+                        Some(seen) if seen.1 >= MOVES => {
+                            seen.2 = scene_number;
+                            true
+                        }
                         Some(seen) => {
-                            let placing = texture_placing(&b, consts, blended);
+                            let placing = placing();
                             seen.1 += u8::from(seen.0 != placing);
                             (seen.0, seen.2) = (placing, scene_number);
+                            seen.1 >= MOVES
                         }
                         None => {
-                            self.moving.insert(key, (texture_placing(&b, consts, blended), 0, scene_number));
+                            self.moving.insert(key, (placing(), 0, scene_number));
+                            false
                         }
-                    }
-                    if self.moving.get(&key).is_some_and(|seen| seen.1 >= MOVES) {
+                    };
+                    if moves {
                         flags |= trace::MOVING;
                     }
                 }
@@ -9177,6 +9543,9 @@ impl Renderer {
             }
             if draw.state.cull == 2 {
                 flags |= trace::TURNED;
+            }
+            if consts.get((draw.blocks.bp + PLAYER_MARK) as usize).is_some_and(|&m| m & 3 == MARKED_PLAYER) {
+                flags |= trace::PLAYER;
             }
             if draw.geometry == 0 && tested && !lit {
                 flags |= trace::NOT_BY_ITSELF;
@@ -9240,8 +9609,11 @@ impl Renderer {
         let mut lights: Vec<(u64, u64, u32, u32)> = Vec::new();
         let total = records.len() as u32;
         let solids = (0..counts[trace::ONE_SIDED] + counts[trace::TWO_SIDED]).chain(total - counts[trace::CUT_OFF]..total);
+        let mut far_by: FastMap<(u32, u32), u64> = FastMap::default();
         for r in solids.filter(|&r| records[r as usize].flags & trace::LIT != 0) {
-            let (key, corners) = (far_lights(&records[r as usize].blocks, consts, blended), records[r as usize].corners);
+            let blocks = &records[r as usize].blocks;
+            let key = *far_by.entry((blocks.lights, blocks.xf_regs)).or_insert_with(|| far_lights(blocks, consts, blended));
+            let corners = records[r as usize].corners;
             match lights.iter_mut().find(|l| l.0 == key) {
                 Some(l) => {
                     l.1 += u64::from(corners);
@@ -9272,9 +9644,15 @@ impl Renderer {
         // (The camera's turn since the picture before, from the largest solid draws that keep still
         // in the world: see `camera_turn`.)
         let camera = {
-            let mut largest: Vec<&trace::Record> = records.iter().filter(|r| r.flags & trace::SOLID != 0 && r.flags & trace::KNOWN_BEFORE != 0).collect();
-            largest.sort_unstable_by_key(|r| std::cmp::Reverse(r.corners));
-            let turns: Vec<[[f32; 3]; 3]> = largest.iter().take(8).filter_map(|r| camera_turn(&r.blocks, consts, blended)).collect();
+            // (The eight largest picked out, not all of them sorted: their order does not matter,
+            // and of as large, the first in the list.)
+            let mut largest: Vec<(usize, &trace::Record)> =
+                records.iter().enumerate().filter(|(_, r)| r.flags & trace::SOLID != 0 && r.flags & trace::KNOWN_BEFORE != 0).collect();
+            if largest.len() > 8 {
+                largest.select_nth_unstable_by_key(7, |&(i, r)| (std::cmp::Reverse(r.corners), i));
+                largest.truncate(8);
+            }
+            let turns: Vec<[[f32; 3]; 3]> = largest.iter().filter_map(|(_, r)| camera_turn(&r.blocks, consts, blended)).collect();
             agreed_turn(&turns)
         };
         // (Where the picture before is not this scene's, as the motion has it, the shadows are
@@ -9293,6 +9671,15 @@ impl Renderer {
         }
         for &i in shadows.iter().chain(&mirrors) {
             traced[i] = Traced::Hidden;
+        }
+        // Mario's own as he is in the air: drawn, as far as his shadow has gone over to them.
+        // (The draws that only make its alpha are drawn whole: what darkens by it is faded.)
+        if let Some((air, group)) = &player
+            && *air > 0
+        {
+            for (i, how) in faded_shadow(&frame.commands, group, *air) {
+                traced[i] = how;
+            }
         }
         // Development aid (`SB4_PT_LOG`): the volumes that are not taken for shadows, as their
         // number changes, and how what uses their alpha is drawn.
@@ -9435,6 +9822,7 @@ impl Renderer {
             continued: before.is_some() && !self.trace_cut,
             light_record,
             sun_turn,
+            player_air,
             consts: self.frames[f].consts.buffer,
             geometry: std::array::from_fn(|k| {
                 (self.heap.vertex.get(k).map_or(vk::Buffer::null(), |a| a.buffer), self.heap.index.get(k).map_or(vk::Buffer::null(), |a| a.buffer))
@@ -9795,12 +10183,14 @@ impl Renderer {
                 ..Blocks::default()
             };
             // The interface's draws blend with the shader's second colour: a pass of their own.
-            // (And glints on water are marked over more than they cover.)
+            // (And glints on water are marked over more than they cover, and particles where
+            // they show: see `particle`.)
             // (Only where motion is written: the words are given for the light alone too, with
             // no upscaler, and the render pass has no pictures of motion then.)
             let pass = match mode {
                 3 if !s.depth_from_texture => Some(motion_words(3)),
                 0 if soft && self.motion_on => Some(motion_words(4)),
+                0 if self.motion_on && particle(s, word, perspective, of_picture, before.motion) => Some(motion_words(5)),
                 _ => None,
             };
             (motion_words(mode), pass)
@@ -9847,12 +10237,34 @@ impl Renderer {
                 | if self.eye_pass && self.cursor_now && self.cursor_in_world && self.pointer_now { EYE_CURSOR } else { 0 },
             ..blocks
         };
+        // Mario's shadow in the air, part of the way (see `Traced::Faded`): the same shape first,
+        // scaling the alpha the darkening goes by.
+        let fade = match traced {
+            Traced::Faded(n) => {
+                // (Generic: it is the draw's coverage alone that counts, not its colour.)
+                let key = PipelineKey { blend: FADE_ALPHA, has_alpha: false, material: 0, ceiling: false, cover: false, traced: false, motion: key.motion.min(MOTION_LEFT), ..key };
+                Some((key, self.pipeline(key)?, f32::from(n) / PLAYER_AIR_FULL as f32))
+            }
+            _ => None,
+        };
         let d = &self.gpu.device;
         unsafe {
             if bound.blocks != Some(blocks) {
                 let words: &[u8] = std::slice::from_raw_parts((&blocks as *const Blocks).cast(), std::mem::size_of::<Blocks>());
                 d.cmd_push_constants(cmd, self.layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, words);
                 bound.blocks = Some(blocks);
+            }
+            if let Some((fade_key, fade_pipeline, k)) = fade
+                && let Some((shape, own)) = bound.pipeline
+            {
+                // (The darkening tests no depth and writes none: the two cover the same pixels.)
+                d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, fade_pipeline);
+                self.set_blend(cmd, bound, &fade_key);
+                d.cmd_set_blend_constants(cmd, &[0.0, 0.0, 0.0, k]);
+                d.cmd_draw_indexed(cmd, draw.index_count, 1, first_index, vertex_offset, 0);
+                d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, own);
+                self.set_blend(cmd, bound, &key);
+                bound.pipeline = Some((shape, own));
             }
             d.cmd_draw_indexed(cmd, draw.index_count, 1, first_index, vertex_offset, 0);
             if let Some((key, pipeline)) = ceiling {
@@ -9997,6 +10409,7 @@ impl Drop for Renderer {
         }
         self.copy.destroy(&d);
         self.present.destroy(&d);
+        self.clear.destroy(&d);
         self.destroy_cover();
         self.gpu.destroy_arena(&self.no_cover);
         if let Some(mut tracer) = self.tracer.take() {
@@ -10608,6 +11021,106 @@ mod tests {
     }
 
     #[test]
+    fn marios_shadow_is_found_after_the_marked_picture_of_him() {
+        // The order of Yoshi Star's draws as Mario jumps, read from the running game (path tracing
+        // on): another's shadow volumes and darkening, the picture of Mario drawn into a corner of
+        // the framebuffer, the last of it marked (see `PLAYER_MARK`), a copy of the corner, his
+        // shadow's volumes and the darkenings by it, then his body, marked too.
+        let corner = COPY_ID | 0xd;
+        let mut consts = vec![0u32; 4 * 256];
+        let marked = |consts: &mut Vec<u32>, at: usize, mark: u32| consts[at * 256 + PLAYER_MARK as usize] = mark;
+        marked(&mut consts, 1, MARKED_PLAYER_SHADOW | 41 << 2);
+        marked(&mut consts, 2, MARKED_PLAYER | 41 << 2);
+        let draw = |blend: u32, depth: u32, bp: u32, texture: u64| {
+            let mut textures = [TextureBinding::default(); 8];
+            textures[0].id = texture;
+            Command::Draw(Draw {
+                source: 0,
+                topology: Topology::Triangles,
+                first_index: 0,
+                index_count: 3,
+                blocks: Blocks { bp: bp * 256, ..Blocks::default() },
+                state: RenderState { blend, depth, ..Default::default() },
+                textures,
+                geometry: 0,
+                six_bits: false,
+            })
+        };
+        let copy = |id: u64| {
+            Command::CopyToTexture(TextureCopy {
+                id,
+                source: Rect::default(),
+                format: copy_format::A8,
+                half: false,
+                intensity: false,
+                depth: false,
+                alpha: true,
+                width: 160,
+                height: 160,
+                filter: Default::default(),
+                detail: Default::default(),
+            })
+        };
+        let mut commands = vec![
+            draw(0x3135, 0xd, 0, 0),
+            draw(0x3815, 0xd, 0, 0),
+            draw(0x156f9, 0xe, 0, 0),
+            draw(0x10, 0xf, 0, 0),
+            draw(0x5611, 0xe, 1, 0),
+            copy(corner),
+            draw(0x13010, 0xe, 0, 0),
+            draw(0x5131, 0x7, 0, 0),
+            draw(0x5931, 0x7, 0, 0),
+            draw(0x15010, 0x7, 0, corner),
+        ];
+        for _ in 0..3 {
+            commands.push(draw(0x56f1, 0xe, 0, corner));
+            commands.push(draw(0x156f9, 0xe, 0, corner));
+        }
+        commands.push(draw(0x10, 0xf, 2, 0));
+        let (shadows, _) = game_shadows(shading(&commands));
+        assert_eq!(shadows, [0, 1, 2, 7, 8, 10, 11, 12, 13, 14, 15]);
+        // His: the volumes and darkenings after the copy, not the other's before it.
+        assert_eq!(player_shadow(&commands, &consts, &shadows), Some((41, vec![7, 8, 10, 11, 12, 13, 14, 15])));
+        // Without the mark (path tracing off, or the setting), or the copy, none are taken for his.
+        let unmarked = vec![0u32; 4 * 256];
+        assert_eq!(player_shadow(&commands, &unmarked, &shadows), None);
+        let uncopied: Vec<Command> = commands.iter().filter(|c| !matches!(c, Command::CopyToTexture(_))).cloned().collect();
+        let (shadows, _) = game_shadows(shading(&uncopied));
+        assert_eq!(player_shadow(&uncopied, &consts, &shadows), None);
+    }
+
+    #[test]
+    fn a_jump_shadows_darkening_is_faded_once_for_the_alpha_it_goes_by() {
+        let draw = |blend: u32| {
+            Command::Draw(Draw {
+                source: 0,
+                topology: Topology::Triangles,
+                first_index: 0,
+                index_count: 3,
+                blocks: Blocks::default(),
+                state: RenderState { blend, ..Default::default() },
+                textures: [TextureBinding::default(); 8],
+                geometry: 0,
+                six_bits: false,
+            })
+        };
+        let faded = |commands: &[Command], air: u32| -> Vec<usize> {
+            let group: Vec<usize> = (0..commands.len()).collect();
+            faded_shadow(commands, &group, air).into_iter().filter(|(_, how)| *how == Traced::Faded(air as u8)).map(|(i, _)| i).collect()
+        };
+        // As the game draws it (Yoshi Star): the alpha made, then a darkening that writes the
+        // constant alpha, three times over. Each is faded.
+        let game: Vec<Command> = (0..3).flat_map(|_| [draw(0x56f1), draw(CONSTANT_ALPHA | 0x56f9)]).collect();
+        assert_eq!(faded(&game, 41), [1, 3, 5]);
+        // Darkenings one after another that leave the alpha: only the first scales it.
+        let left = [draw(0x56f1), draw(0x56e9), draw(0x56e9), draw(0x56f1), draw(0x56e9)];
+        assert_eq!(faded(&left, 20), [1, 4]);
+        // All the way into the air: drawn as the game draws them.
+        assert_eq!(faded(&game, PLAYER_AIR_FULL), [] as [usize; 0]);
+    }
+
+    #[test]
     fn haunty_halls_path_is_cut_to_its_volumes_not_darkened_as_a_shadow() {
         // The order of Haunty Halls' draws and copies, read from the running game: the volumes
         // the path is seen in (added to alpha), a copy of their alpha, others made from it through
@@ -10841,6 +11354,81 @@ mod tests {
         ] {
             assert_eq!(share(&draw), 0.0);
         }
+    }
+
+    #[test]
+    fn a_wipe_of_pieces_covers_the_eye_and_what_is_drawn_over_it_stays_on_the_panel() {
+        // Quads in the framebuffer's pixels (640 by 456, y down), flat; and a draw of the world.
+        let mut frame = Frame::default();
+        frame.consts = vec![0; 2 * 0x58];
+        let flat = Blocks { matrices: 0, xf_regs: 0, ..Blocks::default() };
+        let world = Blocks { xf_regs: 0x58, ..flat };
+        // (The vertices' matrix is row 0 of the matrices: the identity, at the start of `consts`,
+        // which the flat projection is laid over from 0x20.)
+        for (at, value) in [(0, 1.0), (5, 1.0), (10, 1.0), (0x20, 2.0 / 640.0), (0x21, -1.0), (0x22, -2.0 / 456.0), (0x23, 1.0), (0x26, 1.0)] {
+            frame.consts[at] = f32::to_bits(value);
+        }
+        let picture = RenderState { blend: 1 << 3 | 1 | 4 << 8 | 5 << 5, viewport: [0.0, 0.0, 640.0, 456.0].map(f32::to_bits), scissor: Rect { x: 0, y: 0, width: 640, height: 456 }, ..RenderState::default() };
+        let quad = |frame: &mut Frame, [left, top, right, bottom]: [f32; 4]| {
+            let first = (frame.vertices.len() / VERTEX_SIZE) as u32;
+            let first_index = frame.indices.len() as u32;
+            for (x, y) in [(left, top), (right, top), (right, bottom), (left, bottom)] {
+                frame.vertices.extend_from_slice(Vertex { position: [x, y, 0.0], ..Vertex::default() }.as_bytes());
+            }
+            frame.indices.extend([0, 1, 2, 0, 2, 3].map(|i| first + i));
+            let draw = Draw { source: 0, topology: Topology::Triangles, first_index, index_count: 6, blocks: flat, state: picture.clone(), textures: Default::default(), geometry: 0, six_bits: false };
+            frame.commands.push(Command::Draw(draw));
+            frame.commands.len() - 1
+        };
+        let present = Command::Present { source: Rect::default(), filter: CopyFilter::default(), gamma: 1.0 };
+        // The world, a letter of "Too bad!", a counter; the wipe as it closes, its face's quad
+        // and the four round it; the cursor over it.
+        let world_draw = |frame: &mut Frame| {
+            let i = quad(frame, [0.0, 0.0, 10.0, 10.0]);
+            if let Command::Draw(d) = &mut frame.commands[i] {
+                d.blocks = world;
+            }
+        };
+        world_draw(&mut frame);
+        let letter = quad(&mut frame, [97.5, 173.2, 167.5, 301.6]);
+        let counter = quad(&mut frame, [567.4, 397.0, 586.4, 421.0]);
+        let face = quad(&mut frame, [213.9, 93.4, 426.1, 362.6]);
+        let round = [[-1400.2, -1954.6, 426.1, 93.4], [426.1, -1954.6, 2040.2, 362.6], [213.9, 362.6, 2040.2, 2410.6], [-1400.2, 93.4, 213.9, 2410.6]].map(|r| quad(&mut frame, r));
+        let cursor = quad(&mut frame, [466.8, 389.0, 493.2, 422.6]);
+        frame.commands.push(present.clone());
+        // Closed: the face's quad has no size, the four meet in the middle.
+        world_draw(&mut frame);
+        let closed_face = quad(&mut frame, [320.0, 228.0, 320.0, 228.0]);
+        let closed = [[-1294.2, -1820.0, 320.0, 228.0], [320.0, -1820.0, 1934.2, 228.0], [320.0, 228.0, 1934.2, 2276.0], [-1294.2, 228.0, 320.0, 2276.0]].map(|r| quad(&mut frame, r));
+        frame.commands.push(present.clone());
+        // A fade: one quad over it all, textured or not, then the counter over it.
+        world_draw(&mut frame);
+        let fade = quad(&mut frame, [-10.0, -10.0, 650.0, 470.0]);
+        let over_fade = quad(&mut frame, [567.4, 397.0, 586.4, 421.0]);
+        frame.commands.push(present.clone());
+        // With no world: a menu's backdrop and what is on it stay on the panel; so does a half.
+        let backdrop = quad(&mut frame, [0.0, 0.0, 640.0, 456.0]);
+        frame.commands.push(present.clone());
+        world_draw(&mut frame);
+        let half = [quad(&mut frame, [0.0, 0.0, 320.0, 456.0]), quad(&mut frame, [0.0, 0.0, 300.0, 456.0])];
+        frame.commands.push(present);
+        // Every flat draw marked as interface (the world's own kind is 0).
+        let kinds: Vec<u8> = frame.commands.iter().map(|c| match c {
+            Command::Draw(d) if d.blocks.xf_regs == 0 => 2,
+            _ => 0,
+        }).collect();
+        let mut covers = cover_draws(&frame, &kinds);
+        covers.sort_unstable();
+        let mut wanted = [vec![face], round.to_vec(), closed.to_vec(), vec![fade]].concat();
+        wanted.sort_unstable();
+        assert_eq!(covers, wanted, "the wipe's pieces and the fade, not the letter {letter}, the counters {counter} and {over_fade}, the cursor {cursor}, the closed face {closed_face}, the backdrop {backdrop} nor the halves {half:?}");
+        // Not in a viewport smaller than half the picture.
+        for command in &mut frame.commands {
+            if let Command::Draw(d) = command {
+                d.state.viewport = [0.0, 0.0, 320.0, 456.0 / 2.0 - 1.0].map(f32::to_bits);
+            }
+        }
+        assert!(cover_draws(&frame, &kinds).is_empty());
     }
 
     #[test]

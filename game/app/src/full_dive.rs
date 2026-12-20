@@ -481,37 +481,52 @@ pub fn hle_camera_view(c: &mut Cpu) {
     c.r[1] = saved;
 }
 
+/// A frame whose camera is not put at Mario's eyes after all: the renderer is told no head turned
+/// it, the game's own field of view stands, the window shows what the eyes do, the gloves are put
+/// on no body, and Mario is drawn (where he is there). (Left as the frame before had them, the
+/// eyes took off a head turn the camera did not have: a frame turned away, at a change of gravity,
+/// say.)
+fn not_dived(c: &mut Cpu) {
+    head_used(None);
+    *DIVE_FOVY.lock().unwrap() = None;
+    second_player(c, None);
+    *GLOVE_BODY.lock().unwrap() = None;
+    if mario_is_there(c) {
+        body_shown(c, true);
+    }
+}
+
 fn dive(c: &mut Cpu, slot: u32, name_at: u32) {
+    // (Taken every frame: a snap turn asked for while the game films, or with no Mario, is not
+    // kept to be made later.)
+    let snapped = sb4_input::vr_snapped();
     let filmed = !mario_is_there(c) || call(c, fn_8001d390, 0, 0) & 0xFF != 0 || call(c, fn_80020b80, 0, 0) & 0xFF != 0;
     if filmed {
-        head_used(None);
-        second_player(c, None);
-        *DIVE_FOVY.lock().unwrap() = None;
-        *GLOVE_BODY.lock().unwrap() = None;
-        if mario_is_there(c) {
-            body_shown(c, true);
-        }
+        not_dived(c);
         *FACING.lock().unwrap() = None;
         return;
     }
     let holder = call(c, fn_8045a970, 0, 0);
     let context = call(c, fn_80459a00, holder, CAMERA_CONTEXT);
     if !crate::warp::points(context, INVERSE_VIEW + 48) {
-        return;
+        return not_dived(c);
     }
     let read3 = |c: &Cpu, at: u32| [c.mem.rf32(at), c.mem.rf32(at + 4), c.mem.rf32(at + 8)];
     let at = call(c, fn_8004f0f0, 0, 0);
     let feet = read3(c, at);
     call(c, fn_8004f3d0, slot, 0);
-    let Some(up) = unit(read3(c, slot)) else { return };
+    let Some(up) = unit(read3(c, slot)) else { return not_dived(c) };
     // The way the body faces, laid flat on Mario's ground: first the way the game's camera looks
     // (its -z, from the inverse view's third column), then turned by the right stick.
     let inverse = context + INVERSE_VIEW;
     let looks = [-c.mem.rf32(inverse + 8), -c.mem.rf32(inverse + 24), -c.mem.rf32(inverse + 40)];
     let mut facing = FACING.lock().unwrap();
     let flat = |v: Vec3| unit(sub(v, scale(up, dot(v, up))));
-    let Some(forward) = facing.and_then(flat).or_else(|| flat(looks)) else { return };
-    let forward = turned(forward, up, -(sb4_input::vr_turning() / GAME_RATE + sb4_input::vr_snapped()));
+    let Some(forward) = facing.and_then(flat).or_else(|| flat(looks)) else {
+        drop(facing);
+        return not_dived(c);
+    };
+    let forward = turned(forward, up, -(sb4_input::vr_turning() / GAME_RATE + snapped));
     *facing = Some(forward);
     drop(facing);
     let eye = eyes(c, name_at, feet, up, forward);
@@ -608,7 +623,8 @@ fn own_hands_shown(c: &mut Cpu, shown: bool) {
 
 /// `J3DModelX::directDraw(model)`: how Mario's models are drawn; with a second player at the
 /// window in full dive, his body's and face's draws are marked for the window alone, and his
-/// gloves', on the player's hands, for the eyes alone (see `vr_pointer`).
+/// gloves', on the player's hands, for the eyes alone (see `vr_pointer`); and with the light
+/// traced, as his (see `shadow_swap`).
 #[unsafe(no_mangle)]
 pub fn hle_mario_draw(c: &mut Cpu) {
     let model = c.r[3];
@@ -616,7 +632,13 @@ pub fn hle_mario_draw(c: &mut Cpu) {
     if seen.is_some() {
         crate::vr_pointer::mark_for(c, seen);
     }
+    // (With the light traced, his models are marked: see `shadow_swap`.)
+    let mario = crate::shadow_swap::tracing() && mario_seen_in(c, model).is_some();
+    let marked = crate::shadow_swap::mark_mario(c, mario);
     orig_fn_80384c40(c);
+    if marked {
+        crate::shadow_swap::unmark(c);
+    }
     if seen.is_some() {
         crate::vr_pointer::mark_for(c, None);
     }

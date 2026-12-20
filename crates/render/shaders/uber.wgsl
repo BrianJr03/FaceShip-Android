@@ -63,8 +63,9 @@ struct Blocks {
     // VR's immersive view (0: none): where the eye's words start in `consts` (the low 31 bits).
     // A 3x4 matrix by rows, from the game's view to the eye's, then the eye's lens as the first
     // four projection parameters, then the interface's panel: half its width and height and how
-    // far in front it is, in the game's units. A draw in perspective is seen through them; with
-    // bit 31, a draw of the game's interface is put on the panel.
+    // far in front it is, in the game's units (and more for the panel: `EYE_WORDS` in the
+    // renderer). A draw in perspective is seen through them; with bit 31, a draw of the game's
+    // interface is put on the panel.
     eye: u32,
 }
 
@@ -806,7 +807,13 @@ fn clip_position(at: vec3<f32>) -> vec4<f32> {
             let aim = vec2<f32>(float(e + 23u), float(e + 24u));
             on = aim + (on - aim) * float(e + 25u);
         }
-        let seen = eye_turned(e, vec3<f32>(on.x * float(e + panel_words), on.y * float(e + panel_words + 1u), -float(e + panel_words + 2u)));
+        let flat = vec3<f32>(on.x * float(e + panel_words), on.y * float(e + panel_words + 1u), -float(e + panel_words + 2u));
+        var seen = eye_turned(e, flat);
+        // (Full dive's interface panel goes with the head as it is now: straight ahead of it, seen
+        // from the eye's place beside the middle. See `vr::immersive_eye`.)
+        if (panel_words == 16u && float(e + 29u) != 0.0) {
+            seen = flat - vec3<f32>(float(e + 26u), float(e + 27u), float(e + 28u));
+        }
         let lens = vec4<f32>(float(e + 12u), float(e + 13u), float(e + 14u), float(e + 15u));
         let out = vec4<f32>(lens.x * seen.x + lens.y * seen.z, lens.z * seen.y + lens.w * seen.z, 0.0, -seen.z);
         return vec4<f32>(out.x, -out.y, depth / w * out.w, out.w);
@@ -1674,14 +1681,22 @@ struct MotionOut {
 // What a draw writes of motion, by bits 1-3 of `pc.motion`: 1, a solid surface in the scene: its
 // own movement; 2, a solid flat picture: none; 3, the interface, drawn over the scene with
 // alpha: none, and little trust in the pictures before, as much as it covers; 4, glints on water
-// and their like (`soft_cut`): what they are over keeps its movement, and has little trust; else
-// nothing (what is drawn through, added on or multiplied in moves with what it is drawn over).
+// and their like (`soft_cut`): what they are over keeps its movement, and has little trust; 5, a
+// particle (a spark, a flame, a drop of lava: see `particle` in the renderer): what it is over keeps
+// its movement, and where it shows, the pictures before are not to be trusted at all, as it moves
+// on its own; else nothing (what is drawn through, added on or multiplied in moves with what it is
+// drawn over).
 // The interface's mask goes up to 0.9, not 1: FSR's guide finds values near 1 rarely look good
 // and asks for about 0.9 at most (XeSS holds its own at 0.8; DLSS takes 1 as no history).
 const INTERFACE_REACTIVE: f32 = 0.9;
 // That of a solid surface that was not where its motion says (bit 4: it is new, or has jumped, as
 // Mario does in a spin): a little more, by which `moved.wgsl` tells it from the interface.
 const JUMPED_REACTIVE: f32 = 0.95;
+// A particle's mark (see `particle` in the renderer, for why), where its alpha is at least
+// `PARTICLE_SHOWS`: no trust at all, by which `moved.wgsl` takes it from the picture drawn, where it
+// is now, and also tells where the last picture had one, which has moved on.
+const PARTICLE_REACTIVE: f32 = 1.0;
+const PARTICLE_SHOWS: f32 = 0.1;
 fn motion_out(in: Varyings, alpha: f32) -> MotionOut {
     var out: MotionOut;
     let mode = (pc.motion >> 1u) & 7u;
@@ -1702,6 +1717,9 @@ fn motion_out(in: Varyings, alpha: f32) -> MotionOut {
     } else if (mode == 4u) {
         out.motion = vec4<f32>(0.0);
         out.reactive = vec4<f32>(INTERFACE_REACTIVE, 0.0, 0.0, a);
+    } else if (mode == 5u) {
+        out.motion = vec4<f32>(0.0);
+        out.reactive = vec4<f32>(PARTICLE_REACTIVE, 0.0, 0.0, select(0.0, 1.0, a >= PARTICLE_SHOWS));
     } else {
         out.motion = vec4<f32>(0.0);
         out.reactive = vec4<f32>(0.0);

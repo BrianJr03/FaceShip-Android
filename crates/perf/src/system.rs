@@ -812,6 +812,7 @@ mod windows {
         let mut threads = Threads { pid: unsafe { GetCurrentProcessId() }, known: HashMap::new() };
         let mut gpu: Option<GpuCounter> = None;
         let mut gpu_opened = Instant::now();
+        let mut gpu_usage: Option<f32> = None;
         let mut last: Option<(Instant, u64)> = None;
         loop {
             if crate::mode() != crate::DEV {
@@ -819,6 +820,7 @@ mod windows {
                 last = None;
                 threads.known.clear();
                 gpu = None;
+                gpu_usage = None;
                 std::thread::sleep(Duration::from_millis(250));
                 continue;
             }
@@ -836,11 +838,19 @@ mod windows {
             last = cpu_ticks.map(|t| (now, t));
             (snapshot.process_private, snapshot.process_working_set, snapshot.system_used, snapshot.system_total) = memory();
             // Engines of a process appear when it first uses them, so look for new ones now and then.
+            // (A counter is a rate between two collections: read in the turn it was opened, the
+            // moment since its first is no measure. The reading before stands for that turn.)
             if gpu.is_none() || gpu_opened.elapsed() > Duration::from_secs(30) {
                 gpu = GpuCounter::open();
                 gpu_opened = Instant::now();
+                // (None to open again: no reading of a counter gone.)
+                if gpu.is_none() {
+                    gpu_usage = None;
+                }
+            } else {
+                gpu_usage = gpu.as_mut().and_then(GpuCounter::read);
             }
-            snapshot.gpu_usage = gpu.as_mut().and_then(GpuCounter::read);
+            snapshot.gpu_usage = gpu_usage;
             *LATEST.lock().unwrap_or_else(|e| e.into_inner()) = snapshot;
             std::thread::sleep(Duration::from_millis(500));
         }

@@ -284,11 +284,12 @@ fn warm_up(d: &ash::Device, accel: &ash::khr::acceleration_structure::Device, me
         let infos: Vec<_> = blas.iter().map(|&(info, to, at)| info.dst_acceleration_structure(to).scratch_data(vk::DeviceOrHostAddressKHR { device_address: scratch + at })).collect();
         let part_ranges: Vec<&[vk::AccelerationStructureBuildRangeInfoKHR]> = ranges.iter().map(|r| &r[..]).collect();
         accel.cmd_build_acceleration_structures(cmd, &infos, &part_ranges);
+        // (The top level's scratch is the first part's: written again, not only read.)
         let barrier = vk::MemoryBarrier2::default()
             .src_stage_mask(vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR)
             .src_access_mask(vk::AccessFlags2::ACCELERATION_STRUCTURE_WRITE_KHR)
             .dst_stage_mask(vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR)
-            .dst_access_mask(vk::AccessFlags2::ACCELERATION_STRUCTURE_READ_KHR);
+            .dst_access_mask(vk::AccessFlags2::ACCELERATION_STRUCTURE_READ_KHR | vk::AccessFlags2::ACCELERATION_STRUCTURE_WRITE_KHR);
         d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().memory_barriers(&[barrier]));
         let tlas_info = tlas_info.dst_acceleration_structure(tlas).scratch_data(vk::DeviceOrHostAddressKHR { device_address: scratch });
         accel.cmd_build_acceleration_structures(cmd, &[tlas_info], &[&[vk::AccelerationStructureBuildRangeInfoKHR::default().primitive_count(1)][..]]);
@@ -362,6 +363,10 @@ pub const MOVING: u32 = 2048;
 /// From this bit up, thirteen bits: the draw's lights as pathtrace.wgsl's `direct_light` takes them
 /// (see `renderer::told_lights`).
 pub const LIGHTS_SHIFT: u32 = 12;
+/// One of Mario's own models, as the game marks them (see `PLAYER_MARK` in renderer.rs): while
+/// he is in the air ([`Scene::player_air`]) his triangles are not opaque, and the shadows he
+/// casts on what is not him go over to the game's own (pathtrace.wgsl's `PLAYER`).
+pub const PLAYER: u32 = 1 << 31;
 
 /// What a record takes in pathtrace.wgsl's `emits`, in bytes.
 const EMITS_SIZE: u64 = 32;
@@ -495,6 +500,9 @@ pub struct Scene {
     /// The turn (a quaternion: x, y, z, w) from where the game's main light is now to where the
     /// shadows are cast from (see `Renderer::steady_sun`): no turn is [0, 0, 0, 1].
     pub sun_turn: [f32; 4],
+    /// How far Mario's shadow has gone over to the game's own as he is in the air, 0 to 63 (see
+    /// [`PLAYER`]).
+    pub player_air: u32,
     /// The buffers the records name.
     pub consts: vk::Buffer,
     pub geometry: [(vk::Buffer, vk::Buffer); GEOMETRY_BUFFERS],
@@ -537,6 +545,40 @@ pub struct Options {
     /// Reconstruction's, the last it made moved on, are as drawn where that had nothing, at the
     /// edges of what moved and what came into sight: as traced, the light there was speckled.)
     pub between: bool,
+}
+
+/// What [`Tracer::new`] has made so far: let go of if a later step fails.
+#[derive(Default)]
+struct Partly {
+    set_layouts: Vec<vk::DescriptorSetLayout>,
+    layouts: Vec<vk::PipelineLayout>,
+    /// (Their descriptor sets go with them.)
+    pools: Vec<vk::DescriptorPool>,
+    sampler: Option<vk::Sampler>,
+    buffers: Vec<Buffer>,
+}
+
+impl Partly {
+    fn undo(&mut self, gpu: &Gpu) {
+        let d = &gpu.device;
+        for buffer in self.buffers.drain(..) {
+            buffer.destroy(gpu);
+        }
+        unsafe {
+            if let Some(sampler) = self.sampler.take() {
+                d.destroy_sampler(sampler, None);
+            }
+            for pool in self.pools.drain(..) {
+                d.destroy_descriptor_pool(pool, None);
+            }
+            for layout in self.layouts.drain(..) {
+                d.destroy_pipeline_layout(layout, None);
+            }
+            for set_layout in self.set_layouts.drain(..) {
+                d.destroy_descriptor_set_layout(set_layout, None);
+            }
+        }
+    }
 }
 
 /// A buffer in the graphics card's memory, with its address.
@@ -788,6 +830,32 @@ pub struct Tracer {
     openness_fresh: bool,
     /// Development aid (`SB4_TRACE_TIMER`): the card's time for each of the passes.
     timer: Option<Timer>,
+    /// The sizes last asked of the driver for each part's structure, and for the scene's (last),
+    /// with what they were worked out from: asked again only when that changes (see [`Sized`]).
+    sized: [Option<Sized>; PARTS + 1],
+}
+
+/// What a structure's build sizes were worked out from, and they: the build's flags, and each
+/// draw's corners and geometry flags (all the sizes depend on: not where its corners are). For
+/// the scene's structure, its flags alone (it has a place for each part, filled or not).
+struct Sized {
+    flags: vk::BuildAccelerationStructureFlagsKHR,
+    shape: Vec<(u32, u32)>,
+    size: u64,
+    scratch: u64,
+}
+
+impl Sized {
+    /// The sizes of a structure of `shape` built with `flags`, as last asked (`last`), or asked of
+    /// the driver by `ask` and kept in `last`.
+    fn of(last: &mut Option<Sized>, flags: vk::BuildAccelerationStructureFlagsKHR, shape: Vec<(u32, u32)>, ask: impl FnOnce() -> vk::AccelerationStructureBuildSizesInfoKHR<'static>) -> (u64, u64) {
+        if let Some(s) = last.as_ref().filter(|s| s.flags == flags && s.shape == shape) {
+            return (s.size, s.scratch);
+        }
+        let sizes = ask();
+        *last = Some(Sized { flags, shape, size: sizes.acceleration_structure_size, scratch: sizes.build_scratch_size });
+        (sizes.acceleration_structure_size, sizes.build_scratch_size)
+    }
 }
 
 /// The card's time for the tracer's passes, said in the log every few seconds (medians): with
@@ -920,6 +988,12 @@ const DENOISE_IMAGES: usize = 14;
 
 impl Tracer {
     pub fn new(gpu: &Gpu, cache: vk::PipelineCache) -> Result<Tracer> {
+        // (What was made before a step that fails is let go of: the tracer is not tried again.)
+        let mut so_far = Partly::default();
+        Tracer::make(gpu, cache, &mut so_far).inspect_err(|_| so_far.undo(gpu))
+    }
+
+    fn make(gpu: &Gpu, cache: vk::PipelineCache, so_far: &mut Partly) -> Result<Tracer> {
         let d = &gpu.device;
         let all = vk::ShaderStageFlags::COMPUTE;
         let binding = |n: u32, ty: vk::DescriptorType, count: u32| {
@@ -962,10 +1036,12 @@ impl Tracer {
         let set_info = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings).push_next(&mut flags_info);
         let set_layout = unsafe { d.create_descriptor_set_layout(&set_info, None) }
             .map_err(vk_err("create descriptor set layout"))?;
+        so_far.set_layouts.push(set_layout);
         let ranges = [vk::PushConstantRange::default().stage_flags(all).size(std::mem::size_of::<Constants>() as u32)];
         let set_layouts = [set_layout];
         let layout = unsafe { d.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&set_layouts).push_constant_ranges(&ranges), None) }
             .map_err(vk_err("create pipeline layout"))?;
+        so_far.layouts.push(layout);
         let f = FRAMES_IN_FLIGHT as u32;
         let sizes = [
             vk::DescriptorPoolSize { ty: T::STORAGE_BUFFER, descriptor_count: f * (8 + 2 * geometry) },
@@ -976,6 +1052,7 @@ impl Tracer {
         ];
         let pool = unsafe { d.create_descriptor_pool(&vk::DescriptorPoolCreateInfo::default().max_sets(f).pool_sizes(&sizes), None) }
             .map_err(vk_err("create descriptor pool"))?;
+        so_far.pools.push(pool);
         let layouts = [set_layout; FRAMES_IN_FLIGHT];
         let made = unsafe { d.allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo::default().descriptor_pool(pool).set_layouts(&layouts)) }
             .map_err(vk_err("allocate descriptor sets"))?;
@@ -987,12 +1064,14 @@ impl Tracer {
             .collect();
         let denoise_set_layout = unsafe { d.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&denoise_bindings), None) }
             .map_err(vk_err("create descriptor set layout"))?;
+        so_far.set_layouts.push(denoise_set_layout);
         let denoise_ranges = [vk::PushConstantRange::default().stage_flags(all).size(std::mem::size_of::<DenoiseConstants>() as u32)];
         let denoise_set_layouts = [denoise_set_layout];
         let denoise_layout = unsafe {
             d.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&denoise_set_layouts).push_constant_ranges(&denoise_ranges), None)
         }
         .map_err(vk_err("create pipeline layout"))?;
+        so_far.layouts.push(denoise_layout);
         let n = (FRAMES_IN_FLIGHT * DENOISE_SETS) as u32;
         let denoise_sizes = [
             vk::DescriptorPoolSize { ty: T::SAMPLED_IMAGE, descriptor_count: n * DENOISE_READ as u32 },
@@ -1000,6 +1079,7 @@ impl Tracer {
         ];
         let denoise_pool = unsafe { d.create_descriptor_pool(&vk::DescriptorPoolCreateInfo::default().max_sets(n).pool_sizes(&denoise_sizes), None) }
             .map_err(vk_err("create descriptor pool"))?;
+        so_far.pools.push(denoise_pool);
         let denoise_layouts = vec![denoise_set_layout; n as usize];
         let made = unsafe { d.allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo::default().descriptor_pool(denoise_pool).set_layouts(&denoise_layouts)) }
             .map_err(vk_err("allocate descriptor sets"))?;
@@ -1019,8 +1099,11 @@ impl Tracer {
             )
         }
         .map_err(vk_err("create sampler"))?;
+        so_far.sampler = Some(sampler);
         let stand_in = Buffer::new(gpu, 256, vk::BufferUsageFlags::STORAGE_BUFFER)?;
+        so_far.buffers.push(Buffer { ..stand_in });
         let openness = Buffer::new(gpu, 32, vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST)?;
+        so_far.buffers.push(Buffer { ..openness });
         // (Last: nothing after it can fail and leave the thread with the device.)
         let device = d.clone();
         let info = gpu.shader_info.clone();
@@ -1089,6 +1172,7 @@ impl Tracer {
             emits_said: None,
             openness_fresh: true,
             timer: Timer::new(gpu),
+            sized: Default::default(),
         })
     }
 
@@ -1181,7 +1265,10 @@ impl Tracer {
                     .image(image)
                     .old_layout(vk::ImageLayout::UNDEFINED)
                     .new_layout(vk::ImageLayout::GENERAL)
-                    .src_stage_mask(vk::PipelineStageFlags2::TOP_OF_PIPE)
+                    // (After all before it: a picture new to the tracer may have been given
+                    // to DLSS already, which changes its layout as it reads it.)
+                    .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+                    .src_access_mask(vk::AccessFlags2::MEMORY_WRITE)
                     .dst_stage_mask(vk::PipelineStageFlags2::ALL_TRANSFER | vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::FRAGMENT_SHADER)
                     .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE | vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE)
                     .subresource_range(color)
@@ -1517,9 +1604,11 @@ impl Tracer {
         self.say_emits(gpu);
 
         // The parts' geometries: one a draw, its own triangles.
-        let mut geometries: [Vec<vk::AccelerationStructureGeometryKHR>; PARTS] = Default::default();
-        let mut ranges: [Vec<vk::AccelerationStructureBuildRangeInfoKHR>; PARTS] = Default::default();
-        let mut counts: [Vec<u32>; PARTS] = Default::default();
+        // (Each list as long as it will be from the start.)
+        let mut geometries: [Vec<vk::AccelerationStructureGeometryKHR>; PARTS] = std::array::from_fn(|p| Vec::with_capacity(scene.parts[p] as usize));
+        let mut ranges: [Vec<vk::AccelerationStructureBuildRangeInfoKHR>; PARTS] = std::array::from_fn(|p| Vec::with_capacity(scene.parts[p] as usize));
+        let mut counts: [Vec<u32>; PARTS] = std::array::from_fn(|p| Vec::with_capacity(scene.parts[p] as usize));
+        let mut shapes: [Vec<(u32, u32)>; PARTS] = std::array::from_fn(|p| Vec::with_capacity(scene.parts[p] as usize));
         let mut first = 0usize;
         for part in 0..PARTS {
             let n = scene.parts[part] as usize;
@@ -1530,7 +1619,9 @@ impl Tracer {
                     .vertex_stride(12)
                     .max_vertex(r.corners.max(1) - 1)
                     .index_type(vk::IndexType::NONE_KHR);
-                let flags = if r.flags & (ALPHA_TESTED | SEEN_THROUGH) != 0 || part == GLOWS {
+                // (Mario in the air: see `PLAYER`.)
+                let player = r.flags & PLAYER != 0 && scene.player_air > 0;
+                let flags = if r.flags & (ALPHA_TESTED | SEEN_THROUGH) != 0 || part == GLOWS || player {
                     vk::GeometryFlagsKHR::NO_DUPLICATE_ANY_HIT_INVOCATION
                 } else {
                     vk::GeometryFlagsKHR::OPAQUE
@@ -1543,6 +1634,7 @@ impl Tracer {
                 );
                 ranges[part].push(vk::AccelerationStructureBuildRangeInfoKHR::default().primitive_count(r.corners / 3));
                 counts[part].push(r.corners / 3);
+                shapes[part].push((r.corners, flags.as_raw()));
             }
             first += n;
         }
@@ -1587,16 +1679,19 @@ impl Tracer {
                 .flags(build_flags)
                 .mode(vk::BuildAccelerationStructureModeKHR::BUILD)
                 .geometries(&geometries[part]);
-            let mut sizes = vk::AccelerationStructureBuildSizesInfoKHR::default();
-            unsafe { rt.accel.get_acceleration_structure_build_sizes(vk::AccelerationStructureBuildTypeKHR::DEVICE, &info, &counts[part], &mut sizes) };
-            if self.blas[part].as_ref().is_none_or(|a| a.buffer.size < sizes.acceleration_structure_size) {
-                let made = Accel::new(gpu, (sizes.acceleration_structure_size * 3 / 2).next_multiple_of(256), vk::AccelerationStructureTypeKHR::BOTTOM_LEVEL)?;
+            let (size, build_scratch) = Sized::of(&mut self.sized[part], build_flags, std::mem::take(&mut shapes[part]), || {
+                let mut sizes = vk::AccelerationStructureBuildSizesInfoKHR::default();
+                unsafe { rt.accel.get_acceleration_structure_build_sizes(vk::AccelerationStructureBuildTypeKHR::DEVICE, &info, &counts[part], &mut sizes) };
+                sizes
+            });
+            if self.blas[part].as_ref().is_none_or(|a| a.buffer.size < size) {
+                let made = Accel::new(gpu, (size * 3 / 2).next_multiple_of(256), vk::AccelerationStructureTypeKHR::BOTTOM_LEVEL)?;
                 if let Some(old) = self.blas[part].replace(made) {
                     self.throw(Garbage::Accel(old));
                 }
             }
             scratch_at[part] = scratch_size;
-            scratch_size = (scratch_size + sizes.build_scratch_size).next_multiple_of(align);
+            scratch_size = (scratch_size + build_scratch).next_multiple_of(align);
         }
         // The instances: each part's structure once, where it is (eye space).
         let identity = vk::TransformMatrixKHR { matrix: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0] };
@@ -1644,16 +1739,19 @@ impl Tracer {
             .flags(build_flags)
             .mode(vk::BuildAccelerationStructureModeKHR::BUILD)
             .geometries(&tlas_geometry);
-        let mut tlas_sizes = vk::AccelerationStructureBuildSizesInfoKHR::default();
-        unsafe { rt.accel.get_acceleration_structure_build_sizes(vk::AccelerationStructureBuildTypeKHR::DEVICE, &tlas_info, &[PARTS as u32], &mut tlas_sizes) };
-        if self.tlas.as_ref().is_none_or(|a| a.buffer.size < tlas_sizes.acceleration_structure_size) {
-            let made = Accel::new(gpu, tlas_sizes.acceleration_structure_size.next_multiple_of(256), vk::AccelerationStructureTypeKHR::TOP_LEVEL)?;
+        let (tlas_size, tlas_scratch) = Sized::of(&mut self.sized[PARTS], build_flags, Vec::new(), || {
+            let mut sizes = vk::AccelerationStructureBuildSizesInfoKHR::default();
+            unsafe { rt.accel.get_acceleration_structure_build_sizes(vk::AccelerationStructureBuildTypeKHR::DEVICE, &tlas_info, &[PARTS as u32], &mut sizes) };
+            sizes
+        });
+        if self.tlas.as_ref().is_none_or(|a| a.buffer.size < tlas_size) {
+            let made = Accel::new(gpu, tlas_size.next_multiple_of(256), vk::AccelerationStructureTypeKHR::TOP_LEVEL)?;
             if let Some(old) = self.tlas.replace(made) {
                 self.throw(Garbage::Accel(old));
             }
         }
         scratch_at[PARTS] = scratch_size;
-        scratch_size += tlas_sizes.build_scratch_size;
+        scratch_size += tlas_scratch;
         self.room(gpu, |t| &mut t.scratch, scratch_size + align, vk::BufferUsageFlags::STORAGE_BUFFER)?;
         let scratch_address = self.scratch.as_ref().map_or(0, |b| b.address.next_multiple_of(align));
 
@@ -1756,10 +1854,11 @@ impl Tracer {
 
         // What the frames before did with the buffers and pictures is done before they are
         // written again; new pictures go to the general layout, where they stay.
+        // (The clears of new pictures below too: DLSS changes the guides' layouts as it reads them.)
         let everything = vk::MemoryBarrier2::default()
             .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
             .src_access_mask(vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE)
-            .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR)
+            .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR | vk::PipelineStageFlags2::ALL_TRANSFER)
             .dst_access_mask(vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE);
         let whole = vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(1).layer_count(1);
         let new: Vec<vk::Image> = std::mem::take(&mut self.fresh);
@@ -1770,7 +1869,10 @@ impl Tracer {
                     .image(image)
                     .old_layout(vk::ImageLayout::UNDEFINED)
                     .new_layout(vk::ImageLayout::GENERAL)
-                    .src_stage_mask(vk::PipelineStageFlags2::TOP_OF_PIPE)
+                    // (After all before it: a picture new to the tracer may have been given
+                    // to DLSS already, which changes its layout as it reads it.)
+                    .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+                    .src_access_mask(vk::AccessFlags2::MEMORY_WRITE)
                     .dst_stage_mask(vk::PipelineStageFlags2::ALL_TRANSFER | vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::FRAGMENT_SHADER)
                     .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE | vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE)
                     .subresource_range(whole)
@@ -1819,6 +1921,8 @@ impl Tracer {
         if scene.records.iter().any(|r| r.flags & REFLECTS_ONLY != 0) {
             flags |= 1 << 25;
         }
+        // (Bits 26-31: how far Mario's shadow has gone over to the game's, see `PLAYER`.)
+        flags |= scene.player_air.min(63) << 26;
         // (Another scene, or the first: how open the one before was says nothing of it.)
         if !self.went_on || !scene.continued {
             flags |= 1 << 24;

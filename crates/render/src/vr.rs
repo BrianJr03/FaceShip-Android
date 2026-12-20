@@ -427,6 +427,17 @@ pub(crate) fn immersive_eye(view: &sb4_xr::View, dive: bool, middle: [f32; 3], p
     words[23] = across;
     words[24] = -down;
     words[25] = CURSOR_SIZE;
+    // With the game's camera turned by the head (full dive): the interface's panel goes with the
+    // head as it is now, straight ahead of it at the panel's distance, seen from where this eye is
+    // beside the middle in the head's own space (the eyes looking as the head does). Through the
+    // eye's words it went with the head as the game's frame had it: it lagged a turn by the frame's
+    // age and was put straight at the next frame, so it swam as the head turned.
+    if dive && head.is_some() {
+        let (o, at) = (view.pose.orientation, view.pose.position);
+        let side = quat_turn([-o.x, -o.y, -o.z, o.w], [at.x - middle[0], at.y - middle[1], at.z - middle[2]]);
+        words[26..29].copy_from_slice(&side.map(|v| v * k));
+        words[29] = 1.0;
+    }
     words
 }
 
@@ -608,6 +619,22 @@ mod tests {
         let words = immersive_eye(&further, true, between_eyes(&views), &PANEL, Some(head), None, None, None, K);
         let seen = through(&words, [0.0, 0.0, -300.0]);
         assert!((seen[0].atan2(-seen[2]).to_degrees() - 10.0).abs() < 1e-2, "{seen:?}");
+    }
+
+    #[test]
+    fn in_full_dive_the_panel_goes_with_the_head_as_it_is_now() {
+        // The head turned 90° left with the game's camera, then 10° further: the panel is still
+        // straight ahead of it, each eye 3.2 cm from the middle in the head's own space.
+        let turned = |yaw: f32, side: f32| view(yaw, [-side * yaw.cos(), 0.0, side * yaw.sin()]);
+        let views = [turned(std::f32::consts::FRAC_PI_2, 0.032), turned(std::f32::consts::FRAC_PI_2, -0.032)];
+        let (head, _) = head_of(&views);
+        let further = turned(std::f32::consts::FRAC_PI_2 + 10f32.to_radians(), 0.032);
+        let words = immersive_eye(&further, true, between_eyes(&views), &PANEL, Some(head), None, None, None, K);
+        assert_eq!(words[29], 1.0);
+        assert!((words[26] + 3.2).abs() < 0.05 && words[27].abs() < 1e-3 && words[28].abs() < 0.05, "{:?}", &words[26..29]);
+        // Not where the game's camera is its own (no head), nor outside full dive.
+        assert_eq!(immersive_eye(&further, true, between_eyes(&views), &PANEL, None, None, None, None, K)[29], 0.0);
+        assert_eq!(immersive_eye(&further, false, between_eyes(&views), &PANEL, None, None, None, None, K)[29], 0.0);
     }
 
     #[test]

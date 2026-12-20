@@ -193,8 +193,9 @@ pub fn dropdown(
         Some(k) if k.left || k.right => key_choice(Some(k), selected, items.len()),
         _ => None,
     };
-    let pressed = keys.is_some_and(|k| k.select);
-    if widgets::dropdown_button(ui, cx, rect, id, current, open, enabled) || scripted || pressed
+    // (A list with nothing in it, drawn as not to be used, opens by no means.)
+    let pressed = enabled && keys.is_some_and(|k| k.select);
+    if widgets::dropdown_button(ui, cx, rect, id, current, open, enabled) || (enabled && scripted) || pressed
     {
         if pressed {
             cx.sfx(Sfx::Select);
@@ -645,12 +646,13 @@ pub fn vr_page(ui: &Ui, cx: &Cx, rows: &mut Rows, page: VrPage) {
     rows.note(
         ui,
         cx,
-        "Theater: the game on a big screen in a room of its own. Immersive: the game's world all round you, from its own camera, which your head looks round in. Full Dive: from Mario's own eyes.",
+        "Theater: the game on a big screen in a room of its own. Immersive: the game's world all round you, from its own camera, which your head looks round in. First person: from Mario's own eyes.",
         color::FAINT,
     );
+    rows.note(ui, cx, "In the headset the game is drawn without path tracing and without an upscaler: those are for the window.", color::FAINT);
 
     rows.space(8.0);
-    rows.heading(ui, cx, "Immersive and Full Dive");
+    rows.heading(ui, cx, "Immersive and First person");
     let turns = ["Snap", "Smooth"];
     if let Some(i) = choice_row(ui, cx, rows, "Turning", "vr_snap_turn", &turns, Some(usize::from(!vr.snap_turn)), true) {
         vr.snap_turn = i == 0;
@@ -672,7 +674,7 @@ pub fn vr_page(ui: &Ui, cx: &Cx, rows: &mut Rows, page: VrPage) {
         |v| format!("{v:.0}° a second"),
         !vr.snap_turn,
     );
-    rows.note(ui, cx, "Full Dive: the right stick turns you, a step at a time or smoothly.", color::FAINT);
+    rows.note(ui, cx, "First person: the right stick turns you, a step at a time or smoothly.", color::FAINT);
     slider_row(
         ui,
         cx,
@@ -684,7 +686,7 @@ pub fn vr_page(ui: &Ui, cx: &Cx, rows: &mut Rows, page: VrPage) {
         |v| if v >= 0.995 { "Life size".to_string() } else { format!("{:.0}% of life size", v * 100.0) },
         true,
     );
-    rows.note(ui, cx, "Full Dive: how big the world is around you. Smaller is easier to get around in; at life size Mario is as tall as you.", color::FAINT);
+    rows.note(ui, cx, "First person: how big the world is around you. Smaller is easier to get around in; at life size Mario is as tall as you.", color::FAINT);
     slider_row(
         ui,
         cx,
@@ -696,7 +698,7 @@ pub fn vr_page(ui: &Ui, cx: &Cx, rows: &mut Rows, page: VrPage) {
         |v| if v <= 0.0 { "Off".to_string() } else { format!("{:.0}%", v * 100.0) },
         true,
     );
-    rows.note(ui, cx, "Full Dive, in play: the edges of your view darken while you turn or move, which eases motion sickness.", color::FAINT);
+    rows.note(ui, cx, "First person, in play: the edges of your view darken while you turn or move, which eases motion sickness.", color::FAINT);
     slider_row(
         ui,
         cx,
@@ -724,7 +726,7 @@ pub fn vr_page(ui: &Ui, cx: &Cx, rows: &mut Rows, page: VrPage) {
     if let Some(i) = choice_row(ui, cx, rows, "Player Count", "vr_player_count", &players, Some(usize::from(vr.two_players)), true) {
         vr.two_players = i == 1;
     }
-    rows.note(ui, cx, "Full Dive: with 2P, the window shows the game in third person, for a second player to play on.", color::FAINT);
+    rows.note(ui, cx, "First person: with 2P, the window shows the game in third person, for a second player to play on.", color::FAINT);
 
     rows.space(8.0);
     rows.heading(ui, cx, "VR theater");

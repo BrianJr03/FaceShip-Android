@@ -223,6 +223,9 @@ pub struct State {
     /// Where the Game Files menu's Back item was when it was last drawn: Change Version comes and goes
     /// before it, and the cursor that was on Back stays on Back.
     pub files_back: usize,
+    /// What the Updates menu's cursor was on when it was last drawn, and at which line: lines come
+    /// and go above it, and it stays on what it was on.
+    pub updates_on: Option<(u8, usize)>,
     /// The Mods screen's lists and downloads.
     pub mods: crate::mods_page::ModsPage,
     /// Checking for and installing new versions.
@@ -420,6 +423,7 @@ impl State {
             },
             cursors: [0; 6],
             files_back: 0,
+            updates_on: None,
             mods: Default::default(),
             updates,
             focus: Focus::Menu,
@@ -490,6 +494,9 @@ impl State {
     /// it may have come from) to the settings file straight away, leaving every other unsaved
     /// change alone, so the next start finds the game without asking.
     pub fn remember_game_folder(&mut self) {
+        // What the game's own menu wrote a moment ago, not yet followed, is taken in first, so
+        // that it is not written over.
+        self.take_in_disk();
         let mut on_disk = self.saved.clone();
         // With the disc image and key it may have come from.
         on_disk.game = self.settings.game.clone();
@@ -825,6 +832,9 @@ impl State {
                 _ if wait => {
                     let missing = crate::gamefiles::GameDir::locate(folder).and_then(|game| crate::gamefiles::missing_files(&game));
                     self.files_scan = Some((folder.clone(), missing.clone()));
+                    // A count still going on in the background is older than this one: were it
+                    // taken in when it ends, it would put back what it found.
+                    self.files_job = None;
                     missing
                 }
                 _ => {
@@ -904,10 +914,15 @@ impl State {
         }
         match &self.texture_pack_count {
             Some((counting, result)) if *counting == folder => {
-                if let Ok(count) = result.try_recv() {
-                    self.texture_pack_files = Some((folder, count));
-                    self.texture_pack_count = None;
-                    return Some(count);
+                match result.try_recv() {
+                    Ok(count) => {
+                        self.texture_pack_files = Some((folder, count));
+                        self.texture_pack_count = None;
+                        return Some(count);
+                    }
+                    // The count's thread died: counted again at the next asking.
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => self.texture_pack_count = None,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 }
             }
             _ => {

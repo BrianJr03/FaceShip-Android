@@ -380,19 +380,23 @@ pub fn hd_levels(f: &Found, level0: &Rgba, up: &Upscaler, how: upscale::Make) ->
     } else {
         Vec::new()
     };
+    // (An intensity texture's levels each the plain mean of the one above: see `down2_plain`. Its
+    // copies made by recipe 8 before this was so keep a little more of their brightness further
+    // down, and are not made again for it.)
+    let half: fn(&Rgba) -> Rgba = if kind.intensity { down2_plain } else { down2 };
     let mut levels = vec![top];
-    levels.push(down2(&levels[0]));
+    levels.push(half(&levels[0]));
     let mut box_filtered = level0.clone();
     for j in 0..t.levels {
         let next = if j == 0 {
             level0.clone()
         } else {
-            box_filtered = down2(&box_filtered);
+            box_filtered = half(&box_filtered);
             let own = upscale::decode_level(t, j);
             if fidelity::mean_difference(&box_filtered, &own) > ARBITRARY_MIP {
                 own
             } else {
-                down2(levels.last().unwrap())
+                half(levels.last().unwrap())
             }
         };
         levels.push(next);

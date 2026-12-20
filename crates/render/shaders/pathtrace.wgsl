@@ -542,6 +542,8 @@ struct Surface {
     // Where it was in the picture before, in clip space (x, y and w), when known (`known`).
     before: vec3<f32>,
     known: bool,
+    // Whether it is Mario's (see `PLAYER`).
+    player: bool,
 }
 
 // The weights of a triangle's corners, as the game gave them, at barycentric place `bary` of the
@@ -933,6 +935,7 @@ fn surface(r: u32, prim: u32, bary: vec2<f32>, dir: vec3<f32>, width: f32, with_
     }
     var s: Surface;
     s.thin = (rec.flags & 16u) != 0u;
+    s.player = (rec.flags & PLAYER) != 0u;
     s.position = pos[0] * w.x + pos[1] * w.y + pos[2] * w.z;
     s.known = known;
     s.before = before[0] * w.x + before[1] * w.y + before[2] * w.z;
@@ -1633,6 +1636,17 @@ fn before(t: f32, r: u32, p: u32, h: Hit) -> bool {
 // from within: the rays that left it met the wall before it, and it was black.
 var<private> not_by: u32 = NO_RECORD;
 
+// Mario's own draws (record flag, see `PLAYER` in trace.rs): while he is in the air his shadow
+// goes over to the game's own drop shadow (see `shadow_swap` in the game), by how far it has
+// gone (`trace.flags` bits 26-31, 0 to 63). His triangles are then not opaque, and are met as
+// opaque by every ray, or by none while `player_out` is set: the shadow rays that look past him.
+const PLAYER: u32 = 0x80000000u;
+var<private> player_out: bool = false;
+
+fn player_fade() -> f32 {
+    return f32(trace.flags >> 26u) / 63.0;
+}
+
 // The surfaces a ray meets between `t_min` and `t_max`: past `since` (where `since.found`), what
 // was met before. The query confirms none of those that are not opaque, and no material code is
 // run while it is open: the caller runs their alpha tests after it, nearest first, each caller in
@@ -1653,6 +1667,17 @@ fn gather(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32, flags: u32,
         let p = c.primitive_index;
         if (r == not_by) {
             continue;
+        }
+        // (Mario in the air: passed, or met as an opaque surface is, those of his draws that were
+        // opaque before: see `PLAYER`.)
+        if ((records[r].flags & PLAYER) != 0u) {
+            if (player_out) {
+                continue;
+            }
+            if ((records[r].flags & (1u | 16u)) == 0u) {
+                rayQueryConfirmIntersection(&q);
+                continue;
+            }
         }
         if (since.found && !(before(since.t, since.record, since.prim, Hit(true, c.t, r, p, c.barycentrics, c.front_face)))) {
             continue;
@@ -1960,6 +1985,8 @@ var<private> nearest: bool = false;
 var<private> blocked: bool;
 var<private> blocked_front: bool;
 var<private> blocked_t: f32;
+// Whether it was Mario (see `PLAYER`).
+var<private> blocked_by_player: bool;
 // The shadow rays' own flags, on top: past a path's first surface, what is cut out (alpha tested)
 // is passed, its shading not paid for.
 var<private> shadow_flags: u32 = RAY_FLAG_NONE;
@@ -1984,6 +2011,7 @@ fn is_lid(h: Hit) -> bool {
 fn light_between(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32, mask: u32, flags: u32) -> vec3<f32> {
     var through = vec3<f32>(1.0);
     blocked = false;
+    blocked_by_player = false;
     // What is seen through shades nothing from `OPEN_DISTANCE` on, and the query that lists the
     // surfaces a ray meets has to go through every one of them (a sea level has a thousand draws of
     // them, which took a third of the card's time for the light of Cosmic Cove's pool): they are
@@ -2007,6 +2035,7 @@ fn light_between(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32, mask
                 blocked = true;
                 blocked_front = g.solid.front;
                 blocked_t = g.solid.t;
+                blocked_by_player = (records[g.solid.record].flags & PLAYER) != 0u;
                 return vec3<f32>(0.0);
             }
             for (var i = 0u; i < g.count; i++) {
@@ -2023,6 +2052,7 @@ fn light_between(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32, mask
                         blocked = true;
                         blocked_front = h.front;
                         blocked_t = h.t;
+                        blocked_by_player = (records[h.record].flags & PLAYER) != 0u;
                         return vec3<f32>(0.0);
                     }
                 }
@@ -2171,6 +2201,10 @@ fn direct_light(s: Surface, view: vec3<f32>) -> Direct {
     // of the pass.)
     let told = rec.flags >> 12u;
     let key = told & 15u;
+    // (Mario's shadow on what is not Mario, as far as it has gone over to the game's: see `PLAYER`.
+    // By the surface's own record: `rec` may be the scene's light record here.)
+    let past_player = player_fade();
+    let looks_past = past_player > 0.0 && !s.player;
     // (And whether that light is a glow from below the camera: see `GLOW_KEEPS`.)
     let glow = (told & 4096u) != 0u;
     // Casting a shadow ray shades what it meets (the alpha test): the draw's blocks are put back.
@@ -2240,6 +2274,11 @@ fn direct_light(s: Surface, view: vec3<f32>) -> Direct {
         if ((!afar || i == key) && end > start) {
             nearest = i == key;
             through = light_through(from_here, dir, start, end, mask, select(s.near, 0.0, start > 0.0));
+            if (looks_past && blocked && blocked_by_player && all(through <= vec3<f32>(0.0))) {
+                player_out = true;
+                through = past_player * light_through(from_here, dir, start, end, mask, select(s.near, 0.0, start > 0.0));
+                player_out = false;
+            }
             if (nearest && blocked && all(through <= vec3<f32>(0.0))) {
                 let round = ROUND_FAR * smoothstep(ROUND_FROM, ROUND_TO, blocked_t);
                 through = vec3<f32>(max(openness.roofed * smoothstep(0.35 * ROOF, ROOF, blocked_t), round));
@@ -2730,7 +2769,8 @@ fn cs_direct(@builtin(global_invocation_id) id: vec3<u32>) {
         textureStore(out_shade, id.xy, vec4<f32>(1.0, 0.0, 0.0, 0.0));
         textureStore(out_highlight, id.xy, vec4<f32>(0.0, 0.0, 0.0, 1.0));
         if (guides) {
-            // (The sky, drawn as it is: all of its colour is its light.)
+            // (The sky, drawn as it is. Its albedo is made the colour drawn there once that is
+            // known, where the specular albedo has no alpha: see `sky_albedo.wgsl`.)
             textureStore(out_albedo, id.xy, vec4<f32>(1.0));
             textureStore(out_specular_albedo, id.xy, vec4<f32>(0.0));
             textureStore(out_normal_roughness, id.xy, vec4<f32>(0.0, 0.0, 1.0, 1.0));

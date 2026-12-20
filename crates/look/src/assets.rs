@@ -210,8 +210,10 @@ pub struct Kit {
 }
 
 impl Kit {
-    pub fn pieces(&self) -> [&Option<Image>; 24] {
+    pub fn pieces(&self) -> [&Option<Image>; 26] {
         [
+            &self.ship,
+            &self.square,
             &self.button,
             &self.panel,
             &self.pointer,
@@ -240,7 +242,7 @@ impl Kit {
     }
 
     pub fn count(&self) -> usize {
-        self.pieces().iter().filter(|p| p.is_some()).count() + self.square.is_some() as usize
+        self.pieces().iter().filter(|p| p.is_some()).count()
     }
 }
 
@@ -1519,7 +1521,7 @@ pub fn load_with_music(game: &GameDir, overrides: &ThemeOverrides, track: &str) 
     assets.notes.push(format!(
         "Interface pieces found: {} of {}",
         assets.kit.count(),
-        assets.kit.pieces().len() + 1
+        assets.kit.pieces().len()
     ));
     assets.game_title = find_game_title(game);
     assets.tracks = crate::jukebox::find_tracks(game);

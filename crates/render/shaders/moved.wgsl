@@ -32,11 +32,20 @@ var<immediate> moved: Moved;
 @group(0) @binding(4) var smp: sampler;
 @group(0) @binding(5) var mask: texture_2d<f32>;
 @group(0) @binding(6) var last_depth: texture_depth_2d;
+// The last upscaled picture's colour as it was drawn (in the corner, as `picture`).
+@group(0) @binding(7) var last_picture: texture_2d<f32>;
+// And its mask.
+@group(0) @binding(8) var last_mask: texture_2d<f32>;
 
-// Over this, the mask says that a thing was not where its motion says, as it is new or has jumped
-// (`JUMPED_REACTIVE` in the uber shader): what the last picture has there is something else. (The
-// interface's mask is under it: that stays where it is, and the last picture has it in full.)
+// Over this, the mask says that a thing was not where its motion says, as it is new or has jumped,
+// or is a particle, which moves on its own over what gives the motion there (`JUMPED_REACTIVE` in
+// the uber shader): what the last picture has there is something else. (The interface's mask is
+// under it: that stays where it is, and the last picture has it in full.)
 const JUMPED: f32 = 0.925;
+// And over this, it is a particle (`PARTICLE_REACTIVE`): where the last picture had one, what it has
+// there moved on its own, not with what gives the motion there. (Moved with that, and held to the
+// colours drawn here, a lava drop left a tinted ring where it had been.)
+const PARTICLE: f32 = 0.975;
 
 @vertex
 fn vs_moved(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -48,6 +57,22 @@ fn vs_moved(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 // detail between the pixels drawn, which is no ghost. This much of how far apart they are, and
 // `moved.detail` besides.
 const DETAIL_SHARE: f32 = 0.25;
+
+// And a point brighter (or darker) than all round it among the nine, as a star is: the upscaler
+// made it as fine as it is, brighter than the one pixel drawn here shows it (drawn at half the
+// size, a star is a part of a pixel), so it may lie past them by this many times as far as it
+// stands out from the next brightest. (Held to them, a star was dimmed in every picture between
+// two of the kit's and came back in the kit's own: in a sky full of stars, one in six of the
+// window's 64-pixel squares flickered standing still.) Something larger that has moved on is
+// not a point, and is held as before.
+const POINT_SHARE: f32 = 3.0;
+
+// Where what is drawn round a pixel is as it was drawn for the last upscaled picture, nothing there
+// has changed, and the last picture is kept as it is: the colours drawn are held to only where they
+// have changed since, by more than this much of how far apart they lie (and of `moved.detail`),
+// fully at twice as much. (The nine are averaged: the last was drawn a part of a pixel aside, by its
+// jitter, which moves a fine thing from one pixel to the next but not out of the nine.)
+const CHANGED: f32 = 0.1;
 
 // How much nearer or further off (a part of it) what the last picture shows may be and still be
 // the same thing, besides how much the surface's own slant makes it. (At 4% and no more, a foot
@@ -94,11 +119,18 @@ fn fs_moved(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let middle = vec2<i32>(floor(at * scale));
     var low = vec3<f32>(1e9);
     var high = vec3<f32>(-1e9);
+    // (The next brightest and the next darkest.)
+    var low2 = vec3<f32>(1e9);
+    var high2 = vec3<f32>(-1e9);
     var nearest = 2.0;
     var mover = middle;
+    var sum = vec3<f32>(0.0);
     for (var i = 0; i < 9; i++) {
         let p = clamp(middle + vec2<i32>(i % 3 - 1, i / 3 - 1), vec2<i32>(0), end);
         let c = textureLoad(picture, p, 0).rgb;
+        sum += c;
+        low2 = min(low2, max(low, c));
+        high2 = max(high2, min(high, c));
         low = min(low, c);
         high = max(high, c);
         let d = textureLoad(depth, p, 0);
@@ -114,9 +146,13 @@ fn fs_moved(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let there = vec2<i32>(floor(was * scale));
     var nearest_then = 2.0;
     var nearest_wide = nearest;
+    var particle_then = false;
     for (var i = 0; i < 18; i++) {
         let d = vec2<i32>(i % 3 - 1, (i % 9) / 3 - 1) * select(1, 2, i >= 9);
         nearest_then = min(nearest_then, textureLoad(last_depth, clamp(there + d, vec2<i32>(0), end), 0));
+        if (i < 9) {
+            particle_then = particle_then || textureLoad(last_mask, clamp(there + d, vec2<i32>(0), end), 0).x > PARTICLE;
+        }
         if (i >= 9) {
             nearest_wide = min(nearest_wide, textureLoad(depth, clamp(middle + d, vec2<i32>(0), end), 0));
         }
@@ -137,9 +173,11 @@ fn fs_moved(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let wide = distance_of(nearest_wide);
     let give = SAME_DEPTH * min(now, then) + 3.0 * min(slant, 0.1 * now);
     let another = abs(now - then) > give && (any(abs(came) > vec2<f32>(0.5)) || abs(wide - then) > SAME_DEPTH * min(wide, then) + 3.0 * min(slant, 0.1 * now));
-    // From outside the picture, or a thing the last one does not have: there is only this one, as
-    // it is drawn.
-    if (any(was < vec2<f32>(0.0)) || any(was > moved.shown) || another || textureLoad(mask, mover, 0).x > JUMPED) {
+    // From outside the picture, or a thing the last one does not have, or a particle this one or
+    // the last one has there: there is only this one, as it is drawn. (This one's is looked for
+    // here, not at `mover`: a particle writes no depth, and the nearest of the nine is any of them.)
+    let particle_now = textureLoad(mask, middle, 0).x > PARTICLE;
+    if (any(was < vec2<f32>(0.0)) || any(was > moved.shown) || another || particle_then || particle_now || textureLoad(mask, mover, 0).x > JUMPED) {
         let uv = clamp(at * scale, vec2<f32>(0.5), moved.drawn - 0.5) / vec2<f32>(textureDimensions(picture));
         return vec4<f32>(textureSampleLevel(picture, smp, uv, 0.0).rgb, 1.0);
     }
@@ -150,5 +188,15 @@ fn fs_moved(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
         color = last_at(was);
     }
     let room = (high - low) * DETAIL_SHARE + moved.detail;
-    return vec4<f32>(clamp(color, low - room, high + room), 1.0);
+    let below = low - room - (low2 - low) * POINT_SHARE;
+    let above = high + room + (high - high2) * POINT_SHARE;
+    // How much has changed round it since the last was drawn.
+    var sum_then = vec3<f32>(0.0);
+    for (var i = 0; i < 9; i++) {
+        sum_then += textureLoad(last_picture, clamp(there + vec2<i32>(i % 3 - 1, i / 3 - 1), vec2<i32>(0), end), 0).rgb;
+    }
+    let change = abs(sum - sum_then) / 9.0;
+    let changed = (high - low) * CHANGED + moved.detail * 0.5;
+    let held = smoothstep(changed, 2.0 * changed, change);
+    return vec4<f32>(mix(color, clamp(color, below, above), held), 1.0);
 }

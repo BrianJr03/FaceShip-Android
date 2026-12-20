@@ -28,6 +28,7 @@ pub mod prompts;
 mod renderer;
 mod room;
 mod settings_menu;
+mod sky_albedo;
 mod specialize;
 mod trace;
 mod stats;
