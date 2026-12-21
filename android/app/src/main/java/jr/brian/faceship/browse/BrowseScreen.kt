@@ -60,6 +60,7 @@ private const val LOAD_AHEAD = 4
 private const val NOT_NEAR_END = -1
 
 private const val KEY_SEARCH = "search"
+private const val KEY_CATEGORIES = "categories"
 private const val KEY_HEADER = "header"
 private const val KEY_STATUS = "status"
 private const val KEY_FOOTER = "footer"
@@ -106,6 +107,17 @@ fun BrowseScreen(
             if (showSearch) {
                 fullWidth(KEY_SEARCH) {
                     SearchRow(state = state, onIntent = onIntent, focusRequester = searchFocus)
+                }
+                // One screen has no deck, so the categories show here for the gamepad.
+                if (state.showCategories) {
+                    fullWidth(KEY_CATEGORIES) {
+                        CategoryChips(
+                            categories = state.categories,
+                            selectedId = state.categoryId,
+                            onPick = { onIntent(BrowseIntent.PickCategory(it)) },
+                            gamepad = true,
+                        )
+                    }
                 }
             }
             fullWidth(KEY_HEADER) { ResultsHeader(state = state, deckHint = !showSearch) }

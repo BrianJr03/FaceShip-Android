@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -24,7 +23,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusProperties
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -33,13 +31,13 @@ import jr.brian.faceship.R
 import jr.brian.faceship.dual.TouchActionButton
 import jr.brian.faceship.home.ModsIntent
 import jr.brian.faceship.mods.GbArchiveFormat
+import jr.brian.faceship.mods.GbCategory
 import jr.brian.faceship.mods.GbFile
 import jr.brian.faceship.mods.GbFileBlocker
 import jr.brian.faceship.mods.GbMod
 import jr.brian.faceship.mods.GbModDetails
 import jr.brian.faceship.mods.GbSort
 import jr.brian.faceship.ui.components.FsCard
-import jr.brian.faceship.ui.components.FsFill
 import jr.brian.faceship.ui.components.fsFill
 import jr.brian.faceship.ui.components.glassFill
 import jr.brian.faceship.ui.theme.FsPreviews
@@ -96,6 +94,13 @@ fun DiscoverDeck(
             )
         } else {
             SortChips(state = browse, onIntent = onBrowseIntent)
+            if (browse.showCategories) {
+                CategoryChips(
+                    categories = browse.categories,
+                    selectedId = browse.categoryId,
+                    onPick = { onBrowseIntent(BrowseIntent.PickCategory(it)) },
+                )
+            }
             DeckInstallCard(state = details, onIntent = onDetailsIntent, onReady = onReady)
         }
     }
@@ -138,7 +143,7 @@ private fun SortChips(state: BrowseUiState, onIntent: (BrowseIntent) -> Unit, mo
         horizontalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm),
     ) {
         GbSort.entries.forEach { sort ->
-            DeckChip(
+            FilterChip(
                 text = stringResource(sort.labelRes()),
                 selected = state.searchedQuery.isEmpty() && state.sort == sort,
                 onClick = { onIntent(BrowseIntent.ShowAll(sort)) },
@@ -151,37 +156,6 @@ private fun SortChips(state: BrowseUiState, onIntent: (BrowseIntent) -> Unit, mo
 private fun GbSort.labelRes(): Int = when (this) {
     GbSort.MostDownloaded -> R.string.discover_chip_most_downloaded
     GbSort.Newest -> R.string.discover_chip_newest
-}
-
-@Composable
-private fun DeckChip(text: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val colors = FsTheme.colors
-    val fill = if (selected) {
-        FsFill(top = colors.glassHigh, border = colors.accent)
-    } else {
-        FsFill(top = Color.Transparent, border = colors.glassBorder)
-    }
-    Box(
-        modifier = modifier
-            .heightIn(min = FsTheme.focus.minTarget)
-            .fsFill(fill, FsTheme.shapes.pill)
-            .focusProperties { canFocus = false }
-            .selectable(
-                selected = selected,
-                interactionSource = null,
-                indication = ripple(),
-                role = Role.RadioButton,
-                onClick = onClick,
-            )
-            .padding(horizontal = FsTheme.spacing.md, vertical = FsTheme.spacing.sm),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = text,
-            style = FsTheme.typography.label,
-            color = if (selected) colors.accent else colors.textSecondary,
-        )
-    }
 }
 
 /** The offer after an install, else the running install, else Install for the mod in focus up top. */
@@ -371,7 +345,16 @@ private fun DiscoverDeckBlockedPreview() {
         )
         val file = previewFile(2, stringResource(R.string.preview_gb_file_7z), GbArchiveFormat.SEVEN_ZIP, GbFileBlocker.NOT_ZIP)
         DiscoverDeck(
-            browse = BrowseUiState(sort = GbSort.Newest, status = BrowseStatus.Ready),
+            browse = BrowseUiState(
+                sort = GbSort.Newest,
+                status = BrowseStatus.Ready,
+                categories = listOf(
+                    GbCategory(1, stringResource(R.string.preview_gb_category_files), 25),
+                    GbCategory(2, stringResource(R.string.preview_gb_category_maps), 18),
+                    GbCategory(3, stringResource(R.string.preview_gb_category_skins), 6),
+                ),
+                categoryId = 2,
+            ),
             details = ModDetailsUiState(focused = mod, focusedDetails = previewDetails(mod, file)),
             onBrowseIntent = {},
             onDetailsIntent = {},

@@ -21,7 +21,15 @@ class FrontGameBananaRepositoryTest {
         var blockUntilCancelled = false
         val downloads = mutableListOf<Pair<Long, Long>>()
 
-        override fun search(query: String, page: Int, newest: Boolean): String? = GameBananaJsonTest.PAGE
+        var lastCategory = -1L
+
+        override fun search(query: String, page: Int, newest: Boolean, categoryId: Long): String? {
+            lastCategory = categoryId
+            return GameBananaJsonTest.PAGE
+        }
+
+        override fun categories(): String? =
+            """{"categories": [{"id": 6866, "name": "Maps", "count": 18}, {"id": 11339, "name": "Skins", "count": 6}]}"""
         override fun details(modId: Long): String? = """{"error": "no such mod"}"""
 
         override fun download(jobId: Long, modId: Long, fileId: Long): String? {
@@ -51,6 +59,20 @@ class FrontGameBananaRepositoryTest {
         val failed = repository.details(9).exceptionOrNull()
         assertTrue(failed is ModBridgeException)
         assertEquals("no such mod", failed?.message)
+    }
+
+    @Test
+    fun categoriesAreReadAndACategoryIsPassedOnAsZeroWhenNone() = runBlocking {
+        val bridge = FakeBridge()
+        val repository = FrontGameBananaRepository(bridge, FakeModRepository())
+        assertEquals(
+            listOf(GbCategory(6866, "Maps", 18), GbCategory(11339, "Skins", 6)),
+            repository.categories().getOrThrow(),
+        )
+        repository.search("", categoryId = 11339)
+        assertEquals(11339L, bridge.lastCategory)
+        repository.search("")
+        assertEquals(0L, bridge.lastCategory)
     }
 
     @Test

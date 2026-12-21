@@ -46,6 +46,11 @@ internal object GameBananaJson {
         )
     }
 
+    fun categories(raw: String?): List<GbCategory> =
+        answer(raw).array(KEY_CATEGORIES).objects().map {
+            GbCategory(id = it.getLong(KEY_ID), name = it.text(KEY_NAME), modCount = it.optLong(KEY_COUNT))
+        }
+
     fun downloadedPath(raw: String?): String = answer(raw).getString(KEY_PATH)
 
     /** Bytes done and in all. */
@@ -119,4 +124,6 @@ internal object GameBananaJson {
     private const val KEY_BLOCKER = "blocker"
     private const val KEY_PATH = "path"
     private const val KEY_DONE = "done"
+    private const val KEY_CATEGORIES = "categories"
+    private const val KEY_COUNT = "count"
 }

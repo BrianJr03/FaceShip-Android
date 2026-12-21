@@ -3,6 +3,9 @@
 <resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="UnusedResources">
     <string name="preview_gb_author">StarFan</string>
     <string name="preview_gb_category">Textures</string>
+    <string name="preview_gb_category_files">Game files</string>
+    <string name="preview_gb_category_maps">Maps</string>
+    <string name="preview_gb_category_skins">Skins</string>
     <string name="preview_gb_description">Makes every Star Bit sparkle a little more. Works with the HD pack.</string>
     <string name="preview_gb_file_zip">shiny_stars.zip</string>
     <string name="preview_gb_file_7z">shiny_stars_extras.7z</string>

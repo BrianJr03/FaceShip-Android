@@ -1,6 +1,7 @@
 package jr.brian.faceship.browse
 
 import androidx.lifecycle.ViewModelStore
+import jr.brian.faceship.mods.GbSort
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -246,5 +247,83 @@ class BrowseViewModelTest {
         assertEquals("", vm.state.value.searchedQuery)
         assertEquals(BrowseStatus.Ready, vm.state.value.status)
         assertEquals(10, vm.state.value.mods.size)
+    }
+
+    @Test
+    fun `categories load on start and show when two have mods`() = runTest(dispatcher) {
+        val vm = started()
+
+        assertEquals(repository.categories, vm.state.value.categories)
+        assertTrue(vm.state.value.showCategories)
+        assertNull(vm.state.value.categoryId)
+        assertEquals(listOf<Long?>(null), repository.searchedCategories)
+    }
+
+    @Test
+    fun `one category hides the row`() = runTest(dispatcher) {
+        repository.categories = repository.categories.take(1)
+        val vm = started()
+
+        assertFalse(vm.state.value.showCategories)
+    }
+
+    @Test
+    fun `picking a category filters the list and picking it again clears it`() = runTest(dispatcher) {
+        val vm = started()
+        vm.onIntent(BrowseIntent.PickCategory(FakeGameBananaRepository.SKINS_ID))
+        advanceUntilIdle()
+
+        assertEquals(FakeGameBananaRepository.SKINS_ID, vm.state.value.categoryId)
+        assertEquals(FakeGameBananaRepository.SKINS_ID, repository.searchedCategories.last())
+        assertEquals("" to 1, repository.searches.last())
+
+        vm.onIntent(BrowseIntent.LoadMore)
+        advanceUntilIdle()
+        assertEquals("" to 2, repository.searches.last())
+        assertEquals(FakeGameBananaRepository.SKINS_ID, repository.searchedCategories.last())
+
+        vm.onIntent(BrowseIntent.PickCategory(FakeGameBananaRepository.SKINS_ID))
+        advanceUntilIdle()
+        assertNull(vm.state.value.categoryId)
+        assertEquals("" to 1, repository.searches.last())
+        assertNull(repository.searchedCategories.last())
+    }
+
+    @Test
+    fun `a category combines with the search and the sort`() = runTest(dispatcher) {
+        val vm = started()
+        vm.search("stars")
+        advanceUntilIdle()
+        vm.onIntent(BrowseIntent.PickCategory(FakeGameBananaRepository.MAPS_ID))
+        advanceUntilIdle()
+
+        assertEquals("stars" to 1, repository.searches.last())
+        assertEquals(FakeGameBananaRepository.MAPS_ID, repository.searchedCategories.last())
+
+        vm.onIntent(BrowseIntent.PickCategory(FakeGameBananaRepository.SKINS_ID))
+        advanceUntilIdle()
+        assertEquals(FakeGameBananaRepository.SKINS_ID, vm.state.value.categoryId)
+
+        vm.onIntent(BrowseIntent.ShowAll(GbSort.Newest))
+        advanceUntilIdle()
+        assertEquals("" to 1, repository.searches.last())
+        assertEquals(GbSort.Newest, repository.sorts.last())
+        assertEquals(FakeGameBananaRepository.SKINS_ID, repository.searchedCategories.last())
+    }
+
+    @Test
+    fun `categories that failed to load are asked for again on retry`() = runTest(dispatcher) {
+        repository.failCategories = true
+        repository.failSearchPages += 1
+        val vm = started()
+        assertFalse(vm.state.value.showCategories)
+
+        repository.failCategories = false
+        repository.failSearchPages.clear()
+        vm.onIntent(BrowseIntent.Retry)
+        advanceUntilIdle()
+
+        assertEquals(2, repository.categoriesCalls)
+        assertTrue(vm.state.value.showCategories)
     }
 }

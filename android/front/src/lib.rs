@@ -106,12 +106,28 @@ fn id(value: jlong) -> Result<u64, String> {
 }
 
 /// GameBanana's search for `query`, or when it is empty the most downloaded (the newest with
-/// `newest`); 1-based `page`.
-/// `{"mods": [{"id", "name", "author", "category", "version", "thumbnail", "likes", "views",
-/// "updated"}], "total": n, "complete": bool}`, mods rated for adults left out.
+/// `newest`); 1-based `page`; only mods of `category` when it is above 0.
+/// `{"mods": [{"id", "name", "author", "category", "categoryId", "version", "thumbnail", "likes",
+/// "views", "updated"}], "total": n, "complete": bool}`, mods rated for adults left out.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_jr_brian_faceship_mods_FrontBridge_gbSearch<'a>(mut env: JNIEnv<'a>, _class: JClass<'a>, query: JString<'a>, page: jint, newest: jboolean) -> jstring {
-    call(&mut env, [&query], |[query]| answer(gb::search(&query, u32::try_from(page).unwrap_or(1), newest != 0)))
+pub extern "system" fn Java_jr_brian_faceship_mods_FrontBridge_gbSearch<'a>(
+    mut env: JNIEnv<'a>,
+    _class: JClass<'a>,
+    query: JString<'a>,
+    page: jint,
+    newest: jboolean,
+    category: jlong,
+) -> jstring {
+    call(&mut env, [&query], |[query]| {
+        let category = u64::try_from(category).ok().filter(|c| *c > 0);
+        answer(gb::search(&query, u32::try_from(page).unwrap_or(1), newest != 0, category))
+    })
+}
+
+/// The game's mod categories that have mods: `{"categories": [{"id", "name", "count"}]}`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_jr_brian_faceship_mods_FrontBridge_gbCategories<'a>(mut env: JNIEnv<'a>, _class: JClass<'a>) -> jstring {
+    call(&mut env, [], |[]| answer(gb::categories()))
 }
 
 /// A mod's page: `{"id", "name", ..., "summary", "description", "screenshots": [{"small",

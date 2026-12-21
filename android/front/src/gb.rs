@@ -1,10 +1,10 @@
 //! GameBanana for the app: a search (or the most downloaded), a mod's page, and a checked
 //! download, answered as JSON. The reading of GameBanana's answers, the file checks and the
 //! download (its hosts, MD5, size cap) are the desktop launcher's own (`gamebanana.rs`); this
-//! adds what Android needs on top: mods rated for adults left out, only zips installable, and
-//! downloads that can be followed and cancelled by a job id.
+//! adds what Android needs on top: mods rated for adults left out, only zips installable, the
+//! game's categories to filter by, and downloads that can be followed and cancelled by a job id.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -75,6 +75,12 @@ pub fn is_nsfw(record: &Value) -> bool {
     rated || hidden || record["_bIsNsfw"].as_bool() == Some(true)
 }
 
+/// The id of the category a mod is filed under (its root): the id, else the end of its page's URL.
+fn category_id_of(record: &Value) -> Option<u64> {
+    let root = &record["_aRootCategory"];
+    id_of(root).or_else(|| root["_sProfileUrl"].as_str()?.trim_end_matches('/').rsplit('/').next()?.parse().ok())
+}
+
 fn id_of(record: &Value) -> Option<u64> {
     match &record["_idRow"] {
         Value::Number(n) => n.as_u64(),
@@ -114,6 +120,7 @@ pub fn shape_list(json: &str) -> Result<Value, String> {
                 "name": l.name,
                 "author": l.author,
                 "category": l.category,
+                "categoryId": category_id_of(record),
                 "version": l.version,
                 "thumbnail": card_picture(record),
                 "likes": l.likes,
@@ -183,13 +190,15 @@ fn url_encoded(text: &str) -> String {
 }
 
 /// The URL of a page of mods: GameBanana's search for `query`, or when it is empty the most
-/// downloaded (the newest with `newest`). A query too short for GameBanana's search is an error.
-pub fn list_url(query: &str, page: u32, newest: bool) -> Result<String, String> {
+/// downloaded (the newest with `newest`), only `category`'s when given (GameBanana's search takes
+/// no category: [`search`] filters it). A query too short for GameBanana's search is an error.
+pub fn list_url(query: &str, page: u32, newest: bool, category: Option<u64>) -> Result<String, String> {
     let query: String = query.trim().chars().take(gamebanana::SEARCH_MOST).collect();
     let (game, per_page, page) = (gamebanana::GAME, gamebanana::PER_PAGE, page.max(1));
     if query.is_empty() {
         let sort = if newest { "Generic_Newest" } else { "Generic_MostDownloaded" };
-        return Ok(format!("{API}/Mod/Index?_aFilters%5BGeneric_Game%5D={game}&_sSort={sort}&_nPage={page}&_nPerpage={per_page}"));
+        let filter = category.map(|c| format!("&_aFilters%5BGeneric_Category%5D={c}")).unwrap_or_default();
+        return Ok(format!("{API}/Mod/Index?_aFilters%5BGeneric_Game%5D={game}{filter}&_sSort={sort}&_nPage={page}&_nPerpage={per_page}"));
     }
     if query.chars().count() < gamebanana::SEARCH_LEAST {
         return Err(format!("a search needs at least {} letters", gamebanana::SEARCH_LEAST));
@@ -212,8 +221,71 @@ fn get_text(url: &str) -> Result<String, String> {
     agent.get(url).call().map_err(|e| format!("GameBanana: {e}"))?.body_mut().read_to_string().map_err(|e| format!("GameBanana: {e}"))
 }
 
-pub fn search(query: &str, page: u32, newest: bool) -> Result<Value, String> {
-    shape_list(&get_text(&list_url(query, page, newest)?)?)
+/// A search reads at most this many of GameBanana's pages to filter by category (the game has a
+/// few dozen mods; GameBanana gives 15 to a search page).
+const CATEGORY_SEARCH_PAGES: u32 = 10;
+
+/// A page of [`list_url`]'s list, shaped by [`shape_list`]. A search in a category is filtered
+/// here and answered whole on page 1, since GameBanana's search cannot be asked for one.
+pub fn search(query: &str, page: u32, newest: bool, category: Option<u64>) -> Result<Value, String> {
+    let Some(category) = category.filter(|_| !query.trim().is_empty()) else {
+        return shape_list(&get_text(&list_url(query, page, newest, category)?)?);
+    };
+    if page > 1 {
+        return Ok(in_category(&[], category));
+    }
+    let mut pages = Vec::new();
+    for page in 1..=CATEGORY_SEARCH_PAGES {
+        let shaped = shape_list(&get_text(&list_url(query, page, newest, None)?)?)?;
+        let last = shaped["complete"].as_bool() != Some(false) || shaped["mods"].as_array().is_none_or(Vec::is_empty);
+        pages.push(shaped);
+        if last {
+            break;
+        }
+    }
+    Ok(in_category(&pages, category))
+}
+
+/// The mods of shaped `pages` filed under `category`, as one complete page.
+pub fn in_category(pages: &[Value], category: u64) -> Value {
+    let mut seen = HashSet::new();
+    let mods: Vec<Value> = pages
+        .iter()
+        .flat_map(|p| p["mods"].as_array().into_iter().flatten())
+        .filter(|m| m["categoryId"].as_u64() == Some(category) && seen.insert(m["id"].as_u64()))
+        .cloned()
+        .collect();
+    json!({ "total": mods.len(), "mods": mods, "complete": true })
+}
+
+/// `{"categories": [{"id", "name", "count"}]}`: the game's mod categories that have mods.
+pub fn shape_categories(json: &str) -> Result<Value, String> {
+    let raw: Value = serde_json::from_str(json).map_err(|e| format!("GameBanana's categories could not be read: {e}"))?;
+    if let Some(error) = raw["_sErrorCode"].as_str() {
+        return Err(format!("GameBanana's categories could not be had ({error})"));
+    }
+    let list = raw.as_array().ok_or("GameBanana's categories are not a list")?;
+    let count_of = |c: &Value| match &c["_nItemCount"] {
+        Value::Number(n) => n.as_u64(),
+        Value::String(s) => s.trim().parse().ok(),
+        _ => None,
+    };
+    let categories: Vec<Value> = list
+        .iter()
+        .filter(|c| c["_bIsObsolete"].as_bool() != Some(true))
+        .filter_map(|c| {
+            let name = c["_sName"].as_str()?.trim();
+            let count = count_of(c).filter(|n| *n > 0)?;
+            (!name.is_empty()).then_some(json!({ "id": id_of(c)?, "name": name, "count": count }))
+        })
+        .collect();
+    Ok(json!({ "categories": categories }))
+}
+
+/// The game's mod categories with mods in them, A to Z.
+pub fn categories() -> Result<Value, String> {
+    let game = gamebanana::GAME;
+    shape_categories(&get_text(&format!("{API}/Mod/Categories?_idGameRow={game}&_sSort=a_to_z&_bShowEmpty=false"))?)
 }
 
 fn profile(mod_id: u64) -> Result<Details, String> {
@@ -357,13 +429,57 @@ mod tests {
 
     #[test]
     fn list_urls() {
-        assert!(list_url("", 0, false).unwrap().contains("/Mod/Index?") && list_url("", 0, false).unwrap().contains("_nPage=1"));
-        assert!(list_url("", 1, false).unwrap().contains("_sSort=Generic_MostDownloaded"));
-        assert!(list_url("", 1, true).unwrap().contains("_sSort=Generic_Newest"));
-        assert!(list_url("ab", 1, true).is_err());
-        let url = list_url("  mario & 2/é ", 2, true).unwrap();
+        assert!(list_url("", 0, false, None).unwrap().contains("/Mod/Index?") && list_url("", 0, false, None).unwrap().contains("_nPage=1"));
+        assert!(list_url("", 1, false, None).unwrap().contains("_sSort=Generic_MostDownloaded"));
+        assert!(list_url("", 1, true, None).unwrap().contains("_sSort=Generic_Newest"));
+        assert!(list_url("ab", 1, true, None).is_err());
+        let url = list_url("  mario & 2/é ", 2, true, None).unwrap();
         assert!(url.contains("_sSearchString=mario%20%26%202%2F%C3%A9&_nPage=2"));
         assert!(url.contains("_idGameRow=6867"));
+        let skins = list_url("", 1, true, Some(11339)).unwrap();
+        assert!(skins.contains("_aFilters%5BGeneric_Category%5D=11339") && skins.contains("_sSort=Generic_Newest"));
+        // GameBanana's search takes no category: search() filters what it finds.
+        assert!(!list_url("mario", 1, false, Some(11339)).unwrap().contains("Generic_Category"));
+    }
+
+    #[test]
+    fn a_mods_category_is_read_from_its_id_or_its_page() {
+        let page = shape_list(LIST).unwrap();
+        assert!(page["mods"][1]["categoryId"].is_null());
+        let found = r#"{"_aMetadata":{"_nRecordCount":2,"_bIsComplete":true},"_aRecords":[
+            {"_idRow":5,"_sModelName":"Mod","_sName":"A","_aRootCategory":{"_sName":"Skins","_sProfileUrl":"https://gamebanana.com/mods/cats/11339"}},
+            {"_idRow":6,"_sModelName":"Mod","_sName":"B","_aRootCategory":{"_idRow":6866,"_sName":"Maps"}}]}"#;
+        let page = shape_list(found).unwrap();
+        assert_eq!((page["mods"][0]["categoryId"].as_u64(), page["mods"][1]["categoryId"].as_u64()), (Some(11339), Some(6866)));
+    }
+
+    #[test]
+    fn a_search_in_a_category_keeps_its_mods_once_on_one_complete_page() {
+        let mod_in = |id: u64, category: u64| json!({ "id": id, "categoryId": category });
+        let pages = [
+            json!({ "mods": [mod_in(1, 7), mod_in(2, 8)], "total": 40, "complete": false }),
+            json!({ "mods": [mod_in(3, 7), mod_in(1, 7)], "total": 40, "complete": true }),
+        ];
+        let page = in_category(&pages, 7);
+        let ids: Vec<u64> = page["mods"].as_array().unwrap().iter().map(|m| m["id"].as_u64().unwrap()).collect();
+        assert_eq!(ids, [1, 3]);
+        assert_eq!((page["total"].as_u64(), page["complete"].as_bool()), (Some(2), Some(true)));
+        assert_eq!(in_category(&[], 7)["mods"], json!([]));
+    }
+
+    #[test]
+    fn categories_with_mods_are_kept() {
+        let raw = r#"[{"_idRow":4799,"_sName":"Game files","_nItemCount":25,"_bIsObsolete":false},
+            {"_idRow":"6866","_sName":" Maps ","_nItemCount":"18"},
+            {"_idRow":1,"_sName":"Empty","_nItemCount":0},
+            {"_idRow":2,"_sName":"Old","_nItemCount":3,"_bIsObsolete":true},
+            {"_sName":"No id","_nItemCount":3}]"#;
+        assert_eq!(
+            shape_categories(raw).unwrap(),
+            json!({ "categories": [{ "id": 4799, "name": "Game files", "count": 25 }, { "id": 6866, "name": "Maps", "count": 18 }] })
+        );
+        assert!(shape_categories(r#"{"_sErrorCode":"X"}"#).is_err());
+        assert!(shape_categories("{}").is_err());
     }
 
     #[test]
@@ -380,11 +496,17 @@ mod tests {
     #[test]
     #[ignore = "needs the network"]
     fn smoke_search_and_details_over_the_network() {
-        let page = search("mario", 1, false).unwrap();
+        let page = search("mario", 1, false, None).unwrap();
         let first = page["mods"][0]["id"].as_u64().expect("a mod found");
         let details = details(first).unwrap();
         eprintln!("{} mods; first: {} with {} files", page["mods"].as_array().unwrap().len(), details["name"], details["files"].as_array().unwrap().len());
-        assert!(search("", 1, false).unwrap()["mods"].as_array().is_some_and(|m| !m.is_empty()));
-        assert!(search("", 1, true).unwrap()["mods"].as_array().is_some_and(|m| !m.is_empty()));
+        assert!(search("", 1, false, None).unwrap()["mods"].as_array().is_some_and(|m| !m.is_empty()));
+        assert!(search("", 1, true, None).unwrap()["mods"].as_array().is_some_and(|m| !m.is_empty()));
+        let categories = categories().unwrap();
+        let category = categories["categories"][0]["id"].as_u64().expect("a category");
+        let listed = search("", 1, false, Some(category)).unwrap();
+        assert!(listed["mods"].as_array().unwrap().iter().all(|m| m["categoryId"].as_u64() == Some(category)));
+        let found = search("mario", 1, false, Some(category)).unwrap();
+        assert!(found["mods"].as_array().unwrap().iter().all(|m| m["categoryId"].as_u64() == Some(category)));
     }
 }

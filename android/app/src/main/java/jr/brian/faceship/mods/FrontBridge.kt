@@ -29,11 +29,15 @@ internal object FrontBridge {
 
     /**
      * GameBanana's search for [query], or when it is blank the most downloaded mods (the newest
-     * with [newest]); [page] is 1-based. `{"mods": [...], "total": n, "complete": bool}`, mods
-     * rated for adults left out.
+     * with [newest]); [page] is 1-based; only [category]'s mods when it is above 0.
+     * `{"mods": [...], "total": n, "complete": bool}`, mods rated for adults left out.
      */
     @JvmStatic
-    external fun gbSearch(query: String, page: Int, newest: Boolean): String?
+    external fun gbSearch(query: String, page: Int, newest: Boolean, category: Long): String?
+
+    /** `{"categories": [{"id", "name", "count"}]}`: the game's mod categories that have mods. */
+    @JvmStatic
+    external fun gbCategories(): String?
 
     /** A mod's page: description, screenshots, files (each `installable` or with a `blocker`). */
     @JvmStatic

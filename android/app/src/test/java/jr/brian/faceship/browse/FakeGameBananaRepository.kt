@@ -2,6 +2,7 @@ package jr.brian.faceship.browse
 
 import jr.brian.faceship.mods.GameBananaRepository
 import jr.brian.faceship.mods.GbArchiveFormat
+import jr.brian.faceship.mods.GbCategory
 import jr.brian.faceship.mods.GbFile
 import jr.brian.faceship.mods.GbFileBlocker
 import jr.brian.faceship.mods.GbInstallState
@@ -34,13 +35,24 @@ class FakeGameBananaRepository(
 
     var detailsCalls = 0
 
-    override suspend fun search(query: String, page: Int, sort: GbSort): Result<GbPage> {
+    val searchedCategories = mutableListOf<Long?>()
+    var categories = listOf(GbCategory(MAPS_ID, "Maps", 18), GbCategory(SKINS_ID, "Skins", 6))
+    var failCategories = false
+    var categoriesCalls = 0
+
+    override suspend fun search(query: String, page: Int, sort: GbSort, categoryId: Long?): Result<GbPage> {
         searches += query to page
         sorts += sort
+        searchedCategories += categoryId
         if (page in failSearchPages) return Result.failure(ModBridgeException("server said no"))
         val from = (page - 1) * pageSize
         val ids = (from until minOf(from + pageSize, total)).map { it.toLong() }
         return Result.success(GbPage(ids.map { mod(it) }, total.toLong(), complete = from + pageSize >= total))
+    }
+
+    override suspend fun categories(): Result<List<GbCategory>> {
+        categoriesCalls++
+        return if (failCategories) Result.failure(ModBridgeException("no categories")) else Result.success(categories)
     }
 
     /** Mods whose every file is blocked (a 7z only). */
@@ -61,6 +73,8 @@ class FakeGameBananaRepository(
     companion object {
         const val ZIP_ID = 100L
         const val SEVEN_ZIP_ID = 101L
+        const val MAPS_ID = 6866L
+        const val SKINS_ID = 11339L
 
         fun mod(id: Long) = GbMod(id, "mod $id", "author", "Textures", "1", null, 0, 0, 0)
 

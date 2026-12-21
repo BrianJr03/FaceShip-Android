@@ -18,8 +18,8 @@ import kotlinx.coroutines.launch
 
 /**
  * GameBanana's mods for the typed query, a page at a time. Opens on the most downloaded (the
- * deck's chips switch to the newest); a new
- * search drops the one still running. While offline shows, the network coming back retries once.
+ * deck's chips switch to the newest, or narrow it to a category); a new search drops the one
+ * still running. While offline shows, the network coming back retries once.
  */
 @HiltViewModel
 class BrowseViewModel @Inject constructor(
@@ -31,11 +31,21 @@ class BrowseViewModel @Inject constructor(
     val state: StateFlow<BrowseUiState> = _state.asStateFlow()
 
     private var job: Job? = null
+    private var categoriesJob: Job? = null
     private var page = 0
 
     init {
         search("")
+        loadCategories()
         viewModelScope.launch { retryWhenBackOnline() }
+    }
+
+    /** Without categories the row stays hidden, so a failure is only tried again with [retry]. */
+    private fun loadCategories() {
+        if (categoriesJob?.isActive == true || _state.value.categories.isNotEmpty()) return
+        categoriesJob = viewModelScope.launch {
+            repository.categories().onSuccess { categories -> _state.update { it.copy(categories = categories) } }
+        }
     }
 
     fun onIntent(intent: BrowseIntent) {
@@ -51,6 +61,10 @@ class BrowseViewModel @Inject constructor(
             is BrowseIntent.ShowAll -> {
                 _state.update { it.copy(query = "", sort = intent.sort) }
                 search("")
+            }
+            is BrowseIntent.PickCategory -> {
+                _state.update { it.copy(categoryId = intent.categoryId.takeUnless { id -> id == it.categoryId }) }
+                search(_state.value.searchedQuery)
             }
         }
     }
@@ -78,7 +92,7 @@ class BrowseViewModel @Inject constructor(
                 _state.update { it.copy(status = BrowseStatus.Failed(BrowseProblem.Offline)) }
                 return@launch
             }
-            repository.search(query, FIRST_PAGE, _state.value.sort).fold(
+            repository.search(query, FIRST_PAGE, _state.value.sort, _state.value.categoryId).fold(
                 onSuccess = { result ->
                     page = FIRST_PAGE
                     _state.update {
@@ -104,7 +118,7 @@ class BrowseViewModel @Inject constructor(
         val query = current.searchedQuery
         _state.update { it.copy(loadingMore = true) }
         job = viewModelScope.launch {
-            repository.search(query, page + 1, current.sort).fold(
+            repository.search(query, page + 1, current.sort, current.categoryId).fold(
                 onSuccess = { result ->
                     page += 1
                     _state.update { state ->
@@ -126,6 +140,7 @@ class BrowseViewModel @Inject constructor(
     }
 
     private fun retry() {
+        loadCategories()
         val current = _state.value
         when {
             current.status is BrowseStatus.Failed -> search(current.searchedQuery)

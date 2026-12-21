@@ -15,6 +15,13 @@ data class GbMod(
     val updatedEpochSeconds: Long,
 )
 
+/** One of the game's mod categories on GameBanana (Maps, Skins, ...), named as GameBanana does. */
+data class GbCategory(
+    val id: Long,
+    val name: String,
+    val modCount: Long,
+)
+
 data class GbPage(
     val mods: List<GbMod>,
     /** How many mods the whole list has. */
