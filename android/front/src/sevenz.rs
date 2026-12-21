@@ -12,8 +12,8 @@ use sevenz_rust2::{ArchiveEntry, ArchiveReader, EntryDecision, Password};
 use crate::mod_install::STOPPED;
 
 /// As `mod_install`'s: the game's largest level packs on GameBanana are a few hundred MB.
-const MAX_BYTES: u64 = 4 << 30;
-const MAX_FILES: usize = 50_000;
+pub(crate) const MAX_BYTES: u64 = 4 << 30;
+pub(crate) const MAX_FILES: usize = 50_000;
 /// For each decoder's dictionary: 7-Zip's strongest preset takes 64 MiB, and one far past that
 /// would only run the app out of memory.
 const MEMORY_LIMIT_KB: usize = 512 * 1024;
@@ -30,7 +30,7 @@ fn file_name(path: &Path) -> String {
 
 /// Where an entry named `name` goes under the folder: `None` when the name leaves it (absolute,
 /// `..`, a drive) or names nothing.
-fn inside(name: &str) -> Option<PathBuf> {
+pub(crate) fn inside(name: &str) -> Option<PathBuf> {
     if name.starts_with(['/', '\\']) {
         return None;
     }

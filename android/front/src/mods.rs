@@ -1,4 +1,4 @@
-//! The mods folder, the enabled list in `settings.toml`, and installing a zip or 7z archive: what
+//! The mods folder, the enabled list in `settings.toml`, and installing a zip, 7z or rar archive: what
 //! the app's Kotlin side asks for, answered with the desktop launcher's own code.
 
 use std::path::{Path, PathBuf};
@@ -8,7 +8,7 @@ use sb4_settings::Settings;
 use serde::Serialize;
 
 use crate::mod_install::{self, Format};
-use crate::sevenz;
+use crate::{rar, sevenz};
 
 /// A folder of the mods folder laid out as an SD card for Riivolution.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -81,22 +81,17 @@ pub fn set_enabled_mods(settings_file: &Path, mods: Vec<String>) -> Result<(), S
     settings.save_to(settings_file).map_err(|e| e.to_string())
 }
 
-/// Installs the zip or 7z archive at `archive` as mods named after `name` in `mods_dir`. Not rar:
-/// Android has no program that unpacks one, and no unpacker under a GPL-compatible license.
+/// Installs the zip, 7z or rar archive at `archive` as mods named after `name` in `mods_dir`. 7z
+/// and rar are unpacked here ([`sevenz`], [`rar`]), as Android has none of the programs the
+/// launcher runs for them.
 ///
 /// With `update`, it updates a mod already there instead of adding a copy: one mod in the archive
 /// replaces the folder `update` (kept as named when it is there), several replace `<name> 1`,
 /// `<name> 2`... in place, so their place in the load order, on or off, and cover stay. Without,
 /// a name already taken gets ` (2)`.
 pub fn install_archive(archive: &Path, name: &str, mods_dir: &Path, update: Option<&str>) -> Result<Vec<String>, String> {
-    let format = match Format::of(archive) {
-        Some(format @ (Format::Zip | Format::SevenZip)) => format,
-        Some(Format::Rar) => {
-            return Err(
-                "rar archives cannot be installed on Android: unpack it on a computer and copy its folder into the mods folder, or use a zip or 7z".to_string(),
-            );
-        }
-        None => return Err("the file is not a zip or 7z archive".to_string()),
+    let Some(format) = Format::of(archive) else {
+        return Err("the file is not a zip, 7z or rar archive".to_string());
     };
     restore_backups(mods_dir);
     let staging = mods_dir.join(format!(".unpacking-{}", std::process::id()));
@@ -105,7 +100,8 @@ pub fn install_archive(archive: &Path, name: &str, mods_dir: &Path, update: Opti
     std::fs::create_dir_all(&staging).map_err(|e| format!("{}: {e}", staging.display()))?;
     let unpacked = match format {
         Format::SevenZip => sevenz::unpack(archive, &staging, &|| false),
-        _ => mod_install::unpack(archive, &staging),
+        Format::Rar => rar::unpack(archive, &staging, &|| false),
+        Format::Zip => mod_install::unpack(archive, &staging),
     };
     let result = unpacked.and_then(|()| move_roots(&staging, name, mods_dir, update, &|from, to| std::fs::rename(from, to)));
     let _ = std::fs::remove_dir_all(&staging);
@@ -355,15 +351,34 @@ mod tests {
     }
 
     #[test]
-    fn rar_and_other_files_are_not_installed() {
+    fn a_rar_mod_installs_by_its_first_bytes_and_other_files_do_not() {
         let dir = scratch("formats");
         let mods = dir.join("mods");
+        // Named .zip on purpose: the format is read from the first bytes.
         let rar = dir.join("mod.zip");
         std::fs::write(&rar, mod_install::TEST_RAR).unwrap();
-        assert!(install_archive(&rar, "m", &mods, None).unwrap_err().contains("rar archives cannot be installed on Android"));
+        assert_eq!(install_archive(&rar, "Rar Mod", &mods, None).unwrap(), vec!["Rar Mod"]);
+        assert_eq!(std::fs::read(mods.join("Rar Mod/riivolution/mod.xml")).unwrap(), b"<wiidisc/>");
+        assert_eq!(std::fs::read(mods.join("Rar Mod/files/a.arc")).unwrap(), b"a");
         let text = dir.join("readme.zip");
         std::fs::write(&text, "hello").unwrap();
-        assert!(install_archive(&text, "m", &mods, None).unwrap_err().contains("not a zip or 7z"));
+        assert!(install_archive(&text, "m", &mods, None).unwrap_err().contains("not a zip, 7z or rar"));
+        assert_eq!(entries(&mods), ["Rar Mod"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_rar_that_slips_or_is_locked_leaves_nothing() {
+        use crate::rar::tests::{Item, rar4_with};
+        let dir = scratch("rar-bad");
+        let mods = dir.join("mods");
+        let slip = dir.join("slip.rar");
+        std::fs::write(&slip, rar4_with(&[Item::File("riivolution/x.xml", b"<wiidisc/>"), Item::File("../../evil.txt", b"x")])).unwrap();
+        assert!(install_archive(&slip, "bad", &mods, None).unwrap_err().contains("leaves its folder"));
+        assert!(!dir.join("evil.txt").exists());
+        let locked = dir.join("locked.rar");
+        std::fs::write(&locked, include_bytes!("../testdata/rar/rar5_encrypted.rar")).unwrap();
+        assert!(install_archive(&locked, "locked", &mods, None).unwrap_err().contains("locked with a password"));
         assert_eq!(std::fs::read_dir(&mods).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }

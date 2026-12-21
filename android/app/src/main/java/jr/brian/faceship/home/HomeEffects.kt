@@ -12,12 +12,15 @@ import jr.brian.faceship.safemode.SafeModeEffect
 import jr.brian.faceship.safemode.SafeModeIntent
 import jr.brian.faceship.safemode.SafeModeViewModel
 
-/** Zip and 7z types as file managers label them; some only say octet-stream. */
+/** Zip, 7z and rar types as file managers label them; some only say octet-stream. */
 private val ARCHIVE_TYPES = arrayOf(
     "application/zip",
     "application/x-zip-compressed",
     "application/x-zip",
     "application/x-7z-compressed",
+    "application/vnd.rar",
+    "application/x-rar-compressed",
+    "application/x-rar",
     "application/octet-stream",
 )
 

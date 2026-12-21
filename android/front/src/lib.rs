@@ -20,6 +20,7 @@ mod gamebanana;
 mod filelist;
 mod gb;
 mod mods;
+mod rar;
 mod sevenz;
 
 fn error(message: impl Into<String>) -> Value {

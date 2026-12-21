@@ -24,8 +24,9 @@ internal object FrontBridge {
     external fun setEnabledMods(settingsFile: String, modsJson: String): String?
 
     /**
-     * `{"installed": ["..."]}`: the folders made in [modsDir]. A zip or 7z, by its first bytes. A
-     * non-empty [update] (a folder, or the name of a mod with several) is replaced in place.
+     * `{"installed": ["..."]}`: the folders made in [modsDir]. A zip, 7z or rar, by its first
+     * bytes. A non-empty [update] (a folder, or the name of a mod with several) is replaced in
+     * place.
      */
     @JvmStatic
     external fun installArchive(archivePath: String, displayName: String, modsDir: String, update: String): String?
@@ -55,7 +56,7 @@ internal object FrontBridge {
 
     /**
      * Blocks until file [fileId] of mod [modId] is downloaded into [destDir] and its MD5 checked:
-     * `{"path": "..."}`. Zip and 7z archives from GameBanana's hosts only. Followed through
+     * `{"path": "..."}`. Zip, 7z and rar archives from GameBanana's hosts only. Followed through
      * [gbProgress] and stopped through [gbCancel], both by [jobId].
      */
     @JvmStatic

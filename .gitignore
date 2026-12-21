@@ -36,6 +36,7 @@ texture-dump/
 /android/adrenotools/libadrenotools
 /android/adrenotools/build
 /android/turnip
+/android/libarchive
 /android/app/icon-from-game
 CLAUDE.local.md
 /.claude/

@@ -18,14 +18,14 @@ interface ModRepository {
     suspend fun setEnabledMods(mods: List<String>): Result<Unit>
 
     /**
-     * Installs [archive] (a zip or 7z) as mods named after [displayName]. With [update] (see
+     * Installs [archive] (a zip, 7z or rar) as mods named after [displayName]. With [update] (see
      * [InstalledMods.updateOf]) the installed mod is replaced in place, keeping its load order
      * slot, on or off, and cover. The folders made.
      */
     suspend fun installArchive(archive: File, displayName: String, update: String? = null): Result<List<String>>
 
     /**
-     * Installs the zip or 7z the player picked through the system's file picker ([uri], a content URI).
+     * Installs the zip, 7z or rar the player picked through the system's file picker ([uri], a content URI).
      * Named after [displayName], else the picked file's name without its extension; a mod of
      * that name already there is updated in place. The folders made.
      */

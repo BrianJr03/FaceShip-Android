@@ -26,7 +26,7 @@ built for a gamepad first and touch second.
 - **Loadout.** Turn mods on and off (X), reorder them (Y, or drag on the deck), see each mod's
   Riivolution files, cover art and load order, and save named loadouts to switch between.
 - **Discover.** Browse and search GameBanana, filter by sort and category, and install in one
-  press, zip or 7z. A mod you already have updates in place instead of installing twice.
+  press, zip, 7z or rar. A mod you already have updates in place instead of installing twice.
 - **During play.** The bottom screen shows the mods in this run, time played, Report a problem
   and Quit to mods. With one screen, the same panel opens from a pause button.
 - **Safe after a crash.** A crash card suggests the likely mod to turn off and offers to play
@@ -80,12 +80,19 @@ instructions below).
 target/release/sb4 build            # recompile your disc into game/code
 android/fetch-sdl.sh                # SDL3 for Android
 android/build-game.sh               # the game as libmain.so
-android/build-front.sh              # the mods bridge
+android/build-front.sh              # the mods bridge (builds libarchive for rar mods first)
 android/build-adrenotools.sh        # driver loading
 android/build-turnip.sh             # optional: Mesa Turnip from source
 android/make-icon.sh                # optional: app icon from your game files (stays local)
 cd android && ./gradlew assembleRelease
 ```
+
+The mods bridge unpacks rar mods with [libarchive](https://www.libarchive.org/) (BSD-2-Clause,
+GPL-compatible, unlike UnRAR's license): `android/build-libarchive.sh` downloads a pinned release,
+checks its SHA-256 and builds it as a static library with none of its optional dependencies. Its
+license ships in the APK (`assets/licenses/libarchive-COPYING.txt`). To run the bridge's tests on
+your computer, build it for the host once: `android/build-libarchive.sh host`, then `cargo test`
+in `android/front`.
 
 On the device, copy your extracted game to `Android/data/jr.brian.faceship/files/extracted`
 (and, if you built it, the HD pack to `files/hd/pack`). The app's first-launch checklist shows

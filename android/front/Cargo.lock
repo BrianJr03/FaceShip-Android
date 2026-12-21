@@ -176,6 +176,7 @@ name = "faceship-front"
 version = "0.1.0"
 dependencies = [
  "jni",
+ "libc",
  "md-5",
  "sb4-settings",
  "serde",
