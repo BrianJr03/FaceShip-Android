@@ -1014,6 +1014,10 @@ impl Reader {
         if self.looked.is_none_or(|at| at.elapsed() >= LOOK) {
             self.looked = Some(Instant::now());
             self.look();
+            // Steam's desktop controls for a Steam Controller are held back while the game is in
+            // front (`crate::injected`).
+            #[cfg(all(windows, not(test)))]
+            crate::injected::set_steam_pad(self.open.iter().any(|open| open.steam && !open.left_out()));
         }
         let api = &self.api;
         unsafe { (api.update_gamepads)() };

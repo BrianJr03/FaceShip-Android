@@ -11,6 +11,8 @@ pub mod motion;
 #[cfg(all(any(windows, target_os = "macos"), not(test)))]
 mod other;
 pub mod scancode;
+#[cfg(all(windows, not(test)))]
+mod injected;
 pub mod pad_speaker;
 mod sdl;
 /// The gamepads SDL reads (all of them on Linux, XInput's left out on Windows), for the launcher
@@ -1498,6 +1500,8 @@ pub fn cursor(position: Option<[f32; 2]>) {
 
 /// The window gained or lost the keyboard focus. Losing it releases every key and button.
 pub fn focus(focused: bool) {
+    #[cfg(all(windows, not(test)))]
+    injected::set_focused(focused);
     with_host(|h| {
         h.focused = focused;
         if !focused {
@@ -1561,6 +1565,9 @@ pub fn rumble_second(on: bool) {
 /// before the program exits, as a pad read through SDL goes on shaking when the order to stop
 /// never reaches it.
 pub fn stop_rumble() {
+    // (The program is ending: Steam goes back to its desktop layout for the controller.)
+    #[cfg(all(windows, not(test)))]
+    injected::leaving();
     with_host(|h| {
         (h.rumbling, h.rumbling_second) = (false, false);
         h.update_rumble();
@@ -1577,6 +1584,8 @@ pub fn stop_rumble() {
 /// [`stop_rumble`] for the end after a crash, where the thread that crashed may hold the input
 /// in use: then nothing is done, rather than waiting for ever.
 pub fn stop_rumble_now() {
+    #[cfg(all(windows, not(test)))]
+    injected::leaving();
     let Ok(mut host) = HOST.try_lock() else { return };
     if let Some(h) = host.as_mut() {
         (h.rumbling, h.rumbling_second) = (false, false);

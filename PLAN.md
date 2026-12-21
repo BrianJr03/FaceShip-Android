@@ -6027,8 +6027,20 @@ and for a second player a remote alone on channel 1 (see *Co-Star Mode*).
     on), resampled from the game's 6 kHz by a windowed sinc, and under it the remote's motor as
     one steady 160 Hz wave. The trackpads' own tones (`0x83`) restarted every 100 ms felt loose
     and rattly, SDL's rumble (`0x80`) coarse; the feature-report haptics of Valve's older pads
-    (`0x8F`, `0xEA`) are refused. Felt wired with Steam closed (Dec 2026); not yet through the
-    puck, nor beside Steam.
+    (`0x8F`, `0xEA`) are refused. Felt wired (Dec 2026); not yet through the puck.
+  - *Beside Steam* (`injected.rs`): with Steam running, its desktop layout makes the controller a
+    mouse and keyboard as well (the right trackpad the cursor, LT the right button, RT the left,
+    X Steam's keyboard on the screen), which counted twice beside the game's own reading. While
+    a Steam Controller is open and the game's window is in front, the game tells Steam to use a
+    game's layout instead (`steam://forceinputappid/480`, Spacewar's, which for an app Steam did
+    not start makes nothing of the controller: no mouse, no keys, no keyboard, no virtual pad),
+    and when it goes behind or ends, the desktop layout's (`413080`) and then none (`0`): `0`
+    alone left the game layout on, `413080` alone would stay forced over Steam's games. Only
+    while Steam runs (its `ActiveProcess` pid in the registry, alive), so a link never starts it.
+    Low-level hooks also swallow injected mouse and keyboard input meanwhile (Steam's is all
+    injected, `LLMHF_INJECTED`; a real mouse's never), for the moment before the layout changes.
+    Tried by hand beside Steam (Dec 2026): no double input, no keyboard on X, the desktop
+    controls back on alt-tab and again off on return.
 - **Motion and touchpad** (`crates/input/src/motion.rs`, `sdl.rs`; the Controls page's "Motion
   and touchpad"): a PlayStation or Switch pad's motion sensors and touchpad do what the Wii
   Remote's did. They are read through SDL 3, loaded at run time from `SDL3.dll` beside the
