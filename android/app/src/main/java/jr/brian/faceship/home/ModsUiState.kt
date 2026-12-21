@@ -67,13 +67,13 @@ sealed interface HomeMessage {
     data class Installed(val mods: List<String>) : HomeMessage
 
     /** [reason] is the Rust side's English text. */
-    data class ImportFailed(val reason: String) : HomeMessage
+    data class ImportFailed(val reason: String?) : HomeMessage
 
     data object ImportEmpty : HomeMessage
 
-    data class SaveFailed(val reason: String) : HomeMessage
+    data class SaveFailed(val reason: String?) : HomeMessage
 
-    data class LoadFailed(val reason: String) : HomeMessage
+    data class LoadFailed(val reason: String?) : HomeMessage
 
     /** A loadout was switched to without [mods] (folder names), which are no longer installed. */
     data class LoadoutMissing(val mods: List<String>) : HomeMessage

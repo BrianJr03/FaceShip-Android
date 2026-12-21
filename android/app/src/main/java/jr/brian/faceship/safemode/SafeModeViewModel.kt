@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import jr.brian.faceship.ui.userReason
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -87,7 +88,7 @@ class SafeModeViewModel @Inject constructor(
         viewModelScope.launch {
             val view = crashes.read(name).fold(
                 onSuccess = { ReportView.Shown(it) },
-                onFailure = { ReportView.Failed(name, it.message?.takeIf(String::isNotBlank) ?: it.javaClass.simpleName) },
+                onFailure = { ReportView.Failed(name, it.userReason()) },
             )
             _state.update { it.copy(report = view) }
         }

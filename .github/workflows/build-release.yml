@@ -127,15 +127,10 @@ jobs:
 
       - name: Check the APK holds nothing from the game
         run: |
-          APK=android/app/build/outputs/apk/release/app-release.apk
-          unzip -l "$APK" | awk 'NR > 3 { print $4 }' > "$RUNNER_TEMP/apk-files.txt"
-          # libmain.so is the game (game/code); the mipmap icon and ship_hero come from make-icon.sh.
-          if grep -E '^lib/[^/]+/libmain\.so$|^res/mipmap-[^/]+/ic_launcher|ship_hero' "$RUNNER_TEMP/apk-files.txt"; then
-            echo "::error::The APK holds files made from the game (listed above)"
+          if ! sh android/scripts/check-shared-apk.sh android/app/build/outputs/apk/release/app-release.apk; then
+            echo "::error::The APK holds files made from the game (see the log)"
             exit 1
           fi
-          echo "No game files in the APK. Native libraries:"
-          grep '^lib/' "$RUNNER_TEMP/apk-files.txt"
 
       - name: Verify the signature
         run: |

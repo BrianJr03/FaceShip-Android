@@ -19,6 +19,7 @@ import jr.brian.faceship.ui.components.FsButton
 import jr.brian.faceship.ui.components.FsButtonStyle
 import jr.brian.faceship.ui.components.StatusBanner
 import jr.brian.faceship.ui.components.StatusTone
+import jr.brian.faceship.ui.failureReasonText
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
 
@@ -48,9 +49,9 @@ fun MessageBanner(
             secondary = stringResource(R.string.mods_installed_not_now) to dismiss,
             modifier = modifier,
         )
-        is HomeMessage.ImportFailed -> ErrorBanner(stringResource(R.string.mods_import_failed, message.reason), dismiss, modifier)
+        is HomeMessage.ImportFailed -> ErrorBanner(stringResource(R.string.mods_import_failed, failureReasonText(message.reason)), dismiss, modifier)
         HomeMessage.ImportEmpty -> ErrorBanner(stringResource(R.string.mods_import_empty), dismiss, modifier)
-        is HomeMessage.SaveFailed -> ErrorBanner(stringResource(R.string.mods_save_failed, message.reason), dismiss, modifier)
+        is HomeMessage.SaveFailed -> ErrorBanner(stringResource(R.string.mods_save_failed, failureReasonText(message.reason)), dismiss, modifier)
         is HomeMessage.LoadoutMissing -> MessageBannerContent(
             tone = StatusTone.Info,
             title = null,
@@ -62,7 +63,7 @@ fun MessageBanner(
         is HomeMessage.LoadFailed -> MessageBannerContent(
             tone = StatusTone.Error,
             title = null,
-            text = stringResource(R.string.mods_load_failed, message.reason),
+            text = stringResource(R.string.mods_load_failed, failureReasonText(message.reason)),
             primary = stringResource(R.string.action_try_again) to { onIntent(ModsIntent.Refresh) },
             secondary = stringResource(R.string.action_ok) to dismiss,
             modifier = modifier,

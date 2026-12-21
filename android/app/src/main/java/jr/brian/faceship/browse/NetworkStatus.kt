@@ -7,6 +7,7 @@ import android.net.NetworkCapabilities
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
+import jr.brian.faceship.ui.userReason
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -57,5 +58,5 @@ internal fun NetworkStatus.problemOf(error: Throwable): BrowseProblem =
     if (!isOnline()) {
         BrowseProblem.Offline
     } else {
-        BrowseProblem.Error(error.message?.takeIf { it.isNotBlank() } ?: error.javaClass.simpleName)
+        BrowseProblem.Error(error.userReason())
     }

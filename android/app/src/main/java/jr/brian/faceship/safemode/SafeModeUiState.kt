@@ -17,7 +17,7 @@ sealed interface ReportView {
     data class Shown(val report: CrashReport) : ReportView
 
     /** [reason] is the system's English text. */
-    data class Failed(val name: String, val reason: String) : ReportView
+    data class Failed(val name: String, val reason: String?) : ReportView
 }
 
 sealed interface SafeModeIntent {

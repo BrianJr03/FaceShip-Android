@@ -50,6 +50,7 @@ import jr.brian.faceship.mods.GbSort
 import jr.brian.faceship.ui.components.FsCard
 import jr.brian.faceship.ui.components.fsFill
 import jr.brian.faceship.ui.components.glassFill
+import jr.brian.faceship.ui.failureReasonText
 import jr.brian.faceship.ui.focus.LocalDeckGamepad
 import jr.brian.faceship.ui.focus.deckControl
 import jr.brian.faceship.ui.focus.focusControl
@@ -357,7 +358,7 @@ private fun DeckCardContent(
             title = card.mod.name,
             text = when (val problem = card.problem) {
                 BrowseProblem.Offline -> stringResource(R.string.discover_deck_offline)
-                is BrowseProblem.Error -> stringResource(R.string.discover_deck_problem, problem.reason)
+                is BrowseProblem.Error -> stringResource(R.string.discover_deck_problem, failureReasonText(problem.reason))
             },
         )
         is DeckCard.Blocked -> CardWithText(

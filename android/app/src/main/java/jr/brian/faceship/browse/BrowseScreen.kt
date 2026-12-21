@@ -49,6 +49,7 @@ import jr.brian.faceship.ui.components.FsButtonStyle
 import jr.brian.faceship.ui.components.NebulaBackground
 import jr.brian.faceship.ui.components.StatusBanner
 import jr.brian.faceship.ui.components.StatusTone
+import jr.brian.faceship.ui.failureReasonText
 import jr.brian.faceship.ui.focus.FocusRoom
 import jr.brian.faceship.ui.focus.LocalFocusRoom
 import jr.brian.faceship.ui.focus.bringIntoViewOnFocus
@@ -422,7 +423,7 @@ fun ProblemState(problem: BrowseProblem, onRetry: () -> Unit, modifier: Modifier
         ),
         message = when (problem) {
             BrowseProblem.Offline -> stringResource(R.string.browse_offline_message)
-            is BrowseProblem.Error -> stringResource(R.string.browse_error_message, problem.reason)
+            is BrowseProblem.Error -> stringResource(R.string.browse_error_message, failureReasonText(problem.reason))
         },
         modifier = modifier.fillMaxWidth(),
         action = {

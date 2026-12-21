@@ -8,7 +8,7 @@ import jr.brian.faceship.mods.GbSort
 /** Why a GameBanana call failed: no connection, or GameBanana's (English) reason. */
 sealed interface BrowseProblem {
     data object Offline : BrowseProblem
-    data class Error(val reason: String) : BrowseProblem
+    data class Error(val reason: String?) : BrowseProblem
 }
 
 sealed interface BrowseStatus {

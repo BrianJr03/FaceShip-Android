@@ -35,6 +35,7 @@ import jr.brian.faceship.safemode.CrashReport
 import jr.brian.faceship.safemode.ReportView
 import jr.brian.faceship.ui.components.FsButton
 import jr.brian.faceship.ui.components.FsButtonStyle
+import jr.brian.faceship.ui.failureReasonText
 import jr.brian.faceship.ui.focus.fsFocusIndication
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
@@ -83,7 +84,7 @@ fun CrashReportContent(report: ReportView, onClose: () -> Unit, modifier: Modifi
         ScrollingReportText(
             text = when (report) {
                 is ReportView.Shown -> report.report.text
-                is ReportView.Failed -> stringResource(R.string.crash_report_failed, report.reason)
+                is ReportView.Failed -> stringResource(R.string.crash_report_failed, failureReasonText(report.reason))
             },
             modifier = Modifier.weight(1f),
         )

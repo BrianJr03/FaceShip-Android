@@ -8,6 +8,8 @@
 
     <string name="action_ok">OK</string>
     <string name="action_try_again">Try again</string>
+    <!-- The reason in a "Couldn't ...: %1$s" message when the failure gave none. -->
+    <string name="error_reason_unknown">something went wrong</string>
 
     <string name="home_setup_title">Game files not found</string>
     <string name="home_setup_message">Extract the game from your own disc with the sb4 tool on your computer. Then connect this device over USB and copy the extracted files to the folder below, so that sys/main.dol is inside it.</string>

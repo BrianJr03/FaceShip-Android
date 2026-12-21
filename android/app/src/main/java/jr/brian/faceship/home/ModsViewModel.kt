@@ -12,6 +12,7 @@ import jr.brian.faceship.mods.ModRepository
 import jr.brian.faceship.safemode.SafeModeStore
 import jr.brian.faceship.settings.GameDataRepository
 import jr.brian.faceship.themeart.ThemeArtRepository
+import jr.brian.faceship.ui.userReason
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -116,7 +117,7 @@ class ModsViewModel @Inject constructor(
                         mods = items(),
                         carrying = carried,
                         message = when {
-                            failure != null -> HomeMessage.LoadFailed(failure.reason())
+                            failure != null -> HomeMessage.LoadFailed(failure.userReason())
                             state.message is HomeMessage.LoadFailed -> null
                             else -> state.message
                         },
@@ -213,7 +214,7 @@ class ModsViewModel @Inject constructor(
         viewModelScope.launch {
             val failure = disk.withLock { load() }
             _state.update { state ->
-                state.copy(mods = items(), message = failure?.let { HomeMessage.LoadFailed(it.reason()) } ?: state.message)
+                state.copy(mods = items(), message = failure?.let { HomeMessage.LoadFailed(it.userReason()) } ?: state.message)
             }
             val turnOn = names.filter { it in installed && it !in enabled }
             if (turnOn.isNotEmpty()) save(enabled + turnOn)
@@ -232,7 +233,7 @@ class ModsViewModel @Inject constructor(
                 state.copy(
                     mods = items(),
                     message = when {
-                        failure != null -> HomeMessage.LoadFailed(failure.reason())
+                        failure != null -> HomeMessage.LoadFailed(failure.userReason())
                         missing.isNotEmpty() -> HomeMessage.LoadoutMissing(missing)
                         state.message is HomeMessage.LoadoutMissing -> null
                         else -> state.message
@@ -256,7 +257,7 @@ class ModsViewModel @Inject constructor(
                 }.onFailure { error ->
                     load()
                     _state.update {
-                        it.copy(mods = items(), carrying = carried, message = HomeMessage.SaveFailed(error.reason()))
+                        it.copy(mods = items(), carrying = carried, message = HomeMessage.SaveFailed(error.userReason()))
                     }
                 }
             }
@@ -273,7 +274,7 @@ class ModsViewModel @Inject constructor(
                         load()
                         if (made.isEmpty()) HomeMessage.ImportEmpty else HomeMessage.Installed(made)
                     },
-                    onFailure = { HomeMessage.ImportFailed(it.reason()) },
+                    onFailure = { HomeMessage.ImportFailed(it.userReason()) },
                 )
                 val first = (message as? HomeMessage.Installed)?.mods?.firstOrNull()
                 _state.update {
@@ -349,8 +350,6 @@ class ModsViewModel @Inject constructor(
             .map { ModItem(name = it, enabled = false, xmls = xmls[it].orEmpty(), thumbnailUrl = coverUrls[it]) }
         return on + off
     }
-
-    private fun Throwable.reason(): String = message?.takeIf { it.isNotBlank() } ?: javaClass.simpleName
 
     companion object {
         /** adb, with the game files in place: am start -S -n jr.brian.faceship/.HomeActivity --ez fake_no_game_files true */

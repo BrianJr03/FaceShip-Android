@@ -24,6 +24,7 @@ import jr.brian.faceship.mods.GbFileBlocker
 import jr.brian.faceship.ui.components.FsButton
 import jr.brian.faceship.ui.components.FsButtonStyle
 import jr.brian.faceship.ui.components.FsCard
+import jr.brian.faceship.ui.failureReasonText
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
 
@@ -146,7 +147,7 @@ internal fun InstallProgress(install: InstallStatus) {
         is InstallStatus.Failed -> Text(
             text = when (val problem = install.problem) {
                 BrowseProblem.Offline -> stringResource(R.string.details_install_offline)
-                is BrowseProblem.Error -> stringResource(R.string.details_install_failed, problem.reason)
+                is BrowseProblem.Error -> stringResource(R.string.details_install_failed, failureReasonText(problem.reason))
             },
             style = FsTheme.typography.body,
             color = colors.danger,
