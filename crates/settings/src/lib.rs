@@ -53,9 +53,9 @@ pub const SETTINGS_FILE_NAME: &str = "settings.toml";
 
 /// Current value of [`Settings::version`]. Version 2 brought alternate bindings, new default
 /// layouts, the automatic pointer and the button prompt setting; version 3 HDR's automatic max
-/// brightness, version 4 its automatic midpoint, version 5 the automatic game language (see
-/// [`Settings::from_toml`]).
-pub const SCHEMA_VERSION: u32 = 5;
+/// brightness, version 4 its automatic midpoint, version 5 the automatic game language, version
+/// 6 a gamepad's View (Select) freed from − for the port's menu (see [`Settings::from_toml`]).
+pub const SCHEMA_VERSION: u32 = 6;
 
 /// Native output of the game: 16:9 anamorphic.
 pub const NATIVE_ASPECT: f32 = 16.0 / 9.0;
@@ -273,6 +273,9 @@ impl Settings {
         }
         if settings.version < 5 {
             settings.play.from_version_4();
+        }
+        if settings.version < 6 {
+            settings.input.from_version_5();
         }
         settings.sanitize();
         Ok(settings)
@@ -1703,6 +1706,8 @@ pub enum PromptStyle {
     PlayStation,
     /// Nintendo Switch pads' letters and their plus and minus.
     Switch,
+    /// A Steam Controller's or Steam Deck's: L1, R1, L2, R2, L3, R3 around Xbox letters.
+    Steam,
     Keyboard,
     /// A VR headset's hand controllers: those in use, or Touch controllers while none are.
     Vr,
@@ -1716,7 +1721,7 @@ pub enum PromptStyle {
 }
 
 impl PromptStyle {
-    pub const ALL: [Self; 7] = [Self::Auto, Self::Xbox, Self::PlayStation, Self::Switch, Self::Keyboard, Self::Vr, Self::Wii];
+    pub const ALL: [Self; 8] = [Self::Auto, Self::Xbox, Self::PlayStation, Self::Switch, Self::Steam, Self::Keyboard, Self::Vr, Self::Wii];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -1724,6 +1729,7 @@ impl PromptStyle {
             Self::Xbox => "Xbox",
             Self::PlayStation => "PlayStation",
             Self::Switch => "Nintendo Switch",
+            Self::Steam => "Steam Controller",
             Self::Keyboard => "Keyboard and mouse",
             Self::Vr => "VR controllers",
             Self::Wii => "Wii",
@@ -1737,6 +1743,7 @@ impl PromptStyle {
             (Self::Xbox, _) => Prompts::Gamepad(PadKind::Xbox),
             (Self::PlayStation, _) => Prompts::Gamepad(PadKind::PlayStation),
             (Self::Switch, _) => Prompts::Gamepad(PadKind::Switch),
+            (Self::Steam, _) => Prompts::Gamepad(PadKind::Steam),
             (Self::Keyboard, _) | (Self::Auto, Device::KeyboardMouse) => Prompts::KeyboardMouse,
             (Self::Auto, Device::Gamepad(kind)) => Prompts::Gamepad(kind),
             (Self::Vr | Self::Auto, Device::Vr(kind)) => Prompts::Vr(kind),
@@ -1800,6 +1807,10 @@ pub struct InputSettings {
     pub rumble: bool,
     /// How hard it shakes, 0.1 to 1.0.
     pub rumble_strength: f32,
+    /// The Wii Remote's speaker plays from a gamepad that can play sound in the hands, as the
+    /// remote's did (a Steam Controller of 2026, from its grips), instead of the PC's speakers,
+    /// while that gamepad is played on.
+    pub pad_speaker: bool,
     /// What plays the second player (the Co-Star Luma), if anything. (Before the bindings: in
     /// the file a plain value comes before the tables.)
     pub co_star: CoStar,
@@ -1851,6 +1862,7 @@ impl Default for InputSettings {
             motion_tilt: true,
             rumble: true,
             rumble_strength: 1.0,
+            pad_speaker: true,
             co_star: CoStar::Off,
             wii_remote: false,
             wii_remote_sensitivity: 1.0,
@@ -1893,6 +1905,15 @@ impl InputSettings {
         }
         if self.fast_forward_button.0.is_some_and(|button| self.gamepad.user_of(button).is_some()) {
             self.fast_forward_button.0 = None;
+        }
+    }
+
+    /// Brings a version 5 file's gamepad layout up to date: − on View was the default until
+    /// version 6, a second pause button beside + on Menu. View, freed, opens the port's menu.
+    /// A − the player put elsewhere stays.
+    fn from_version_5(&mut self) {
+        if self.gamepad.get(Action::Minus) == Some(GamepadBind::Button(PadButton::Select)) {
+            self.gamepad.set(Action::Minus, None);
         }
     }
 
@@ -2632,6 +2653,19 @@ mod tests {
         assert_eq!(d.hdr_midpoint, 100);
         let d = Settings::from_toml("version = 4\n[display]\nhdr_midpoint = 0\n").unwrap().display;
         assert_eq!(d.hdr_midpoint, 0);
+    }
+
+    #[test]
+    fn a_version_5_files_minus_on_view_frees_view_for_the_menu() {
+        let minus = |text: &str| Settings::from_toml(text).unwrap().input.gamepad.get(Action::Minus);
+        assert_eq!(minus("version = 5\n[input.gamepad]\nminus = \"Button:Select\"\n"), None);
+        // Put elsewhere by the player, it stays; and from version 6 on, View is a choice.
+        let north = Some(GamepadBind::Button(PadButton::North));
+        assert_eq!(minus("version = 5\n[input.gamepad]\nminus = \"Button:North\"\n"), north);
+        let view = Some(GamepadBind::Button(PadButton::Select));
+        assert_eq!(minus("version = 6\n[input.gamepad]\nminus = \"Button:Select\"\n"), view);
+        // The default leaves it free.
+        assert_eq!(Settings::default().input.gamepad.get(Action::Minus), None);
     }
 
     #[test]
@@ -3410,7 +3444,7 @@ mod tests {
         // Written back, it is a file of this version that reads the same.
         let again = Settings::from_toml(&s.to_toml().unwrap()).unwrap();
         assert_eq!(again, s);
-        assert!(s.to_toml().unwrap().contains("version = 5"));
+        assert!(s.to_toml().unwrap().contains(&format!("version = {SCHEMA_VERSION}")));
     }
 
     #[test]
@@ -3427,8 +3461,9 @@ mod tests {
         // What still had the old default takes the new one.
         assert_eq!(s.input.pointer_deadzone, InputSettings::STICK_DEADZONE);
         assert_eq!(s.input.trigger_threshold, InputSettings::TRIGGER_THRESHOLD);
-        // Every binding of theirs is as it was.
+        // Every binding of theirs is as it was, but − on View, the old default (version 6).
         assert!(s.input.keyboard.same_mains(&keyboard));
+        gamepad.set(Action::Minus, None);
         assert!(s.input.gamepad.same_mains(&gamepad));
         assert_eq!(s.input.keyboard.get(Action::Plus), Some(InputBind::Key(Key::Enter)));
         // Alternates come only on inputs their layout left free: Enter, Backspace and the

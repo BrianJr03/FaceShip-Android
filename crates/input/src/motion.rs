@@ -71,6 +71,15 @@ const TAKES_POINTER: f32 = 0.7;
 const TOUCH_SCALE: f32 = 2.0;
 /// A finger moving this far (touchpad widths) between reads is drawn on purpose.
 const TOUCH_MOVED: f32 = 0.004;
+/// A trackball's momentum, as Steam gives a trackpad: a finger lifted while it moves faster than
+/// `GLIDE_FROM` (touchpad widths a second, its speed followed over about `GLIDE_FOLLOWS`
+/// seconds) leaves the pointer gliding on, slowing by `GLIDE_FRICTION` (its speed falls to
+/// 1/e in a fifth of a second: at a third it felt slippery), until it is slower than
+/// `GLIDE_TO` or the pad is touched again.
+const GLIDE_FROM: f32 = 0.6;
+const GLIDE_FOLLOWS: f32 = 0.04;
+const GLIDE_FRICTION: f32 = 5.0;
+const GLIDE_TO: f32 = 0.1;
 /// A push this much beyond the pad's weight (in g, so 2.4 g in all) is a shake; the shake is
 /// held this long (seconds), as a shake of the remote lasts some reads.
 const SHAKE: f32 = 1.4;
@@ -89,8 +98,11 @@ pub struct Felt {
     /// How far the pad's turning moves the pointer, in pointer units (x right, y down), at
     /// speed 1.
     pub turn: [f32; 2],
-    /// How far the finger drags it.
+    /// How far the finger drags it, or the pointer glides on after the finger was lifted.
     pub drag: [f32; 2],
+    /// How far (touchpad widths) the finger went, or the glide went on: what the pad's
+    /// trackpad ticks under the thumb for.
+    pub travel: f32,
     /// The pad is turned on purpose, and the finger drawn: with the automatic pointer, either
     /// takes the pointer for the gamepad.
     pub turned: bool,
@@ -122,6 +134,10 @@ pub struct Feel {
     up: Option<[f32; 3]>,
     /// Where the finger was at the last read.
     touch: Option<[f32; 2]>,
+    /// How fast the finger has moved lately (touchpad widths a second), and, once it was lifted
+    /// moving, how fast the pointer glides on.
+    velocity: [f32; 2],
+    glide: Option<[f32; 2]>,
     /// How much longer the shake is held.
     shaking: f32,
 }
@@ -140,9 +156,11 @@ fn minus(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 
 impl Feel {
     /// Forgets the finger: a read missed (the window in the background, a menu open) is no
-    /// drag from where it was to where it is now.
+    /// drag from where it was to where it is now, nor a lift that leaves the pointer gliding.
     pub fn forget(&mut self) {
         self.touch = None;
+        self.velocity = [0.0, 0.0];
+        self.glide = None;
     }
 
     /// The pad's error as learnt so far (for the tests).
@@ -264,10 +282,39 @@ impl Feel {
             felt.turned = (across * across + down * down).sqrt() > TAKES_POINTER;
         }
 
-        if let (Some(now), Some(before)) = (motion.touch, self.touch) {
-            let moved = [now[0] - before[0], now[1] - before[1]];
+        let speed = |v: [f32; 2]| (v[0] * v[0] + v[1] * v[1]).sqrt();
+        match (motion.touch, self.touch) {
+            (Some(now), Some(before)) => {
+                let moved = [now[0] - before[0], now[1] - before[1]];
+                felt.drag = moved.map(|v| v * TOUCH_SCALE);
+                felt.drew = moved[0].abs().max(moved[1].abs()) > TOUCH_MOVED;
+                felt.travel = speed(moved);
+                if dt > 0.0 {
+                    let k = (dt / GLIDE_FOLLOWS).min(1.0);
+                    self.velocity = [0, 1].map(|i| self.velocity[i] + (moved[i] / dt - self.velocity[i]) * k);
+                }
+            }
+            // Put down: no glide goes on under the finger.
+            (Some(_), None) => {
+                self.velocity = [0.0, 0.0];
+                self.glide = None;
+            }
+            // Lifted: moving fast enough, the pointer glides on.
+            (None, Some(_)) => {
+                self.glide = (speed(self.velocity) > GLIDE_FROM).then_some(self.velocity);
+                self.velocity = [0.0, 0.0];
+            }
+            (None, None) => {}
+        }
+        if motion.touch.is_none()
+            && let Some(glide) = self.glide
+        {
+            let moved = glide.map(|v| v * dt);
             felt.drag = moved.map(|v| v * TOUCH_SCALE);
-            felt.drew = moved[0].abs().max(moved[1].abs()) > TOUCH_MOVED;
+            felt.drew = true;
+            felt.travel = speed(moved);
+            let slowed = glide.map(|v| v * (-GLIDE_FRICTION * dt).exp());
+            self.glide = (speed(slowed) > GLIDE_TO).then_some(slowed);
         }
         self.touch = motion.touch;
         felt.up = self.up;
@@ -556,6 +603,42 @@ mod tests {
         assert_eq!(feel.read(Some(&touch(0.9, 0.9)), DT).drag, [0.0, 0.0]);
         feel.forget();
         assert_eq!(feel.read(Some(&touch(0.1, 0.1)), DT).drag, [0.0, 0.0], "nor after a missed read");
+    }
+
+    #[test]
+    fn a_finger_lifted_while_it_moves_leaves_the_pointer_gliding_until_it_slows_or_is_touched() {
+        let touch = |x: f32| Motion { touch: Some([x, 0.5]), ..Motion::default() };
+        let lifted = Motion::default();
+        // Drawn across at a touchpad's width a second, then lifted.
+        let mut feel = Feel::default();
+        for i in 0..20 {
+            feel.read(Some(&touch(0.2 + i as f32 * DT)), DT);
+        }
+        let first = feel.read(Some(&lifted), DT);
+        assert!(first.drag[0] > 0.0 && first.drew && first.travel > 0.0, "it glides on: {first:?}");
+        let later = (0..20).map(|_| feel.read(Some(&lifted), DT)).last().unwrap();
+        assert!(later.drag[0] > 0.0 && later.drag[0] < first.drag[0], "slowing: {later:?}");
+        // Touched again: it stops at once, and the finger put down drags nothing.
+        assert_eq!(feel.read(Some(&touch(0.9)), DT).drag, [0.0, 0.0]);
+        assert_eq!(feel.read(Some(&lifted), DT).drag, [0.0, 0.0], "a finger lifted resting does not glide");
+        // In time it stops by itself.
+        let mut feel = Feel::default();
+        for i in 0..20 {
+            feel.read(Some(&touch(0.2 + i as f32 * DT)), DT);
+        }
+        for _ in 0..120 {
+            feel.read(Some(&lifted), DT);
+        }
+        assert_eq!(feel.read(Some(&lifted), DT).drag, [0.0, 0.0]);
+        // A finger that stopped before it was lifted leaves nothing gliding.
+        let mut feel = Feel::default();
+        for i in 0..20 {
+            feel.read(Some(&touch(0.2 + i as f32 * DT)), DT);
+        }
+        for _ in 0..10 {
+            feel.read(Some(&touch(0.2 + 20.0 * DT)), DT);
+        }
+        assert_eq!(feel.read(Some(&lifted), DT).drag, [0.0, 0.0]);
     }
 
     #[test]

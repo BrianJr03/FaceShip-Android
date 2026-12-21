@@ -6200,6 +6200,72 @@ and for a second player a remote alone on channel 1 (see *Co-Star Mode*).
   as far on screen down as across, times the pointer speed setting; its click puts the
   pointer back in the middle unless it is bound. The pointer setting's `right_stick` is called
   "Gamepad" on the page: the gamepad's turning and touchpad move that pointer too (below).
+- **Steam Controller** (`sdl.rs`, `lib.rs`'s `BACK_BUTTONS`): SDL 3.4's own driver
+  (`SDL_hidapi_steam_triton.c`) reads Valve's controller of 2026 over HID, wired (`28DE:1302`)
+  or through its wireless puck (`28DE:1304`), switches its keyboard-and-mouse "lizard mode" off
+  while it is open, and gives its gyro, accelerometer, two trackpads and rumble; nothing of
+  Steam's is needed. It is a pad of SDL's type `STEAM`, drawn with the Xbox prompts (its A, B,
+  X, Y, View and Menu sit where an Xbox pad's do). Its right trackpad, under the thumb that
+  points, is the touchpad that drags the pointer (the left one is SDL's first). Its back
+  buttons are the bindable `LeftPaddle1` (L4), `RightPaddle1` (R4), `LeftPaddle2` (L5) and
+  `RightPaddle2` (R5), and its trackpads' clicks `LeftPad` and `RightPad` (SDL's touchpad
+  button and, on Valve's pads alone, `MISC2`); a PlayStation pad's touchpad click is `LeftPad`
+  too. Every action has only a main and an alternate binding, and the default layout's
+  alternates for A and the spin are taken, so a back button bound to nothing does a thing of
+  its own: R4 jumps, R5 spins, L4 crouches and L5 puts the camera behind Mario, and the right
+  trackpad, which points, is pressed in for A (the left one does nothing until bound), as the right
+  stick's click puts the pointer in the middle until it is bound. Started by Steam, a game is
+  given `SDL_GAMECONTROLLER_IGNORE_DEVICES`, which hides the controller from SDL: Steam Input's
+  virtual Xbox pad is read through XInput then, and the controller is not read twice (Steam's
+  known practice and SDL's documented hint, not yet seen with this game).
+  `cargo run -p sb4-input --example pad_watch` prints what the game makes of the pad in hand.
+  - *Trackpads* (`sdl.rs`'s `triton`, `motion.rs`): the pads have no switch under them, and the
+    controller's own click bit takes a hard press (about 3950 of the report's 32768; a thumb
+    resting or drawn reads up to 1100, a press meant as a click 8000 to 20000), so a pad clicks
+    in at 3000 and out at 1800. The haptics are the game's to drive, through HID output reports
+    on a second handle to SDL's device (`SDL_GetGamepadPath`, `SDL_hid_open_path`), as Steam
+    drives them: read off the USB in Steam's desktop layout (USBPcap), Steam sends only
+    `0x82` (haptic command) effect 1, a tick, at -9 dB as the thumb is drawn and at 0 dB as a
+    pad is clicked in and let out. On this controller side 1 is the right pad and 2 the left
+    (felt by hand; the header's note for Valve's older pads says the other). The ticks follow
+    the thumb every 0.02 pad widths, and the pointer's glide: a thumb lifted moving faster than
+    0.6 widths a second leaves it gliding on, its speed falling to 1/e in a fifth of a second,
+    until it is slow or the pad is touched again (Steam's trackball).
+  - *Grips* (`pad_speaker.rs`): report `0x86` puts each grip (channels 2 and 5) in a sound
+    mode, and `0x88` carries 31 mu-law samples for each, every 3.875 ms at 8 kHz (format 8) or
+    7.75 ms at 4 kHz (format 9) (RenHDrum's finding, `src/valve/grip.rs`, MIT or Apache-2.0).
+    A thread of the controller's own keeps that pace and plays the Wii Remote's speaker there,
+    taken from the PC's speakers (setting `pad_speaker`, on by default, while the pad is played
+    on), resampled from the game's 6 kHz by a windowed sinc, and under it the remote's motor as
+    one steady 160 Hz wave. The trackpads' own tones (`0x83`) restarted every 100 ms felt loose
+    and rattly, SDL's rumble (`0x80`) coarse; the feature-report haptics of Valve's older pads
+    (`0x8F`, `0xEA`) are refused. Through the puck, 8 kHz as on the cable, though RenHDrum
+    gives it 4: the remote's sounds lie mostly between 2.5 and 3 kHz (72% of the star bits'
+    shot), muffled at 4 kHz, and wrong when shifted down to fit (by 1 kHz, or an octave). The
+    puck passes at most 250 reports a second (each write waits 4 ms), 3% short of format 8's
+    258, and the controller plays that without a crackle; the game waits on its speaker that
+    much more, as on a slow remote. Felt on the cable and through the puck (Dec 2026); over
+    Bluetooth (`1303`, untried) left at 4 kHz.
+  - *Beside Steam* (`injected.rs`): with Steam running, its desktop layout makes the controller a
+    mouse and keyboard as well (the right trackpad the cursor, LT the right button, RT the left,
+    X Steam's keyboard on the screen), which counted twice beside the game's own reading. While
+    a Steam Controller is open, the game tells Steam to use a game's layout instead
+    (`steam://forceinputappid/480`, Spacewar's, which for an app Steam did not start makes
+    nothing of the controller: no mouse, no keys, no keyboard, no virtual pad), and when it
+    ends, the desktop layout's (`413080`) and then none (`0`): `0` alone left the game layout
+    on, `413080` alone would stay forced over Steam's games. For the whole run, not only while
+    the window is in front: following a link takes the foreground for a moment, so switching
+    on focus sent Steam back and forth. Only while Steam runs (its `ActiveProcess` pid in the
+    registry, alive), so a link never starts it. While the window is in front, low-level hooks
+    also swallow injected mouse and keyboard input (Steam's is all injected, `LLMHF_INJECTED`;
+    a real mouse's never), for the moment before the layout changes. Tried by hand beside Steam,
+    on the cable and through the puck (Dec 2026): no double input, no keyboard on X. Only the
+    game does this, once its window has been shown: the launcher reads the pads too, but no
+    end of it would give Steam its desktop layout back.
+  - *Prompts* (`PadKind::Steam`, the prompt style "Steam Controller"): SDL's Steam type, the
+    Steam Controller's and the Deck's, has its own labels (A, B, X, Y; L1, R1, L2, R2, L3, R3;
+    View, Menu, Steam), drawn in the prompts' own style as the others are: the letters in the
+    game's grey on its pale buttons, as the pads' are monochrome.
 - **Motion and touchpad** (`crates/input/src/motion.rs`, `sdl.rs`; the Controls page's "Motion
   and touchpad"): a PlayStation or Switch pad's motion sensors and touchpad do what the Wii
   Remote's did. They are read through SDL 3, loaded at run time from `SDL3.dll` beside the
@@ -6579,12 +6645,16 @@ bindings.rs`). What changed from the first layouts, with the reason:
 | Camera left, right (D-pad) | Z, X | D-pad |
 | Look around, camera back (D-pad up, down) | R, F | D-pad |
 | Pause (+) | Esc | Menu / Options |
-| Minus | Tab | View / Create |
+| Minus | Tab | not bound (View / Create opens the port's menu) |
 | 1, 2 | 1, 2 | not bound (the left stick's click is fast-forward, held) |
 | Pointer | the mouse | Right stick; its click re-centres |
 
 - **Pause on Esc** (was Enter): where a PC player looks for it. F2, F3 and Alt+F4 are the
   port's own and no default uses them.
+- **View opens the port's menu** (settings version 6; was −): − pauses as + does, so View and
+  Menu were two pause buttons, and the menu took both sticks held in. View, while nothing is
+  bound to it, now opens and closes the menu at once; a version 5 file's − on View, the old
+  default, is taken off it, and a − put elsewhere stays.
 - **The camera on Z, X, R, F** (was the arrow keys): the right hand is on the mouse, which
   points, so the camera has to be under the left one, beside WASD and C.
 - **The arrow keys move, Enter is A, Backspace is B** (alternates): the game's menus and the

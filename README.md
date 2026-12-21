@@ -43,8 +43,17 @@ fixes from players' issues and contributors' pull requests.
 - **HD textures.** An optional pack of the game's own textures upscaled 4x per side, made on your
   PC from your game files. Texture packs in the Dolphin emulator's format work too, and the
   game can dump its textures to make one.
-- **Controls.** Keyboard and mouse, XInput gamepads, and PlayStation and Switch pads through SDL 3
-  (pointing by turning the pad or by its touchpad, a shake for the spin, vibration). Every action
+- **Controls.** Keyboard and mouse, XInput gamepads, and PlayStation, Switch and Steam
+  Controller pads through SDL 3 (pointing by turning the pad or by its touchpad, a shake for the
+  spin, vibration). A Steam Controller is read as it is, wired or by its wireless puck, with no
+  need to add the game to Steam: its gyro and right trackpad point, its back buttons jump (R4),
+  spin (R5), crouch (L4) and put the camera behind Mario (L5) until they are bound to something
+  else, and its right trackpad's click is A, where it points. Its trackpads tick and click
+  under the thumb as Steam's do, the pointer glides on after a flick, and its grips play the
+  vibration and the Wii Remote's speaker sounds, as the remote did in your hand. Its prompts
+  are its own: A, B, X and Y, L1 to L5 and R1 to R5. With Steam
+  running, its desktop mouse and keyboard controls are switched off while the game runs, and
+  back on when it ends. Every action
   can be rebound, with button prompts for the pad in use. A second player can join on a second
   pad, the mouse or a VR headset's controllers (Co-Star Mode). A real Wii Remote paired with the
   computer can be played as on the console, with its Nunchuk, its pointer by a sensor bar, its
@@ -338,8 +347,10 @@ still running.
 
 **Gamepads.** Last, `sb4 build` puts `SDL3.dll` beside the game. It is from
 [SDL](https://github.com/libsdl-org/SDL) 3.4.22, the official Windows release, downloaded once
-into `sdl/` and checked against a pinned SHA-256, under the zlib licence. Through it, PlayStation
-and Switch pads point by turning and by their touchpad, spin with a shake, and vibrate. If the
+into `sdl/` and checked against a pinned SHA-256, under the zlib licence. Through it, PlayStation,
+Switch and Steam Controller pads point by turning and by their touchpad, spin with a shake, and
+vibrate, a Steam Controller's back buttons and trackpad clicks are read, and its trackpads'
+haptics and its grips (vibration and the Wii Remote's speaker) are played. If the
 download fails, the build still finishes and those pads are read without these features;
 `sb4 sdl` tries again on its own.
 
@@ -569,7 +580,8 @@ added to. Running it again updates the entry instead of adding another, and keep
 on it in Steam.
 
 In the game, F2 opens the settings menu (on macOS also Cmd+,): graphics, sound, controls and the
-game's own options, and Quit Game. On a gamepad, press both sticks in and hold them a moment; on
+game's own options, and Quit Game. On a gamepad, press View (Select, Create, −), or press both
+sticks in and hold them a moment; on
 a real Wii Remote, hold Home; in VR, press both controllers' sticks in and hold them (on Vive
 wands and other controllers without sticks, both menu buttons). Settings are kept in one file the
 launcher and the game share (on Windows in `%APPDATA%\sb4-recomp`, on Linux in

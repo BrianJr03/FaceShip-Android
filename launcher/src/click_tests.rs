@@ -1823,7 +1823,7 @@ fn controls_page_binds_clears_and_resets() {
     // Swap A and B (back up the page): the pad's bottom and right buttons change places, and
     // back.
     use sb4_settings::{GamepadBind, PadButton};
-    pull(&mut h, -600.0);
+    pull(&mut h, -100.0);
     h.click(Id::new("swap_ab"));
     assert_eq!(h.state.settings.input.gamepad.get(Action::A), Some(GamepadBind::Button(PadButton::East)));
     assert_eq!(h.state.settings.input.gamepad.alt(Action::B), Some(GamepadBind::Button(PadButton::South)));

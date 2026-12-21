@@ -789,7 +789,7 @@ impl Menu {
         }
         // Closing it, or holding both sticks to open or close it: the game hears none of that
         // hold, nor the buttons let go after it.
-        if (was_open && !self.menu.is_open()) || nav.both_sticks {
+        if (was_open && !self.menu.is_open()) || nav.both_sticks || nav.menu {
             self.quiet = true;
         }
         if self.quiet && nav == Nav::default() && MOUSE_HELD.with(|m| m.get()) == 0 {
