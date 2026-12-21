@@ -6,7 +6,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -34,9 +36,11 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import jr.brian.faceship.R
+import jr.brian.faceship.ui.components.FsIconButton
 import jr.brian.faceship.ui.focus.focusControl
 import jr.brian.faceship.ui.focus.fsFocusIndication
 import jr.brian.faceship.ui.theme.FsPreviews
@@ -47,15 +51,50 @@ private val StopEditingKeys = setOf(Key.DirectionUp, Key.DirectionDown, Key.Back
 /**
  * A search field that works like a button on the gamepad: D-pad focus lands on it without entering
  * it, A (or a tap) starts editing and opens the keyboard, and D-pad up/down, B or Back stop
- * editing and give focus back to the field. The keyboard's search key fires [onSearch].
+ * editing and give focus back to the field. The keyboard's search key fires [onSearch]. While
+ * there is text, a clear button beside it fires [onClear] and hands focus back to the field.
  */
 @Composable
 fun GamepadSearchField(
     value: String,
     onValueChange: (String) -> Unit,
     onSearch: () -> Unit,
+    onClear: () -> Unit,
     modifier: Modifier = Modifier,
     focusRequester: FocusRequester = remember { FocusRequester() },
+) {
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SearchBox(
+            value = value,
+            onValueChange = onValueChange,
+            onSearch = onSearch,
+            focusRequester = focusRequester,
+            modifier = Modifier.weight(1f),
+        )
+        if (value.isNotEmpty()) {
+            FsIconButton(
+                icon = painterResource(R.drawable.ic_clear),
+                contentDescription = stringResource(R.string.browse_clear_search),
+                onClick = {
+                    onClear()
+                    runCatching { focusRequester.requestFocus() }
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SearchBox(
+    value: String,
+    onValueChange: (String) -> Unit,
+    onSearch: () -> Unit,
+    focusRequester: FocusRequester,
+    modifier: Modifier = Modifier,
 ) {
     var editing by remember { mutableStateOf(false) }
     var fieldHadFocus by remember { mutableStateOf(false) }
@@ -136,10 +175,25 @@ fun GamepadSearchField(
 
 @FsPreviews
 @Composable
+private fun GamepadSearchFieldFilledPreview() {
+    FsTheme {
+        Box(Modifier.background(FsTheme.colors.background).padding(FsTheme.spacing.xl)) {
+            GamepadSearchField(
+                value = stringResource(R.string.preview_gb_query),
+                onValueChange = {},
+                onSearch = {},
+                onClear = {},
+            )
+        }
+    }
+}
+
+@FsPreviews
+@Composable
 private fun GamepadSearchFieldPreview() {
     FsTheme {
         Box(Modifier.background(FsTheme.colors.background).padding(FsTheme.spacing.xl)) {
-            GamepadSearchField(value = "", onValueChange = {}, onSearch = {})
+            GamepadSearchField(value = "", onValueChange = {}, onSearch = {}, onClear = {})
         }
     }
 }

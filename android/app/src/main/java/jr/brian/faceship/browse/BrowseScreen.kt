@@ -161,6 +161,7 @@ private fun SearchRow(
             value = state.query,
             onValueChange = { onIntent(BrowseIntent.QueryChanged(it)) },
             onSearch = { onIntent(BrowseIntent.Search) },
+            onClear = { onIntent(BrowseIntent.ClearSearch) },
             focusRequester = focusRequester,
             modifier = Modifier.weight(1f),
         )

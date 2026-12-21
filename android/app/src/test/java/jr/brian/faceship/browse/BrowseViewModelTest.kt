@@ -1,5 +1,6 @@
 package jr.brian.faceship.browse
 
+import androidx.lifecycle.ViewModelStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -21,7 +22,7 @@ class BrowseViewModelTest {
 
     private val dispatcher = StandardTestDispatcher()
     private val repository = FakeGameBananaRepository()
-    private var online = true
+    private val network = FakeNetworkStatus()
 
     @Before
     fun setUp() = Dispatchers.setMain(dispatcher)
@@ -30,7 +31,7 @@ class BrowseViewModelTest {
     fun tearDown() = Dispatchers.resetMain()
 
     private fun TestScope.started(): BrowseViewModel =
-        BrowseViewModel(repository) { online }.also { advanceUntilIdle() }
+        BrowseViewModel(repository, network).also { advanceUntilIdle() }
 
     private fun BrowseViewModel.search(query: String) {
         onIntent(BrowseIntent.QueryChanged(query))
@@ -121,7 +122,7 @@ class BrowseViewModelTest {
 
     @Test
     fun `offline skips the call`() = runTest(dispatcher) {
-        online = false
+        network.online = false
         val vm = started()
 
         assertTrue(repository.searches.isEmpty())
@@ -160,6 +161,90 @@ class BrowseViewModelTest {
         advanceUntilIdle()
 
         assertEquals("stars" to 1, repository.searches.last())
+        assertEquals(10, vm.state.value.mods.size)
+    }
+
+    @Test
+    fun `coming back online retries the search once`() = runTest(dispatcher) {
+        network.online = false
+        val vm = started()
+        vm.search("stars")
+        advanceUntilIdle()
+        assertEquals(1, network.changes.subscriptionCount.value)
+
+        network.change(true)
+        network.change(true)
+        advanceUntilIdle()
+
+        assertEquals(listOf("stars" to 1), repository.searches)
+        assertEquals(BrowseStatus.Ready, vm.state.value.status)
+        assertEquals(0, network.changes.subscriptionCount.value)
+
+        network.change(false)
+        network.change(true)
+        advanceUntilIdle()
+        assertEquals(1, repository.searches.size)
+    }
+
+    @Test
+    fun `a callback that disagrees with the online check does not retry`() = runTest(dispatcher) {
+        network.online = false
+        val vm = started()
+
+        network.changes.tryEmit(true)
+        advanceUntilIdle()
+
+        assertTrue(repository.searches.isEmpty())
+        assertEquals(BrowseStatus.Failed(BrowseProblem.Offline), vm.state.value.status)
+        assertEquals(1, network.changes.subscriptionCount.value)
+    }
+
+    @Test
+    fun `a next page that failed offline loads when back online`() = runTest(dispatcher) {
+        val vm = started()
+        network.online = false
+        repository.failSearchPages += 2
+        vm.onIntent(BrowseIntent.LoadMore)
+        advanceUntilIdle()
+        assertEquals(BrowseProblem.Offline, vm.state.value.moreProblem)
+
+        repository.failSearchPages.clear()
+        network.change(true)
+        advanceUntilIdle()
+
+        assertNull(vm.state.value.moreProblem)
+        assertEquals(20, vm.state.value.mods.size)
+    }
+
+    @Test
+    fun `leaving stops waiting for the network`() = runTest(dispatcher) {
+        network.online = false
+        val vm = started()
+        val store = ViewModelStore().apply { put("browse", vm) }
+        assertEquals(1, network.changes.subscriptionCount.value)
+
+        store.clear()
+        advanceUntilIdle()
+        network.change(true)
+        advanceUntilIdle()
+
+        assertEquals(0, network.changes.subscriptionCount.value)
+        assertTrue(repository.searches.isEmpty())
+    }
+
+    @Test
+    fun `clearing the search goes back to the most downloaded`() = runTest(dispatcher) {
+        val vm = started()
+        vm.search("stars")
+        advanceUntilIdle()
+
+        vm.onIntent(BrowseIntent.ClearSearch)
+        advanceUntilIdle()
+
+        assertEquals("" to 1, repository.searches.last())
+        assertEquals("", vm.state.value.query)
+        assertEquals("", vm.state.value.searchedQuery)
+        assertEquals(BrowseStatus.Ready, vm.state.value.status)
         assertEquals(10, vm.state.value.mods.size)
     }
 }

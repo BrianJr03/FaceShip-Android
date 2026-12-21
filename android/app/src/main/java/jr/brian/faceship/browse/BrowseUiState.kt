@@ -40,6 +40,9 @@ sealed interface BrowseIntent {
 
     /** Runs the failed search again, or the failed next page. */
     data object Retry : BrowseIntent
+
+    /** Empties the query and goes back to the most downloaded. */
+    data object ClearSearch : BrowseIntent
 }
 
 const val SEARCH_MIN_LETTERS = 3

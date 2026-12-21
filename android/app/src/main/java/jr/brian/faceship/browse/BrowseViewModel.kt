@@ -9,12 +9,16 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
  * GameBanana's mods for the typed query, a page at a time. Opens on the most downloaded; a new
- * search drops the one still running.
+ * search drops the one still running. While offline shows, the network coming back retries once.
  */
 @HiltViewModel
 class BrowseViewModel @Inject constructor(
@@ -30,6 +34,7 @@ class BrowseViewModel @Inject constructor(
 
     init {
         search("")
+        viewModelScope.launch { retryWhenBackOnline() }
     }
 
     fun onIntent(intent: BrowseIntent) {
@@ -38,6 +43,10 @@ class BrowseViewModel @Inject constructor(
             BrowseIntent.Search -> search(_state.value.query.trim())
             BrowseIntent.LoadMore -> loadMore()
             BrowseIntent.Retry -> retry()
+            BrowseIntent.ClearSearch -> {
+                _state.update { it.copy(query = "") }
+                search("")
+            }
         }
     }
 
@@ -121,6 +130,21 @@ class BrowseViewModel @Inject constructor(
             }
         }
     }
+
+    /**
+     * Listens only while offline shows. The callback must agree with [NetworkStatus.isOnline], which
+     * the search checks first, so a disagreement waits for the next change instead of looping.
+     */
+    private suspend fun retryWhenBackOnline() {
+        _state.map { it.offlineShowing }.distinctUntilChanged().collectLatest { offline ->
+            if (!offline) return@collectLatest
+            network.onlineChanges().firstOrNull { it && network.isOnline() } ?: return@collectLatest
+            retry()
+        }
+    }
+
+    private val BrowseUiState.offlineShowing: Boolean
+        get() = status == BrowseStatus.Failed(BrowseProblem.Offline) || moreProblem == BrowseProblem.Offline
 
     private companion object {
         const val FIRST_PAGE = 1

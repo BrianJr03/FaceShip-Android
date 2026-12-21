@@ -4,6 +4,7 @@
 
     <string name="browse_search_hint">Search GameBanana</string>
     <string name="browse_search">Search</string>
+    <string name="browse_clear_search">Clear search</string>
     <string name="browse_most_downloaded">Most downloaded on GameBanana</string>
     <plurals name="browse_results">
         <item quantity="one">%1$d mod for \"%2$s\"</item>
