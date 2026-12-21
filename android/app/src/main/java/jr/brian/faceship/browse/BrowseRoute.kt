@@ -70,6 +70,7 @@ fun BrowseRoute(
             showSearch = false,
             onFocusMod = { mod -> details.onIntent(ModDetailsIntent.Focus(mod)) },
             deckHintRes = if (twoScreens) R.string.discover_deck_hint else R.string.discover_rail_hint,
+            gamepadFilters = twoScreens,
         )
     }
 }

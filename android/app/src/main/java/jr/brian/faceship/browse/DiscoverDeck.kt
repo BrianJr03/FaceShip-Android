@@ -182,27 +182,14 @@ private fun DeckSearchBox(query: String, typing: Boolean, onClick: () -> Unit, m
     }
 }
 
-/** Most downloaded or New: the whole list in that order. Neither is picked while searching. */
 @Composable
 private fun SortChips(state: BrowseUiState, onIntent: (BrowseIntent) -> Unit, modifier: Modifier = Modifier) {
     Row(
         modifier = modifier.fillMaxWidth().selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm),
     ) {
-        GbSort.entries.forEach { sort ->
-            FilterChip(
-                text = stringResource(sort.labelRes()),
-                selected = state.searchedQuery.isEmpty() && state.sort == sort,
-                onClick = { onIntent(BrowseIntent.ShowAll(sort)) },
-                modifier = Modifier.weight(1f),
-            )
-        }
+        SortChipItems(state = state, onIntent = onIntent, modifier = Modifier.weight(1f))
     }
-}
-
-private fun GbSort.labelRes(): Int = when (this) {
-    GbSort.MostDownloaded -> R.string.discover_chip_most_downloaded
-    GbSort.Newest -> R.string.discover_chip_newest
 }
 
 /** The offer after an install, else the running install, else Install for the mod in focus up top. */

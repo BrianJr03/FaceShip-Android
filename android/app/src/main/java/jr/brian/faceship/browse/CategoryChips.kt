@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -28,6 +29,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import jr.brian.faceship.R
 import jr.brian.faceship.mods.GbCategory
+import jr.brian.faceship.mods.GbSort
 import jr.brian.faceship.ui.components.FsFill
 import jr.brian.faceship.ui.components.fsFill
 import jr.brian.faceship.ui.focus.LocalDeckGamepad
@@ -40,7 +42,8 @@ import jr.brian.faceship.ui.theme.FsTheme
 /**
  * GameBanana's categories as one scrolling row: picking one narrows the list to it, picking it
  * again shows every category. With [gamepad] the chips take D-pad focus (the top screen, the rail:
- * the default under [LocalDeckGamepad]); without, touch only (the bottom screen's deck).
+ * the default under [LocalDeckGamepad]); without, touch only (the bottom screen's deck). [leading]
+ * chips go first in the same row.
  */
 @Composable
 fun CategoryChips(
@@ -49,6 +52,7 @@ fun CategoryChips(
     onPick: (Long) -> Unit,
     modifier: Modifier = Modifier,
     gamepad: Boolean = LocalDeckGamepad.current,
+    leading: @Composable RowScope.() -> Unit = {},
 ) {
     // Room for the focus ring, which draws outside each chip and would be clipped by the scroll.
     val ringRoom = FsTheme.focus.ringGap + FsTheme.focus.ringWidth
@@ -61,6 +65,7 @@ fun CategoryChips(
             .padding(horizontal = focusEdgeRoom(), vertical = ringRoom),
         horizontalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm),
     ) {
+        leading()
         categories.forEach { category ->
             FilterChip(
                 text = category.name,
@@ -70,6 +75,30 @@ fun CategoryChips(
             )
         }
     }
+}
+
+/** Most downloaded or New: the whole list in that order (neither while searching). [modifier] goes on each chip. */
+@Composable
+internal fun SortChipItems(
+    state: BrowseUiState,
+    onIntent: (BrowseIntent) -> Unit,
+    modifier: Modifier = Modifier,
+    gamepad: Boolean = LocalDeckGamepad.current,
+) {
+    GbSort.entries.forEach { sort ->
+        FilterChip(
+            text = stringResource(sort.labelRes()),
+            selected = state.searchedQuery.isEmpty() && state.sort == sort,
+            onClick = { onIntent(BrowseIntent.ShowAll(sort)) },
+            modifier = modifier,
+            gamepad = gamepad,
+        )
+    }
+}
+
+private fun GbSort.labelRes(): Int = when (this) {
+    GbSort.MostDownloaded -> R.string.discover_chip_most_downloaded
+    GbSort.Newest -> R.string.discover_chip_newest
 }
 
 /** A pill that shows whether it is [selected]; with [gamepad] it also takes D-pad focus. */

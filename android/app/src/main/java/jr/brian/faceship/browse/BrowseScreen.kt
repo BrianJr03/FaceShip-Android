@@ -65,7 +65,7 @@ private const val LOAD_AHEAD = 4
 private const val NOT_NEAR_END = -1
 
 private const val KEY_SEARCH = "search"
-private const val KEY_CATEGORIES = "categories"
+private const val KEY_FILTERS = "filters"
 private const val KEY_HEADER = "header"
 private const val KEY_STATUS = "status"
 private const val KEY_FOOTER = "footer"
@@ -75,7 +75,8 @@ private const val KEY_FOOTER = "footer"
  * [showSearch] (the deck searches) the grid fills the screen, [deckHintRes] says where the deck
  * is, and its first card takes focus each time a new list arrives; [onFocusMod] hears which card
  * has focus. [restoreFocusTo] names the card to focus when coming back from it; [onFocusRestored]
- * clears it.
+ * clears it. With [gamepadFilters] (the deck is touch only) the sort and category chips show above
+ * the header for the D-pad too.
  */
 @Composable
 fun BrowseScreen(
@@ -89,6 +90,7 @@ fun BrowseScreen(
     showSearch: Boolean = true,
     onFocusMod: (GbMod) -> Unit = {},
     @StringRes deckHintRes: Int = R.string.discover_deck_hint,
+    gamepadFilters: Boolean = false,
 ) {
     val searchFocus = remember { FocusRequester() }
     val firstCardFocus = remember { FocusRequester() }
@@ -102,7 +104,8 @@ fun BrowseScreen(
         runCatching { (if (showSearch) searchFocus else firstCardFocus).requestFocus() }
     }
     LoadMoreEffect(gridState = gridState, onIntent = onIntent)
-    val firstRoom = firstRowRoom(state = state, showSearch = showSearch, gridState = gridState)
+    val filters = showSearch || gamepadFilters
+    val firstRoom = firstRowRoom(state = state, showSearch = showSearch, filters = filters, gridState = gridState)
     NebulaBackground(modifier = modifier.fillMaxSize()) {
         LazyVerticalGrid(
             columns = GridCells.Adaptive(FsTheme.spacing.xxxl * CARD_WIDTH_STEPS),
@@ -116,17 +119,9 @@ fun BrowseScreen(
                 fullWidth(KEY_SEARCH, firstRoom.heights) {
                     SearchRow(state = state, onIntent = onIntent, focusRequester = searchFocus)
                 }
-                // One screen has no deck, so the categories show here for the gamepad.
-                if (state.showCategories) {
-                    fullWidth(KEY_CATEGORIES, firstRoom.heights) {
-                        CategoryChips(
-                            categories = state.categories,
-                            selectedId = state.categoryId,
-                            onPick = { onIntent(BrowseIntent.PickCategory(it)) },
-                            gamepad = true,
-                        )
-                    }
-                }
+            }
+            if (filters) {
+                fullWidth(KEY_FILTERS, firstRoom.heights) { GamepadFilters(state = state, onIntent = onIntent) }
             }
             fullWidth(KEY_HEADER, firstRoom.heights) { ResultsHeader(state = state, deckHintRes = deckHintRes.takeUnless { showSearch }) }
             statusItem(state = state, onIntent = onIntent, heights = firstRoom.heights)
@@ -181,7 +176,12 @@ private class FirstRowRoom(
 private val NO_ROOM = FocusRoom()
 
 @Composable
-private fun firstRowRoom(state: BrowseUiState, showSearch: Boolean, gridState: LazyGridState): FirstRowRoom {
+private fun firstRowRoom(
+    state: BrowseUiState,
+    showSearch: Boolean,
+    filters: Boolean,
+    gridState: LazyGridState,
+): FirstRowRoom {
     val heights = remember { mutableStateMapOf<String, Int>() }
     val firstId = state.mods.firstOrNull()?.id
     val firstRow by remember(gridState, firstId) {
@@ -189,7 +189,7 @@ private fun firstRowRoom(state: BrowseUiState, showSearch: Boolean, gridState: L
     }
     val leads = buildList {
         if (showSearch) add(KEY_SEARCH)
-        if (showSearch && state.showCategories) add(KEY_CATEGORIES)
+        if (filters) add(KEY_FILTERS)
         add(KEY_HEADER)
         if (state.status != BrowseStatus.Ready) add(KEY_STATUS)
     }
@@ -273,6 +273,19 @@ private fun SearchRow(
             style = FsButtonStyle.Secondary,
         )
     }
+}
+
+/** The sort chips, then the categories (when there are enough), in one row the D-pad reaches. */
+@Composable
+private fun GamepadFilters(state: BrowseUiState, onIntent: (BrowseIntent) -> Unit, modifier: Modifier = Modifier) {
+    CategoryChips(
+        categories = if (state.showCategories) state.categories else emptyList(),
+        selectedId = state.categoryId,
+        onPick = { onIntent(BrowseIntent.PickCategory(it)) },
+        modifier = modifier,
+        gamepad = true,
+        leading = { SortChipItems(state = state, onIntent = onIntent, gamepad = true) },
+    )
 }
 
 /** What the grid shows, with [deckHintRes] saying where to search when the deck does it. */
