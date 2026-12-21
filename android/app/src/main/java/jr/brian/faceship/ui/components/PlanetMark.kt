@@ -29,6 +29,10 @@ private const val SHINE_Y = -0.4f
 private const val SHINE_RADIUS = 1.5f
 private const val SHINE_STOP = 0.6f
 
+/** Empty share of the mark's box above the sphere, and past the ring's tips at the sides. */
+internal const val PLANET_MARGIN_TOP = 0.5f - SPHERE_RADIUS
+internal const val PLANET_MARGIN_SIDE = 0.04f
+
 /**
  * The app's ringed planet: a lit gradient sphere inside a tilted gold ring whose near half passes
  * in front. Decorative, drawn in one pass; it fills the smaller side of its bounds.

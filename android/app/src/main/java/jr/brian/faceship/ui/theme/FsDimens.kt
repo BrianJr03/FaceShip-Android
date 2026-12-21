@@ -75,6 +75,6 @@ data class FsSky(
     val twinkleShare: Float = 0.4f,
     /** Nebula glow radius as a share of the screen's longer side. */
     val nebulaReach: Float = 0.7f,
-    val planetLarge: Dp = 240.dp,
+    val planetLarge: Dp = 208.dp,
     val planetSmall: Dp = 72.dp,
 )

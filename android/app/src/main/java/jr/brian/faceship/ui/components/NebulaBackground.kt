@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -33,7 +34,7 @@ private const val SECONDARY_REACH = 0.85f
 
 /**
  * A screen's ground: the void lit by two nebula glows, a [Starfield] and, with [planet], the
- * [PlanetMark] in the top end corner, clear of the system bars. Content gets [FsTheme]'s primary text color.
+ * [PlanetMark] tucked into the top end corner, its sphere clear of the system bars. Content gets [FsTheme]'s primary text color.
  */
 @Composable
 fun NebulaBackground(
@@ -67,12 +68,14 @@ fun NebulaBackground(
     ) {
         Starfield(modifier = Modifier.matchParentSize(), twinkle = twinkle)
         if (planet) {
-            // Below the status bar and inside the cutout, so the system icons never sit on it.
+            // The box's empty margins slide past the insets, so the drawing sits as high and far
+            // out as it can while the sphere stays below the status bar and clear of the content.
             PlanetMark(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.End))
                     .padding(top = FsTheme.spacing.sm, end = FsTheme.spacing.sm)
+                    .offset(x = sky.planetLarge * PLANET_MARGIN_SIDE, y = -sky.planetLarge * PLANET_MARGIN_TOP)
                     .size(sky.planetLarge),
             )
         }
