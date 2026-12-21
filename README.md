@@ -1,3 +1,95 @@
+# FaceShip Android
+
+**An Android port of [FaceShip](https://github.com/tangerineturtle1/FaceShip)** for handhelds like the
+AYN Thor, with a mod front end built for dual screens. This fork keeps upstream's game and
+renderer and adds the Android build, Adreno GPU fixes, custom Vulkan drivers and a
+controller-first launcher. Upstream's own README follows [below](#faceship).
+
+You still build the game from **your own disc**: nothing from the game ships in this repo or in
+the APK.
+
+![Home on the top screen: the mod showcase, Play and the filmstrip](docs/android/home-top.png)
+
+## The front end
+
+A Kotlin and Jetpack Compose launcher ("Observatory": a starfield, glass cards, one gold accent),
+built for a gamepad first and touch second.
+
+| Bottom screen: the control deck | Discover: GameBanana on the deck | During play: the run deck |
+| --- | --- | --- |
+| ![Loadout deck](docs/android/home-bot.png) | ![Discover deck](docs/android/discover-bot.png) | ![Run deck](docs/android/run-bot.png) |
+
+- **Two screens or one.** On a dual-screen device the top screen is a showcase and the bottom
+  screen is a control deck with Loadout, Discover and Settings tabs (L1 and R1) and a fixed Play
+  button. On one screen, or with **Use the second screen** turned off, the deck docks as a side
+  rail and Select moves between the two.
+- **Loadout.** Turn mods on and off (X), reorder them (Y, or drag on the deck), see each mod's
+  Riivolution files, cover art and load order, and save named loadouts to switch between.
+- **Discover.** Browse and search GameBanana, filter by sort and category, and install in one
+  press, zip or 7z. A mod you already have updates in place instead of installing twice.
+- **During play.** The bottom screen shows the mods in this run, time played, Report a problem
+  and Quit to mods. With one screen, the same panel opens from a pause button.
+- **Safe after a crash.** A crash card suggests the likely mod to turn off and offers to play
+  once without mods. Nothing changes until you choose.
+- **Settings.** Game files and HD pack status, the Vulkan driver (the system's or a Turnip
+  package), crash reports to share or delete, animated stars, and the second screen.
+- **First launch.** If the game files are missing, a checklist shows where to copy them and
+  notices them as they arrive.
+
+| Single screen | First launch | Settings |
+| --- | --- | --- |
+| ![Single-screen rail](docs/android/single.png) | ![Setup checklist](docs/android/setup-top.png) | ![Settings](docs/android/settings-top.png) |
+
+## What the Android build adds
+
+- **Runs as an SDL app.** The game is a `cdylib` (`libmain.so`) exporting `SDL_main`, hosted by
+  SDL's `SDLActivity` in its own `:game` process; Vulkan draws to the `ANativeWindow`
+  (`game/app/src/android.rs`).
+- **Adreno fixes.** Qualcomm's driver fails pipelines built from SPIR-V modules with more than
+  one entry point, so each pipeline gets a module cut to its own entries
+  (`crates/render/src/entry_split.rs`). This part is prepared as a pull request for upstream.
+- **Custom Vulkan drivers.** Mesa Turnip loads through libadrenotools, built from source
+  (`android/build-turnip.sh`); the stock driver hangs the GPU on the uber shaders.
+- **Rotated panels.** The swapchain keeps the identity transform when the compositor rotates the
+  picture, as on the Thor's top screen.
+- **Mods without the PC launcher.** A small Rust bridge (`android/front`) reuses upstream's mod
+  install and GameBanana code and writes the same `settings.toml`, so the game applies mods
+  exactly as on the PC.
+- Every Android change sits behind `cfg(target_os = "android")`, `cfg(sb4_android_lib)` or a GPU
+  vendor check, so Windows, Linux and macOS build and run as upstream does.
+
+## Building the APK
+
+You need the Android SDK and NDK, `cargo-ndk`, and a game build from your own disc (see upstream's
+instructions below).
+
+```sh
+target/release/sb4 build            # recompile your disc into game/code
+android/fetch-sdl.sh                # SDL3 for Android
+android/build-game.sh               # the game as libmain.so
+android/build-front.sh              # the mods bridge
+android/build-adrenotools.sh        # driver loading
+android/build-turnip.sh             # optional: Mesa Turnip from source
+android/make-icon.sh                # optional: app icon from your game files (stays local)
+cd android && ./gradlew assembleRelease
+```
+
+On the device, copy your extracted game to `Android/data/jr.brian.faceship/files/extracted`
+(and, if you built it, the HD pack to `files/hd/pack`). The app's first-launch checklist shows
+the paths.
+
+## How this fork is kept
+
+- `android` is this fork's main line and default branch. Upstream's `main` is merged into it as
+  it moves.
+- `main` mirrors upstream's `main`.
+- Changes meant for upstream go on their own `upstream/<topic>` branches, cut from upstream's
+  `main` and written to its [CONTRIBUTING.md](CONTRIBUTING.md), one topic each.
+
+Same license as upstream: GPL-3.0-or-later.
+
+---
+
 # FaceShip
 
 A static recompilation, in Rust, of a Wii game, Super Mario Galaxy 2, from your own copy of its
