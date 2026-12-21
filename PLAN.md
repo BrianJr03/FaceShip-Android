@@ -1618,12 +1618,12 @@ the card's memory (`Job::fill`) 1.0; copying the frame's vertices, indices and w
   scene reads the frame's own words for whether a model is mirrored (twelve words) and where it is (six, now three unless it is at the eye),
   once for a model's blocks: a model does not turn inside out between two game frames.
 - **A bone's turn is found once for the pair of frames** (`Pairing::turns`, `Job::turns`). A character's bone that turned by much between
-  two game frames is turned part of the way about its axis for each picture between (`Turn`); the axis is found by an iteration over
-  the matrix (twelve inverses of three by three), which was done again for each bone, for each of the pictures between, and again for the
-  picture shown before's motion words: 160 to 90 microseconds of each picture's `blend_us` in Big Tree and Jungle Glider, where Mario
-  walks among creatures (0.26 ms, where the build of 17 December, which had no turns, took 0.10; now 0.13). What is done for each picture is
-  `Turn::at` alone. (The frame log's `cpu_us` is not that work: it includes the thread's waits for the card when the card is the limit;
-  `blend_us`, the time of filling the blended words, is.)
+  two game frames is turned part of the way about its axis in each picture between (`Turn`); the axis is found by an iteration over the
+  matrix (twelve inverses of three by three), which was done again for each such bone in each picture between, for the motion words of
+  the picture shown before, and for each word asked for alone. Filling the blended words (`blend_us` in the frame log) took 0.26 ms a
+  picture in Big Tree and 0.17 in Jungle Glider, where Mario walks among creatures, against 0.10 and 0.085 on 17 December, which had no
+  turns; with the turns found once, 0.13 and 0.09. A picture now asks for `Turn::at` alone. (The log's `cpu_us` is not that work: it
+  includes the thread's waits for the card where the card is the limit. `blend_us` is the work.)
 - **What a set of textures shows is kept** (`units_cache`) until a picture begins, a copy of the framebuffer is made (it changes what a
   texture is), or the upscaler's bias is not the one it was made with (the interface's draws leave it off). What finds the scene takes
   the slots of a set's views and samplers once, and looks for a draw among those that reflect by a binary search (a scan of a thousand
