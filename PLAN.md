@@ -5128,7 +5128,8 @@ a failure (a crash report, a panic, a lost graphics device) and of each `--match
 `STALLED` when the frame has not moved on for 60 s while the game is not paused, with every
 thread's stack written beside the log by `gdb` on Linux; `BLACK` when the picture has stayed
 black for 2 minutes while frames come; and a last line with how the game ended. It asks through
-`SB4_CTL` (a pipe of its own, removed at the end, unless one is given), `frame` every 15 s and
+`SB4_CTL` (a pipe of its own, unless one is given, in a folder of the watch's own that only the
+user may open and that is removed at the end; gdb is stopped after a minute), `frame` every 15 s and
 `shot` every 30 s, and passes `SB4_PTRACER` so that the stacks come out even when the game runs
 inside another program such as gamescope.
 
@@ -5292,8 +5293,9 @@ does, the Windows code is kept as it was and Linux has a branch of its own:
 
 - **SDL 3, loaded at run time** (`crates/sdl`). The game's window, sound and gamepads, and the
   launcher's sound and screens, go through the system's `libSDL3.so.0` (3.2 or newer). It is
-  opened with `dlopen` (one beside the program first), never linked, so nothing of SDL is needed
-  to build. SDL's video is started on the thread that draws the window (SDL takes that one as its
+  opened with `dlopen` (one beside the program first; if that one does not load, say because it
+  needs a library the system lacks, the log says so and the system's is opened instead), never
+  linked, so nothing of SDL is needed to build. SDL's video is started on the thread that draws the window (SDL takes that one as its
   main thread). Its other parts (sound, gamepads) start from any thread, one at a time. Gamepad
   events are left off for the window's event loop, and the gamepad thread updates the pads
   itself.

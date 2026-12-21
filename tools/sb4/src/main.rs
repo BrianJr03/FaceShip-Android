@@ -130,6 +130,14 @@ USAGE:
                                                   the Vulkan loader where Homebrew has it, and the
                                                   ship from the game's files as the icon (default
                                                   folder: extracted); signed ad hoc
+  sb4 watch [--log <file>] [--match <text>]... -- <game program> [its options]
+                                                  Run the game with all it prints in the log
+                                                  (default: watch.log) and say only the log's failure
+                                                  lines and each --match text, STALLED when no new
+                                                  frame has come for 60 s outside a pause (with every
+                                                  thread's stack, by gdb, on Linux), BLACK when the
+                                                  picture has been black for 2 minutes, and how the
+                                                  game ended
   sb4 kits [--dir <dir>] [--all | <kit>...] [--list]
                                                   Fetch the upscaler kits alone (default folder:
                                                   hd/kits); --list lists them and their sizes

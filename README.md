@@ -78,7 +78,7 @@ has no use for.
 | DLSS, XeSS, frame generation | yes | no | no |
 | NVIDIA Reflex | yes | where NVIDIA's driver offers it | a Low latency mode in its place |
 | HDR | yes | KDE Plasma 6 on Wayland, or gamescope | through EDR, on screens that have it |
-| HD texture pack builder | yes | not yet tried (`sb4 build --no-hd` leaves it out) | through Metal; not yet tried |
+| HD texture pack builder | yes | built by a contributor on an AMD card (RX 9070 XT: 3400 textures in 37 minutes) | through Metal; not yet tried |
 | VR | yes | played in a Meta Quest 3 through WiVRn by a contributor | no |
 
 The game needs a GPU with Vulkan 1.3: on macOS through MoltenVK. The launcher draws with Vulkan
@@ -493,7 +493,9 @@ sudo pacman -S --needed vulkan-icd-loader sdl3               # Arch, with vulkan
 None of that is needed for the build, only to run, and the SDL package not at all: where the
 system has no SDL 3 (Ubuntu 24.04), the build puts Debian 13's `libSDL3.so.0` (SDL
 3.2.10, from deb.debian.org, checked against its SHA-256) beside the programs, where they look
-first. That build of SDL needs glibc 2.38 or newer: on an older system (Ubuntu 22.04, Debian
+first. That build of SDL needs `libsndio.so.7`, which Ubuntu, Fedora and Bazzite do not install
+(where it does not load, the programs say so in their log and load the system's SDL 3 instead),
+and glibc 2.38 or newer: on an older system (Ubuntu 22.04, Debian
 12) it does not load, the build says so, and SDL 3 has to be built from its source. On SteamOS nothing is installed into the system at all: its files are read-only and an
 update would wipe them.
 

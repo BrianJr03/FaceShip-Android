@@ -29,6 +29,9 @@ const SHOT_EVERY: Duration = Duration::from_secs(30);
 const BLACK_AFTER: u32 = 4;
 /// The brightest pixel of a black picture, from 0 to 255.
 const BLACK_BELOW: u8 = 16;
+/// How long gdb may take over the stacks: one stuck on the game (a process in the kernel's
+/// uninterruptible wait) is stopped, and the watch goes on.
+const STACKS_FOR: Duration = Duration::from_secs(60);
 
 const USAGE: &str = "sb4 watch [--log <file>] [--match <text>]... -- <game program> [<its options>...]";
 
@@ -165,32 +168,72 @@ fn save_stacks(pid: u32, log: &Path, frame: u64) -> String {
     }
     // One file a stall: a run may stall again after it went on.
     let out = log.with_extension(format!("stall-{frame}-stacks.txt"));
-    let result = Command::new("gdb")
+    let file = match std::fs::File::create(&out) {
+        Ok(file) => file,
+        Err(e) => return format!("the stacks could not be written to {}: {e}", out.display()),
+    };
+    let err = match file.try_clone() {
+        Ok(err) => err,
+        Err(e) => return format!("the stacks could not be written to {}: {e}", out.display()),
+    };
+    let mut gdb = match Command::new("gdb")
         .args(["-p", &pid.to_string(), "-batch", "-ex", "thread apply all bt"])
         .stdin(Stdio::null())
-        .output();
-    match result {
-        Ok(output) => match std::fs::write(&out, [output.stdout, output.stderr].concat()) {
-            Ok(()) => format!("every thread's stack in {}", out.display()),
-            Err(e) => format!("the stacks could not be written to {}: {e}", out.display()),
-        },
-        Err(e) => format!("no stacks: gdb could not be started ({e})"),
+        .stdout(file)
+        .stderr(err)
+        .spawn()
+    {
+        Ok(gdb) => gdb,
+        Err(e) => return format!("no stacks: gdb could not be started ({e})"),
+    };
+    let asked = Instant::now();
+    loop {
+        match gdb.try_wait() {
+            Ok(Some(_)) => return format!("every thread's stack in {}", out.display()),
+            Ok(None) if asked.elapsed() < STACKS_FOR => std::thread::sleep(Duration::from_millis(200)),
+            Ok(None) => {
+                let _ = gdb.kill();
+                let _ = gdb.wait();
+                return format!("gdb took over {} s and was stopped; what it wrote is in {}", STACKS_FOR.as_secs(), out.display());
+            }
+            Err(e) => return format!("no stacks: gdb could not be waited for ({e})"),
+        }
     }
+}
+
+/// A folder of this watch's own for the control pipe and the pictures, which only this user may
+/// open: a name another user could make first in the shared temporary folder would let them feed
+/// the game commands. One already there is not taken.
+fn own_folder() -> Result<PathBuf, String> {
+    let dir = std::env::temp_dir().join(format!("sb4-watch-{}", std::process::id()));
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    Ok(dir)
 }
 
 pub fn command(args: &[String]) -> Result<(), String> {
     let options = parse(args)?;
-    // The channel given, or one of its own, taken away at the end (the game makes it).
-    let (ctl, own_ctl) = match std::env::var_os("SB4_CTL") {
-        Some(path) => (PathBuf::from(path), false),
-        None => (std::env::temp_dir().join(format!("sb4-ctl-{}{}", std::process::id(), if cfg!(unix) { "" } else { ".txt" })), true),
+    let folder = own_folder()?;
+    // The channel given, or one of its own, taken away at the end with the folder (the game
+    // makes it).
+    let ctl = match std::env::var_os("SB4_CTL") {
+        Some(path) => PathBuf::from(path),
+        None => folder.join(if cfg!(unix) { "ctl" } else { "ctl.txt" }),
     };
-    let shot = std::env::temp_dir().join(format!("sb4-watch-{}.png", std::process::id()));
+    let shot = folder.join("shot.png");
+    let result = watch(&options, &ctl, &shot);
+    let _ = std::fs::remove_dir_all(&folder);
+    result
+}
+
+fn watch(options: &Options, ctl: &Path, shot: &Path) -> Result<(), String> {
     let log = std::fs::File::create(&options.log).map_err(|e| format!("{}: {e}", options.log.display()))?;
     let err = log.try_clone().map_err(|e| e.to_string())?;
     let mut child = Command::new(&options.program[0])
         .args(&options.program[1..])
-        .env("SB4_CTL", &ctl)
+        .env("SB4_CTL", ctl)
         // The game lets this process (and the gdb it starts) read its stacks: `game/app/src/ctl.rs`.
         .env("SB4_PTRACER", std::process::id().to_string())
         .stdin(Stdio::null())
@@ -242,7 +285,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
                 stalled(&mut state, frame, paused, game);
             }
             if line.starts_with(&format!("ctl: shot {} written", shot.display())) {
-                match std::fs::read(&shot).map_err(|e| e.to_string()).and_then(|b| brightest(&b)) {
+                match std::fs::read(shot).map_err(|e| e.to_string()).and_then(|b| brightest(&b)) {
                     Ok(level) => {
                         if state.picture(level) == Some(Event::Black) {
                             println!("watch: BLACK at frame {last_frame}: the picture has been black for 2 minutes while frames came");
@@ -250,14 +293,10 @@ pub fn command(args: &[String]) -> Result<(), String> {
                     }
                     Err(e) => println!("watch: the picture could not be read: {e}"),
                 }
-                let _ = std::fs::remove_file(&shot);
+                let _ = std::fs::remove_file(shot);
             }
         }
         if let Some(status) = ended {
-            let _ = std::fs::remove_file(&shot);
-            if own_ctl {
-                let _ = std::fs::remove_file(&ctl);
-            }
             let code = status.code().map_or_else(|| "none (stopped by a signal)".to_string(), |c| c.to_string());
             println!("watch: end: exit code {code} after {} s, last frame {last_frame}", started.elapsed().as_secs());
             return if status.success() { Ok(()) } else { Err(format!("the game ended with exit code {code}")) };
@@ -278,7 +317,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
             asked_shot = Instant::now();
         }
         if !commands.is_empty() {
-            tell(&ctl, &commands.join("\n"));
+            tell(ctl, &commands.join("\n"));
         }
         std::thread::sleep(Duration::from_millis(500));
     }
