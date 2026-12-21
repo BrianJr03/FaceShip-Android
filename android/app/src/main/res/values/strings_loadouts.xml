@@ -3,7 +3,7 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
     <string name="loadout_picker_label">Loadout</string>
     <string name="loadout_unsaved">Unsaved changes</string>
-    <string name="loadout_none_saved">No saved loadouts</string>
+    <string name="loadout_none_saved">None saved</string>
     <string name="loadout_save_new">Save as new</string>
     <string name="loadout_save_new_icon">Save as new loadout</string>
     <string name="loadout_name_hint">Loadout name</string>
