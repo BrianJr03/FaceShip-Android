@@ -113,6 +113,9 @@ object DriverLaunch {
     /** The last start with a store driver that crashed, until one starts well or the player chooses again. */
     fun crash(dirs: DriverStoreDirs): DriverStartupCrash? = parseCrash(LaunchRecords.read(File(dirs.state, CRASH)))
 
+    /** A start with a store driver is still unsettled: running, or ended before the system's record of it arrived. */
+    fun startPending(dirs: DriverStoreDirs): Boolean = Trial.parse(LaunchRecords.read(File(dirs.state, TRIAL))) != null
+
     /** The player chose a driver: earlier starts no longer count against any. */
     fun clearRecords(dirs: DriverStoreDirs) {
         File(dirs.state, TRIAL).delete()

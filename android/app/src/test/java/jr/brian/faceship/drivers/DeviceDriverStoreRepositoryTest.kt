@@ -8,6 +8,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -83,9 +84,15 @@ class DeviceDriverStoreRepositoryTest {
         val repository = repository()
         val id = repository.state().getOrThrow().inUse!!.id
         DriverLaunch.prepare(dirs, id, null, systemThisRun = false, pid = 42, nowMillis = 10L)
+        // Running, or ended before the system's record arrived: not settled yet.
+        val pending = repository.state().getOrThrow()
+        assertTrue(pending.startPending)
+        assertNull(pending.crash)
+
         exits.records += GameExit(exits.gameProcess, pid = 42, atMillis = 13L, reason = ApplicationExitInfo.REASON_CRASH_NATIVE, status = 11)
 
         val crashed = repository.state().getOrThrow()
+        assertFalse(crashed.startPending)
         assertEquals(DriverStartupCrash(id, 13L, StartupCrashKind.NativeCrash, 11), crashed.crash)
         assertEquals(id, crashed.crashedWith?.id)
         // The choice itself is not changed by the crash.

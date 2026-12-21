@@ -18,6 +18,7 @@ import jr.brian.faceship.themeart.ThemeArtRepository
 import jr.brian.faceship.themeart.ThemeArtState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -118,6 +119,12 @@ sealed interface SettingsIntent {
     /** Looks at the game's files again (the player may have copied some in). */
     data object Refresh : SettingsIntent
 
+    /**
+     * Home is back (from the game, say): looks again even with a look under way, and again
+     * shortly while the last driver start isn't settled, so a crash shows without a visit.
+     */
+    data object Resumed : SettingsIntent
+
     /** `system` or a store id; also clears the startup crash record. */
     data class SelectDriver(val key: String) : SettingsIntent
 
@@ -192,6 +199,10 @@ sealed interface SettingsEffect {
     data object PickStarshipPictureTarget : SettingsEffect
 }
 
+/** How often, and how many times, Home looks again for a crash the system hasn't recorded yet. */
+internal const val PENDING_START_RETRY_MS = 1000L
+internal const val PENDING_START_RETRIES = 5
+
 /** What the view model keeps itself, beside the saved settings. */
 private data class FilesState(
     val files: GameDataStatus? = null,
@@ -222,6 +233,7 @@ class SettingsViewModel @Inject constructor(
     private val filesState = MutableStateFlow(FilesState())
     private val effectChannel = Channel<SettingsEffect>(Channel.BUFFERED)
     private var refreshing: Job? = null
+    private var resumeLook: Job? = null
 
     /** Cancel was pressed, so the build ending on the old art isn't announced as ready. */
     private var artCanceled = false
@@ -297,6 +309,7 @@ class SettingsViewModel @Inject constructor(
                 refresh()
                 appIcon.check(resumed = false)
             }
+            SettingsIntent.Resumed -> resumed()
             is SettingsIntent.SelectDriver -> viewModelScope.launch { driverStore.select(intent.key).onSuccess { loadDrivers() } }
             SettingsIntent.UseDriverFolderPackage -> viewModelScope.launch { driverStore.useFolderPackage().onSuccess { loadDrivers() } }
             is SettingsIntent.SetTheme -> when {
@@ -403,6 +416,20 @@ class SettingsViewModel @Inject constructor(
     private fun refresh() {
         if (refreshing?.isActive == true) return
         refreshing = viewModelScope.launch { load() }
+    }
+
+    private fun resumed() {
+        resumeLook?.cancel()
+        resumeLook = viewModelScope.launch {
+            // A look that started before the game ended may have read the old records.
+            refreshing?.join()
+            load()
+            repeat(PENDING_START_RETRIES) {
+                if (filesState.value.drivers?.startPending != true) return@launch
+                delay(PENDING_START_RETRY_MS)
+                loadDrivers()
+            }
+        }
     }
 
     private suspend fun load() {

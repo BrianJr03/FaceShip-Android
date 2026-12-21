@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
@@ -145,6 +146,47 @@ class SettingsViewModelTest {
         vm.onIntent(SettingsIntent.SelectDriver(SYSTEM_DRIVER))
         assertEquals(listOf(TURNIP.id, SYSTEM_DRIVER), drivers.selected)
         assertNull(vm.state.value.drivers?.inUse)
+    }
+
+    @Test
+    fun `back on Home after a crash with the driver, Settings shows it without a visit`() = runTest(dispatcher) {
+        val chosen = DriverStoreState(drivers = listOf(TURNIP), active = ActiveDriver.Custom(TURNIP))
+        drivers.state = chosen
+        val vm = viewModel()
+        assertNull(vm.state.value.drivers?.crashedWith)
+
+        // The game crashed meanwhile; the store reads it only when looked at again.
+        drivers.state = chosen.copy(crash = DriverStartupCrash(TURNIP.id, 2L, StartupCrashKind.Crash))
+        vm.onIntent(SettingsIntent.Resumed)
+
+        assertEquals(TURNIP, vm.state.value.drivers?.crashedWith)
+    }
+
+    @Test
+    fun `a start the system hasn't recorded yet is looked at again shortly`() = runTest(dispatcher) {
+        val chosen = DriverStoreState(drivers = listOf(TURNIP), active = ActiveDriver.Custom(TURNIP))
+        drivers.state = chosen.copy(startPending = true)
+        val vm = viewModel()
+        vm.onIntent(SettingsIntent.Resumed)
+        assertNull(vm.state.value.drivers?.crashedWith)
+
+        drivers.state = chosen.copy(crash = DriverStartupCrash(TURNIP.id, 2L, StartupCrashKind.NativeCrash, 11))
+        advanceTimeBy(PENDING_START_RETRY_MS + 1)
+
+        assertEquals(TURNIP, vm.state.value.drivers?.crashedWith)
+    }
+
+    @Test
+    fun `a start that stays unsettled (the game still running) stops being looked at`() = runTest(dispatcher) {
+        val chosen = DriverStoreState(drivers = listOf(TURNIP), active = ActiveDriver.Custom(TURNIP), startPending = true)
+        drivers.state = chosen
+        val vm = viewModel()
+        vm.onIntent(SettingsIntent.Resumed)
+        advanceTimeBy(PENDING_START_RETRY_MS * (PENDING_START_RETRIES + 2))
+
+        drivers.state = chosen.copy(crash = DriverStartupCrash(TURNIP.id, 2L, StartupCrashKind.Crash))
+        advanceTimeBy(PENDING_START_RETRY_MS * 2)
+        assertNull(vm.state.value.drivers?.crashedWith)
     }
 
     @Test

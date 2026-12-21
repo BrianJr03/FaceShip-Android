@@ -65,6 +65,7 @@ import jr.brian.faceship.home.HomeEffects
 import jr.brian.faceship.home.ModsIntent
 import jr.brian.faceship.home.ModsViewModel
 import jr.brian.faceship.loadouts.LoadoutsViewModel
+import jr.brian.faceship.safemode.SafeModeIntent
 import jr.brian.faceship.safemode.SafeModeViewModel
 import jr.brian.faceship.settings.ScreenSetting
 import jr.brian.faceship.settings.SettingsRepository
@@ -220,6 +221,12 @@ class HomeActivity : ComponentActivity() {
         deckShowing = bottomScreen.showing
         holdThemeArt = true
         gameStarting = false
+    }
+
+    /** Back from the game, Settings reads the driver store again, so a crash with the driver shows there at once. */
+    override fun onResume() {
+        super.onResume()
+        settings.onIntent(SettingsIntent.Resumed)
     }
 
     override fun onPause() {
@@ -430,6 +437,7 @@ class HomeActivity : ComponentActivity() {
                 intent.getStringExtra(key)?.let { game.putExtra(key, it) }
             }
         }
+        safeMode.onIntent(SafeModeIntent.Launching)
         gameStarting = true
         startActivity(game)
     }

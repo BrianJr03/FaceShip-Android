@@ -24,8 +24,14 @@ sealed interface SafeModeIntent {
     /** Looks for a crash of the last run: on every resume, such as back from the game. */
     data object Check : SafeModeIntent
 
-    /** Starts the game; with [noMods] this once without mods, the saved list unchanged. */
+    /**
+     * Asks to start the game; with [noMods] this once without mods, the saved list unchanged.
+     * Nothing is recorded yet: the driver question may still be answered with Back.
+     */
     data class Play(val noMods: Boolean) : SafeModeIntent
+
+    /** The game is starting now: this launch is recorded and the crash card goes. */
+    data object Launching : SafeModeIntent
 
     /** Turns off [name] (the last mod turned on) and puts the crash behind. */
     data class TurnOffMod(val name: String) : SafeModeIntent

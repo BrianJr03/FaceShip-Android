@@ -75,7 +75,7 @@ class SafeModeViewModelTest {
     }
 
     @Test
-    fun `play without mods records the launch, clears the crash and starts the game with none`() =
+    fun `play without mods asks to start with none, and the launch records and clears the crash`() =
         runTest(dispatcher) {
             val store = FakeSafeModeStore(launch = launch)
             val clock = FakeClock(now = launch + 60_000)
@@ -84,8 +84,10 @@ class SafeModeViewModelTest {
 
             vm.onIntent(SafeModeIntent.Play(noMods = true))
             advanceUntilIdle()
-
             assertEquals(SafeModeEffect.StartGame(noMods = true), effect.await())
+
+            vm.onIntent(SafeModeIntent.Launching)
+            advanceUntilIdle()
             assertEquals(launch + 60_000, store.launch)
             assertNull(vm.state.value.crash)
 
@@ -95,16 +97,22 @@ class SafeModeViewModelTest {
         }
 
     @Test
-    fun `a plain play records the launch too`() = runTest(dispatcher) {
-        val store = FakeSafeModeStore()
-        val vm = checked(store = store, clock = FakeClock(now = 42L))
+    fun `a play that never launches (Back on the driver question) keeps the crash card`() = runTest(dispatcher) {
+        val store = FakeSafeModeStore(launch = launch)
+        val vm = checked(store = store, clock = FakeClock(now = launch + 60_000))
         val effect = async { vm.effects.first() }
+        val crash = vm.state.value.crash
+        assertEquals(LastCrash(report, launch + 5_000), crash)
 
         vm.onIntent(SafeModeIntent.Play(noMods = false))
         advanceUntilIdle()
-
         assertEquals(SafeModeEffect.StartGame(noMods = false), effect.await())
-        assertEquals(42L, store.launch)
+
+        assertEquals(launch, store.launch)
+        assertEquals(crash, vm.state.value.crash)
+        vm.onIntent(SafeModeIntent.Check)
+        advanceUntilIdle()
+        assertEquals(crash, vm.state.value.crash)
     }
 
     @Test

@@ -17,7 +17,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /**
- * Safe mode after a crash: every Play records when the game started, and a crash report (or a
+ * Safe mode after a crash: every launch records when the game started, and a crash report (or a
  * crash of the game's process) newer than that means the last run crashed. The crash shows until
  * the player plays again, turns a mod off or dismisses it.
  */
@@ -42,6 +42,7 @@ class SafeModeViewModel @Inject constructor(
         when (intent) {
             SafeModeIntent.Check -> check()
             is SafeModeIntent.Play -> play(intent.noMods)
+            SafeModeIntent.Launching -> launching()
             is SafeModeIntent.TurnOffMod -> turnOff(intent.name)
             SafeModeIntent.ViewReport -> viewReport()
             SafeModeIntent.CloseReport -> _state.update { it.copy(report = null) }
@@ -67,12 +68,15 @@ class SafeModeViewModel @Inject constructor(
     }
 
     private fun play(noMods: Boolean) {
+        viewModelScope.launch { _effects.send(SafeModeEffect.StartGame(noMods)) }
+    }
+
+    /** The time is taken before the game's activity starts, so a crash in it is always newer. */
+    private fun launching() {
+        val now = clock.nowMillis()
+        _state.update { it.copy(crash = null, report = null) }
         viewModelScope.launch {
-            lock.withLock {
-                store.setLastLaunch(clock.nowMillis())
-                _state.update { it.copy(crash = null, report = null) }
-            }
-            _effects.send(SafeModeEffect.StartGame(noMods))
+            lock.withLock { store.setLastLaunch(now) }
         }
     }
 

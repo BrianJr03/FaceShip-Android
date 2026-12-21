@@ -20,6 +20,8 @@ data class DriverStoreState(
     val active: ActiveDriver = ActiveDriver.System,
     /** The last start with a store driver crashed; kept until one starts well or the player chooses again. */
     val crash: DriverStartupCrash? = null,
+    /** The last start with a store driver isn't settled yet; a look a moment later may find it crashed. */
+    val startPending: Boolean = false,
 ) {
     /** The driver the next Play loads (unless the player picks the system's for one run); null for the system's. */
     val inUse: StoredDriver?

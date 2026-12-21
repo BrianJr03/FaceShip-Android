@@ -45,7 +45,12 @@ class DeviceDriverStoreRepository internal constructor(
                 SYSTEM_DRIVER -> ActiveDriver.System
                 else -> drivers.firstOrNull { it.id == key }?.let { ActiveDriver.Custom(it) } ?: ActiveDriver.Missing(key)
             }
-            DriverStoreState(drivers = drivers, active = active, crash = DriverLaunch.crash(dirs))
+            DriverStoreState(
+                drivers = drivers,
+                active = active,
+                crash = DriverLaunch.crash(dirs),
+                startPending = DriverLaunch.startPending(dirs),
+            )
         }
     }
 
