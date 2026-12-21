@@ -30,8 +30,10 @@ const FAR_OVER_FOR: u32 = 24;
 const SETTLED: u32 = 16;
 /// The least and the most time before one more is tried again: twice as long after each try that
 /// did not hold.
-const LEAST_WAIT: Duration = Duration::from_secs(4);
+const LEAST_WAIT: Duration = Duration::from_secs(1);
 const MOST_WAIT: Duration = Duration::from_secs(64);
+/// One that was given up again within twice the wait before it, and this at least, did not hold.
+const HELD_FOR: Duration = Duration::from_secs(4);
 /// It is tried without the wait, but not in its first second and a half, where a traced picture costs
 /// this much less than when it was given up: a lighter view.
 const LIGHTER: f32 = 0.88;
@@ -93,7 +95,7 @@ impl UnderLoad {
         if self.over >= FAR_OVER_FOR {
             // (One that was tried and did not hold makes the next wait twice as long; one that had held
             // for a while says nothing of the next.)
-            let held = (2 * self.wait.max(LEAST_WAIT)).min(Duration::from_secs(30));
+            let held = (2 * self.wait).clamp(HELD_FOR, Duration::from_secs(30));
             let tried = self.added_at.take().is_some_and(|at| now < at + held);
             self.wait = if tried { (2 * self.wait).clamp(LEAST_WAIT, MOST_WAIT) } else { LEAST_WAIT };
             (self.more_from, self.given_up, self.given_up_at) = (Some(now + self.wait), Some(now), None);
