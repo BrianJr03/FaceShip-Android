@@ -9,6 +9,7 @@ import jr.brian.faceship.mods.GbInstallState
 import jr.brian.faceship.mods.GbMod
 import jr.brian.faceship.mods.GbModDetails
 import jr.brian.faceship.mods.GbPage
+import jr.brian.faceship.mods.GbScreenshot
 import jr.brian.faceship.mods.GbSort
 import jr.brian.faceship.mods.ModBridgeException
 import kotlinx.coroutines.channels.Channel
@@ -55,13 +56,16 @@ class FakeGameBananaRepository(
         return if (failCategories) Result.failure(ModBridgeException("no categories")) else Result.success(categories)
     }
 
+    /** Every page's pictures, so a test can change a mod's cover between asks. */
+    var screenshots = emptyList<GbScreenshot>()
+
     /** Mods whose every file is blocked (a rar only). */
     val blockedMods = mutableSetOf<Long>()
 
     override suspend fun details(modId: Long): Result<GbModDetails> {
         detailsCalls++
         if (failDetails) return Result.failure(ModBridgeException("no page"))
-        val details = detailsOf(modId)
+        val details = detailsOf(modId).copy(screenshots = screenshots)
         return Result.success(if (modId in blockedMods) details.copy(files = details.files.take(1)) else details)
     }
 

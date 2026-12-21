@@ -29,6 +29,7 @@
     <!-- A finished install. -->
     <string name="discover_ready_title">Ready to play</string>
     <string name="discover_ready_message">%1$s is installed. Turn it on to play with it.</string>
+    <string name="discover_ready_updated_message">%1$s is updated and ready to play.</string>
     <string name="discover_turn_on_and_play">Turn on and play</string>
     <string name="discover_turn_on">Turn on</string>
     <string name="discover_not_now">Not now</string>

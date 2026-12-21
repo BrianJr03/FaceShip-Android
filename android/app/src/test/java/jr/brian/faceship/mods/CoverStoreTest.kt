@@ -1,9 +1,12 @@
 package jr.brian.faceship.mods
 
+import coil3.filePath
+import coil3.toUri
 import java.io.File
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -22,10 +25,25 @@ class CoverStoreTest {
     fun `a saved cover is a file URL with the GameBanana id beside it`() {
         store.save("Kaizo", 42, IMAGE)
 
-        assertEquals("file://" + File(dir, "Kaizo.jpg").absolutePath, store.cover("Kaizo"))
+        val file = File(dir, "Kaizo.jpg")
+        assertEquals("file://" + file.absolutePath + "?v=" + file.lastModified(), store.cover("Kaizo"))
+        assertEquals(file.absolutePath, store.cover("Kaizo")!!.toUri().filePath)
         assertArrayEquals(IMAGE, File(dir, "Kaizo.jpg").readBytes())
         assertEquals(42L, store.modId("Kaizo"))
         assertFalse(store.needsLookup("Kaizo"))
+    }
+
+    @Test
+    fun `a cover saved again by an update is a new image cache key`() {
+        store.save("Kaizo", 42, IMAGE)
+        val before = store.cover("Kaizo")
+        File(dir, "Kaizo.jpg").setLastModified(0)
+        val old = store.cover("Kaizo")
+
+        store.save("Kaizo", 42, byteArrayOf(4, 5, 6))
+
+        assertNotEquals(old, store.cover("Kaizo"))
+        assertEquals(before!!.substringBefore('?'), store.cover("Kaizo")!!.substringBefore('?'))
     }
 
     @Test

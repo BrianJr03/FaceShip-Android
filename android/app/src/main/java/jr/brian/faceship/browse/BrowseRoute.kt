@@ -45,6 +45,7 @@ fun BrowseRoute(
                 modName = detailsState.installTarget?.modName.orEmpty(),
                 onAnswer = answer,
                 modifier = modifier,
+                on = detailsState.readyOn,
             )
         }
         detailsState.open -> {

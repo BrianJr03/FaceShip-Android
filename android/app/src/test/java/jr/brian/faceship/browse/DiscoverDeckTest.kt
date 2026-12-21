@@ -159,13 +159,31 @@ class DiscoverDeckTest {
     }
 
     @Test
-    fun `Turn on skips play and Not now leaves the mod off`() = runTest(dispatcher) {
+    fun `Turn on skips play and Not now leaves the mod off but reads the list again`() = runTest(dispatcher) {
         val ready = ModDetailsUiState(install = InstallStatus.Installed(ZIP_ID, listOf("a")), readyToPlay = true)
         val sent = mutableListOf<ModsIntent>()
         answerReady(ReadyAnswer.TurnOn, ready, {}, sent::add)
         answerReady(ReadyAnswer.NotNow, ready, {}, sent::add)
 
-        assertEquals(listOf(ModsIntent.TurnOnNew(listOf("a"), play = false)), sent)
+        assertEquals(listOf(ModsIntent.TurnOnNew(listOf("a"), play = false), ModsIntent.Refresh), sent)
+    }
+
+    @Test
+    fun `Play on an updated mod that is on plays with it, and only the off offer has Turn on`() = runTest(dispatcher) {
+        val ready = ModDetailsUiState(
+            install = InstallStatus.Installed(ZIP_ID, listOf("a")),
+            readyToPlay = true,
+            readyOn = true,
+        )
+        val sent = mutableListOf<ModsIntent>()
+        answerReady(ReadyAnswer.Play, ready, {}, sent::add)
+
+        assertEquals(listOf(ModsIntent.TurnOnNew(listOf("a"), play = true)), sent)
+        assertEquals(ReadyAnswer.Play, readyAnswers(on = true).first())
+        assertFalse(ReadyAnswer.TurnOn in readyAnswers(on = true))
+        assertEquals(ReadyAnswer.TurnOnAndPlay, readyAnswers(on = false).first())
+        assertEquals(R.string.discover_ready_updated_message, readyMessageRes(on = true))
+        assertEquals(R.string.discover_ready_message, readyMessageRes(on = false))
     }
 
     @Test

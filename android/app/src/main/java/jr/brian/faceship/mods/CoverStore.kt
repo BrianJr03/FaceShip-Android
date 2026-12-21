@@ -11,9 +11,12 @@ import org.json.JSONObject
  */
 class CoverStore(private val dir: File) {
 
-    /** The cover of [mod] as a `file://` URL, or null when it has none. */
+    /**
+     * The cover of [mod] as a `file://` URL, or null when it has none. The URL names the file's
+     * last change, so a cover saved again (an update) is a new image cache key and shows at once.
+     */
     fun cover(mod: String): String? =
-        image(mod)?.takeIf { it.isFile }?.let { FILE_SCHEME + it.absolutePath }
+        image(mod)?.takeIf { it.isFile }?.let { FILE_SCHEME + it.absolutePath + VERSION + it.lastModified() }
 
     /** Whether [mod] has no cover and was never looked up. */
     fun needsLookup(mod: String): Boolean = safe(mod) && image(mod)?.isFile != true && info(mod)?.isFile != true
@@ -60,5 +63,8 @@ class CoverStore(private val dir: File) {
         const val PARTIAL = ".part"
         const val KEY_ID = "gamebananaId"
         const val FILE_SCHEME = "file://"
+
+        // Coil reads the file from the path alone; the query only changes the cache key.
+        const val VERSION = "?v="
     }
 }

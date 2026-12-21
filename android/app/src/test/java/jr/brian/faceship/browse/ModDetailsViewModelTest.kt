@@ -3,7 +3,9 @@ package jr.brian.faceship.browse
 import jr.brian.faceship.browse.FakeGameBananaRepository.Companion.RAR_ID
 import jr.brian.faceship.browse.FakeGameBananaRepository.Companion.ZIP_ID
 import jr.brian.faceship.home.FakeModRepository
+import jr.brian.faceship.mods.CoverRepository
 import jr.brian.faceship.mods.GbInstallState
+import jr.brian.faceship.mods.GbScreenshot
 import jr.brian.faceship.mods.ModBridgeException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -210,5 +212,75 @@ class ModDetailsViewModelTest {
         advanceUntilIdle()
 
         assertEquals(InstallStatus.NoMods(ZIP_ID), vm.install())
+    }
+
+    private val saved = mutableListOf<Pair<List<String>, String?>>()
+
+    private val recordingCovers = object : CoverRepository {
+        override suspend fun covers(mods: List<String>): Map<String, String> = emptyMap()
+        override suspend fun gameBananaIds(mods: List<String>): Map<String, Long> = emptyMap()
+        override suspend fun saveInstalled(folders: List<String>, modId: Long, imageUrl: String?) {
+            saved += folders to imageUrl
+        }
+        override suspend fun backfill(mods: List<String>): Map<String, String> = emptyMap()
+    }
+
+    /** Installs mod 7 over its folder, on when [on], with the page's cover changed since it was opened. */
+    private suspend fun TestScope.updated(on: Boolean): ModDetailsViewModel {
+        mods.folders += "mod 7"
+        if (on) mods.setEnabledMods(listOf("mod 7"))
+        val vm = ModDetailsViewModel(repository, mods, recordingCovers, network = { online })
+        vm.onIntent(ModDetailsIntent.Open(FakeGameBananaRepository.mod(7)))
+        vm.onIntent(ModDetailsIntent.RefreshInstalled)
+        advanceUntilIdle()
+        repository.screenshots = listOf(GbScreenshot("small", NEW_COVER, ""))
+        vm.onIntent(ModDetailsIntent.Install(ZIP_ID))
+        repository.installSteps.send(GbInstallState.Installed(listOf("mod 7")))
+        advanceUntilIdle()
+        return vm
+    }
+
+    @Test
+    fun `an update of a mod that is on offers just Play`() = runTest(dispatcher) {
+        val vm = updated(on = true)
+
+        assertTrue(vm.state.value.readyToPlay)
+        assertTrue(vm.state.value.readyOn)
+        assertEquals(listOf(ReadyAnswer.Play, ReadyAnswer.NotNow), readyAnswers(vm.state.value.readyOn))
+
+        vm.onIntent(ModDetailsIntent.DismissReady)
+        assertFalse(vm.state.value.readyOn)
+    }
+
+    @Test
+    fun `an update of a mod that is off keeps Turn on and play`() = runTest(dispatcher) {
+        val vm = updated(on = false)
+
+        assertTrue(vm.state.value.readyToPlay)
+        assertFalse(vm.state.value.readyOn)
+    }
+
+    @Test
+    fun `a new install is never on, whatever the saved list says`() = runTest(dispatcher) {
+        mods.setEnabledMods(listOf("mod 7"))
+        val vm = opened()
+        vm.onIntent(ModDetailsIntent.Install(ZIP_ID))
+        repository.installSteps.send(GbInstallState.Installed(listOf("mod 7")))
+        advanceUntilIdle()
+
+        assertTrue(vm.state.value.readyToPlay)
+        assertFalse(vm.state.value.readyOn)
+    }
+
+    @Test
+    fun `an update asks for the page again and saves its new cover`() = runTest(dispatcher) {
+        updated(on = true)
+
+        assertEquals(2, repository.detailsCalls)
+        assertEquals(listOf(listOf("mod 7") to NEW_COVER), saved)
+    }
+
+    private companion object {
+        const val NEW_COVER = "https://images.gamebanana.com/img/ss/mods/new.jpg"
     }
 }

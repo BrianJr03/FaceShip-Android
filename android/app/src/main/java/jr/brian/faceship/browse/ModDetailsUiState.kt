@@ -33,7 +33,8 @@ data class InstallTarget(val modId: Long, val modName: String, val fileName: Str
 /**
  * The mod opened from the list ([mod], null while closed) and its page once loaded; the card
  * focused on the top screen ([focused], two screens only) and its page for the deck; and the one
- * install, started from either. [readyToPlay] offers Turn on and play until it is answered.
+ * install, started from either. [readyToPlay] offers Turn on and play until it is answered, or
+ * just Play when the install updated a mod that is on already ([readyOn]).
  */
 data class ModDetailsUiState(
     val mod: GbMod? = null,
@@ -46,6 +47,7 @@ data class ModDetailsUiState(
     val install: InstallStatus = InstallStatus.Idle,
     val installTarget: InstallTarget? = null,
     val readyToPlay: Boolean = false,
+    val readyOn: Boolean = false,
     val installed: InstalledMods = InstalledMods(),
 ) {
     val open: Boolean get() = mod != null
@@ -88,7 +90,7 @@ data class ModDetailsUiState(
 /**
  * Where the rail's Install card puts gamepad focus, so it never drops as the card's buttons come
  * and go: Install, Cancel while downloading, the card itself while unpacking or when it has no
- * button, and the offer once done (the showcase's Turn on and play takes it).
+ * button, and the offer once done (the showcase's first answer takes it).
  */
 enum class DeckCardFocus { Install, Cancel, Card, Offer }
 
@@ -120,7 +122,7 @@ sealed interface ModDetailsIntent {
     /** The deck's Install: the first file that installs of [ModDetailsUiState.deckCard]. */
     data object InstallDeckCard : ModDetailsIntent
 
-    /** Turn on and play, Turn on or Not now was picked: the offer goes away. */
+    /** An answer to the offer was picked: it goes away. */
     data object DismissReady : ModDetailsIntent
 
     /** Discover showed: reads which mods are installed again, for Update and the Installed badges. */

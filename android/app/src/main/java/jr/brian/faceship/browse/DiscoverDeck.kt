@@ -255,7 +255,11 @@ private fun DeckInstallCard(
     }
     FsCard(modifier = modifier.onFocusChanged { hold.onFocusChanged(it.hasFocus) }.then(cardFocus)) {
         when {
-            state.readyToPlay -> DeckReady(modName = state.installTarget?.modName.orEmpty(), onReady = onReady)
+            state.readyToPlay -> DeckReady(
+                modName = state.installTarget?.modName.orEmpty(),
+                on = state.readyOn,
+                onReady = onReady,
+            )
             state.installing -> DeckInstalling(
                 state = state,
                 onIntent = onIntent,
@@ -282,30 +286,27 @@ private fun Modifier.readOnlyFocus(): Modifier = composed {
 }
 
 @Composable
-private fun DeckReady(modName: String, onReady: (ReadyAnswer) -> Unit) {
+private fun DeckReady(modName: String, on: Boolean, onReady: (ReadyAnswer) -> Unit) {
+    val answers = readyAnswers(on)
     Column(verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm)) {
         CardTitle(stringResource(R.string.discover_ready_title))
-        CardText(stringResource(R.string.discover_ready_message, modName))
+        CardText(stringResource(readyMessageRes(on), modName))
         TouchActionButton(
-            text = stringResource(R.string.discover_turn_on_and_play),
-            onClick = { onReady(ReadyAnswer.TurnOnAndPlay) },
+            text = stringResource(answers.first().labelRes),
+            onClick = { onReady(answers.first()) },
             primary = true,
             compact = true,
             modifier = Modifier.fillMaxWidth(),
         )
         Row(horizontalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm)) {
-            TouchActionButton(
-                text = stringResource(R.string.discover_turn_on),
-                onClick = { onReady(ReadyAnswer.TurnOn) },
-                compact = true,
-                modifier = Modifier.weight(1f),
-            )
-            TouchActionButton(
-                text = stringResource(R.string.discover_not_now),
-                onClick = { onReady(ReadyAnswer.NotNow) },
-                compact = true,
-                modifier = Modifier.weight(1f),
-            )
+            answers.drop(1).forEach { answer ->
+                TouchActionButton(
+                    text = stringResource(answer.labelRes),
+                    onClick = { onReady(answer) },
+                    compact = true,
+                    modifier = Modifier.weight(1f),
+                )
+            }
         }
     }
 }

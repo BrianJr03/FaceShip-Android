@@ -1,5 +1,6 @@
 package jr.brian.faceship.browse
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,17 +29,40 @@ import jr.brian.faceship.ui.components.NebulaBackground
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
 
-/** Button width in [jr.brian.faceship.ui.theme.FsSpacing.xxxl] steps, so the three line up. */
+/** Button width in [jr.brian.faceship.ui.theme.FsSpacing.xxxl] steps, so the buttons line up. */
 private const val BUTTON_WIDTH_STEPS = 6
 
-/** What a ready-to-play offer can answer. */
-enum class ReadyAnswer { TurnOnAndPlay, TurnOn, NotNow }
+/** What a ready-to-play offer can answer, and its button's label. */
+enum class ReadyAnswer(@param:StringRes val labelRes: Int) {
+    TurnOnAndPlay(R.string.discover_turn_on_and_play),
+    TurnOn(R.string.discover_turn_on),
+    Play(R.string.home_play),
+    NotNow(R.string.discover_not_now),
+}
 
-/** What [this] answer asks of the mods list for the installed [folders]; null for Not now. */
-fun ReadyAnswer.modsIntent(folders: List<String>): ModsIntent? = when (this) {
-    ReadyAnswer.TurnOnAndPlay -> ModsIntent.TurnOnNew(folders, play = true)
+/**
+ * The offer's answers, the first being the primary one that takes focus. An update of a mod that
+ * is on already ([on]) only needs Play or Not now.
+ */
+fun readyAnswers(on: Boolean): List<ReadyAnswer> =
+    if (on) {
+        listOf(ReadyAnswer.Play, ReadyAnswer.NotNow)
+    } else {
+        listOf(ReadyAnswer.TurnOnAndPlay, ReadyAnswer.TurnOn, ReadyAnswer.NotNow)
+    }
+
+/** The offer's message (it takes the mod's name), for a mod updated while [on] or not. */
+@StringRes
+fun readyMessageRes(on: Boolean): Int = if (on) R.string.discover_ready_updated_message else R.string.discover_ready_message
+
+/**
+ * What [this] answer asks of the mods list for the installed [folders]. Not now still reads the
+ * list again, so an updated mod's new cover shows.
+ */
+fun ReadyAnswer.modsIntent(folders: List<String>): ModsIntent = when (this) {
+    ReadyAnswer.TurnOnAndPlay, ReadyAnswer.Play -> ModsIntent.TurnOnNew(folders, play = true)
     ReadyAnswer.TurnOn -> ModsIntent.TurnOnNew(folders, play = false)
-    ReadyAnswer.NotNow -> null
+    ReadyAnswer.NotNow -> ModsIntent.Refresh
 }
 
 /** Sends [answer] for the offer in [details]: the mods list's part, then closes the offer. */
@@ -48,20 +72,25 @@ fun answerReady(
     onDetailsIntent: (ModDetailsIntent) -> Unit,
     onModsIntent: (ModsIntent) -> Unit,
 ) {
-    answer.modsIntent(details.readyFolders)?.let(onModsIntent)
+    onModsIntent(answer.modsIntent(details.readyFolders))
     onDetailsIntent(ModDetailsIntent.DismissReady)
 }
 
 /**
- * A finished install: [modName] is in the mods folder, off. Turn on and play has focus; B is
- * Not now (the caller's Back handler).
+ * A finished install: [modName] is in the mods folder, off, or updated and still on ([on]). The
+ * first of [readyAnswers] has focus; B is Not now (the caller's Back handler).
  */
 @Composable
-fun ReadyToPlayScreen(modName: String, onAnswer: (ReadyAnswer) -> Unit, modifier: Modifier = Modifier) {
-    val play = remember { FocusRequester() }
+fun ReadyToPlayScreen(
+    modName: String,
+    onAnswer: (ReadyAnswer) -> Unit,
+    modifier: Modifier = Modifier,
+    on: Boolean = false,
+) {
+    val primary = remember { FocusRequester() }
     LaunchedEffect(Unit) {
         withFrameNanos { }
-        runCatching { play.requestFocus() }
+        runCatching { primary.requestFocus() }
     }
     NebulaBackground(planet = true, modifier = modifier.fillMaxSize()) {
         Box(
@@ -72,40 +101,37 @@ fun ReadyToPlayScreen(modName: String, onAnswer: (ReadyAnswer) -> Unit, modifier
         ) {
             EmptyState(
                 title = stringResource(R.string.discover_ready_title),
-                message = stringResource(R.string.discover_ready_message, modName),
+                message = stringResource(readyMessageRes(on), modName),
                 showMark = false,
                 modifier = Modifier.verticalScroll(rememberScrollState()),
-                action = { ReadyButtons(onAnswer = onAnswer, playFocus = play) },
+                action = { ReadyButtons(answers = readyAnswers(on), onAnswer = onAnswer, primaryFocus = primary) },
             )
         }
     }
 }
 
 @Composable
-private fun ReadyButtons(onAnswer: (ReadyAnswer) -> Unit, playFocus: FocusRequester, modifier: Modifier = Modifier) {
+private fun ReadyButtons(
+    answers: List<ReadyAnswer>,
+    onAnswer: (ReadyAnswer) -> Unit,
+    primaryFocus: FocusRequester,
+    modifier: Modifier = Modifier,
+) {
     val width = Modifier.widthIn(min = FsTheme.spacing.xxxl * BUTTON_WIDTH_STEPS)
     Column(
         modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.md),
     ) {
-        FsButton(
-            text = stringResource(R.string.discover_turn_on_and_play),
-            onClick = { onAnswer(ReadyAnswer.TurnOnAndPlay) },
-            modifier = width.focusRequester(playFocus),
-        )
-        FsButton(
-            text = stringResource(R.string.discover_turn_on),
-            onClick = { onAnswer(ReadyAnswer.TurnOn) },
-            style = FsButtonStyle.Secondary,
-            modifier = width,
-        )
-        FsButton(
-            text = stringResource(R.string.discover_not_now),
-            onClick = { onAnswer(ReadyAnswer.NotNow) },
-            style = FsButtonStyle.Secondary,
-            modifier = width,
-        )
+        answers.forEachIndexed { index, answer ->
+            val primary = index == 0
+            FsButton(
+                text = stringResource(answer.labelRes),
+                onClick = { onAnswer(answer) },
+                style = if (primary) FsButtonStyle.Primary else FsButtonStyle.Secondary,
+                modifier = if (primary) width.focusRequester(primaryFocus) else width,
+            )
+        }
     }
 }
 
@@ -114,5 +140,13 @@ private fun ReadyButtons(onAnswer: (ReadyAnswer) -> Unit, playFocus: FocusReques
 private fun ReadyToPlayScreenPreview() {
     FsTheme {
         ReadyToPlayScreen(modName = stringResource(R.string.preview_mod_name), onAnswer = {})
+    }
+}
+
+@FsPreviews
+@Composable
+private fun ReadyToPlayUpdatedPreview() {
+    FsTheme {
+        ReadyToPlayScreen(modName = stringResource(R.string.preview_mod_name), onAnswer = {}, on = true)
     }
 }
