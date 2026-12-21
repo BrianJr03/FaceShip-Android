@@ -7,6 +7,7 @@ import jr.brian.faceship.home.FakeModRepository
 import jr.brian.faceship.home.ModsIntent
 import jr.brian.faceship.mods.GbArchiveFormat
 import jr.brian.faceship.mods.GbFileBlocker
+import jr.brian.faceship.mods.GbFileContents
 import jr.brian.faceship.mods.GbInstallState
 import jr.brian.faceship.mods.GbSort
 import kotlinx.coroutines.Dispatchers
@@ -22,6 +23,7 @@ import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -284,5 +286,100 @@ class DiscoverDeckTest {
         assertEquals(DeckCardFocus.Offer, state.deckCardFocus)
         val hold = DeckCardFocusHold().apply { onFocusChanged(true) }
         assertFalse(hold.follow(state.deckCardFocus))
+    }
+
+    /** What the deck route sends as the list changes. */
+    private fun ModDetailsViewModel.sees(browse: BrowseViewModel) =
+        onIntent(ModDetailsIntent.Shown(browse.state.value.shownMods.mapTo(HashSet()) { it.id }))
+
+    @Test
+    fun `a search that finds nothing drops the focused card from the deck`() = runTest(dispatcher) {
+        val browse = browseViewModel(repository, FakeNetworkStatus()).also { advanceUntilIdle() }
+        val vm = focused(3)
+        vm.sees(browse)
+        assertEquals(3L, (vm.state.value.deckCard as DeckCard.Ready).details.id)
+
+        repository.total = 0
+        browse.onIntent(BrowseIntent.QueryChanged("zzz"))
+        browse.onIntent(BrowseIntent.Search)
+        advanceUntilIdle()
+        vm.sees(browse)
+
+        assertEquals(BrowseStatus.Empty, browse.state.value.status)
+        assertEquals(DeckCard.None, vm.state.value.deckCard)
+        assertNull(vm.state.value.focused)
+    }
+
+    @Test
+    fun `Riivolution only hiding the focused card drops it from the deck`() = runTest(dispatcher) {
+        repository.filePerMod = true
+        repository.contents[FakeGameBananaRepository.fileOf(3)] = GbFileContents.NotRiivolution
+        val browse = browseViewModel(repository, FakeNetworkStatus()).also { advanceUntilIdle() }
+        val vm = focused(3)
+        vm.sees(browse)
+        assertTrue(vm.state.value.deckCard !is DeckCard.None)
+
+        browse.onIntent(BrowseIntent.ToggleRiivolutionOnly)
+        advanceUntilIdle()
+        vm.sees(browse)
+
+        assertEquals(DeckCard.None, vm.state.value.deckCard)
+    }
+
+    @Test
+    fun `a card the list still shows stays on the deck`() = runTest(dispatcher) {
+        val vm = focused(3)
+        vm.onIntent(ModDetailsIntent.Shown(setOf(2L, 3L)))
+
+        assertEquals(3L, (vm.state.value.deckCard as DeckCard.Ready).details.id)
+    }
+
+    @Test
+    fun `a dropped card's page still loading never brings it back`() = runTest(dispatcher) {
+        val vm = details()
+        vm.onIntent(ModDetailsIntent.Focus(FakeGameBananaRepository.mod(4)))
+        advanceTimeBy(100)
+        vm.onIntent(ModDetailsIntent.Shown(emptySet()))
+        advanceUntilIdle()
+
+        assertEquals(DeckCard.None, vm.state.value.deckCard)
+        assertEquals(0, repository.detailsCalls)
+    }
+
+    @Test
+    fun `focusing a dropped card again puts it back on the deck`() = runTest(dispatcher) {
+        val vm = focused(3)
+        vm.onIntent(ModDetailsIntent.Shown(emptySet()))
+        vm.onIntent(ModDetailsIntent.Focus(FakeGameBananaRepository.mod(3)))
+        advanceUntilIdle()
+
+        assertEquals(3L, (vm.state.value.deckCard as DeckCard.Ready).details.id)
+    }
+
+    @Test
+    fun `the open page stays on the deck whatever the list shows`() = runTest(dispatcher) {
+        val vm = focused(3)
+        vm.onIntent(ModDetailsIntent.Open(FakeGameBananaRepository.mod(7)))
+        advanceUntilIdle()
+        vm.onIntent(ModDetailsIntent.Shown(emptySet()))
+
+        assertEquals(7L, (vm.state.value.deckCard as DeckCard.Ready).details.id)
+    }
+
+    @Test
+    fun `the offer after an install outlives its card leaving the list`() = runTest(dispatcher) {
+        val vm = focused(3)
+        vm.onIntent(ModDetailsIntent.InstallDeckCard)
+        repository.installSteps.send(GbInstallState.Installed(listOf("mod 3")))
+        repository.installSteps.close()
+        advanceUntilIdle()
+        vm.onIntent(ModDetailsIntent.Shown(emptySet()))
+
+        val state = vm.state.value
+        assertTrue(state.readyToPlay)
+        assertTrue(state.deckShowsOffer(rail = false))
+        assertEquals("mod 3", state.installTarget?.modName)
+        assertEquals(listOf("mod 3"), state.readyFolders)
+        assertEquals(DeckCardFocus.Offer, state.deckCardFocus)
     }
 }

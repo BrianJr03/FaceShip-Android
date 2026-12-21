@@ -61,6 +61,7 @@ class ModDetailsViewModel @Inject constructor(
             is ModDetailsIntent.Install -> installPageFile(intent.fileId)
             ModDetailsIntent.CancelInstall -> cancelInstall()
             is ModDetailsIntent.Focus -> focus(intent.mod)
+            is ModDetailsIntent.Shown -> keepFocusedIn(intent.modIds)
             ModDetailsIntent.InstallDeckCard -> installDeckCard()
             ModDetailsIntent.DismissReady -> _state.update { it.copy(readyToPlay = false, readyOn = false) }
             ModDetailsIntent.RefreshInstalled -> viewModelScope.launch { refreshInstalled() }
@@ -109,6 +110,14 @@ class ModDetailsViewModel @Inject constructor(
                 onProblem = { problem -> _state.update { it.copy(focusedProblem = problem) } },
             )
         }
+    }
+
+    /** Drops the focused card once the list no longer shows it, its page still loading included. */
+    private fun keepFocusedIn(shown: Set<Long>) {
+        val focused = _state.value.focused ?: return
+        if (focused.id in shown) return
+        focusJob?.cancel()
+        _state.update { it.copy(focused = null, focusedDetails = null, focusedProblem = null) }
     }
 
     private suspend fun fetch(modId: Long, onPage: (GbModDetails) -> Unit, onProblem: (BrowseProblem) -> Unit) {

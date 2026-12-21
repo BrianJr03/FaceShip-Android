@@ -78,6 +78,8 @@ fun DiscoverDeckRoute(
 ) {
     val browseState by browse.state.collectAsStateWithLifecycle()
     val detailsState by details.state.collectAsStateWithLifecycle()
+    val shownIds = remember(browseState.shownMods) { browseState.shownMods.mapTo(HashSet()) { it.id } }
+    LaunchedEffect(shownIds) { details.onIntent(ModDetailsIntent.Shown(shownIds)) }
     DiscoverDeck(
         browse = browseState,
         details = detailsState,

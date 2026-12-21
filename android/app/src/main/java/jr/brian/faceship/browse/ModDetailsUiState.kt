@@ -153,6 +153,9 @@ sealed interface ModDetailsIntent {
     /** A card took gamepad focus on the top screen: the deck loads its page after a moment. */
     data class Focus(val mod: GbMod) : ModDetailsIntent
 
+    /** The list now shows [modIds]: a focused card left out (a new search, Riivolution only) leaves the deck. */
+    data class Shown(val modIds: Set<Long>) : ModDetailsIntent
+
     /** The deck's Install: the main file that installs of [ModDetailsUiState.deckCard]. */
     data object InstallDeckCard : ModDetailsIntent
 
