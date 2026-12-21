@@ -10,6 +10,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.runtime.CompositionLocalProvider
 import dagger.hilt.android.AndroidEntryPoint
+import jr.brian.faceship.browse.BrowseActivity
 import jr.brian.faceship.dual.BottomScreenController
 import jr.brian.faceship.dual.BottomScreenRoute
 import jr.brian.faceship.home.HomeRoute
@@ -33,7 +34,12 @@ class HomeActivity : ComponentActivity() {
         setContent {
             CompositionLocalProvider(LocalActivationFallback provides activationFallback) {
                 FsTheme {
-                    HomeRoute(viewModel = mods, safeMode = safeMode, onPlay = ::startGame)
+                    HomeRoute(
+                        viewModel = mods,
+                        safeMode = safeMode,
+                        onPlay = ::startGame,
+                        onBrowse = { startActivity(Intent(this, BrowseActivity::class.java)) },
+                    )
                 }
             }
         }

@@ -1,0 +1,333 @@
+package jr.brian.faceship.browse
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridItemScope
+import androidx.compose.foundation.lazy.grid.LazyGridScope
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import jr.brian.faceship.R
+import jr.brian.faceship.mods.GbMod
+import jr.brian.faceship.ui.components.EmptyState
+import jr.brian.faceship.ui.components.FsButton
+import jr.brian.faceship.ui.components.FsButtonStyle
+import jr.brian.faceship.ui.components.StatusBanner
+import jr.brian.faceship.ui.components.StatusTone
+import jr.brian.faceship.ui.focus.bringIntoViewOnFocus
+import jr.brian.faceship.ui.theme.FsPreviews
+import jr.brian.faceship.ui.theme.FsTheme
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+
+/** Card width in [jr.brian.faceship.ui.theme.FsSpacing.xxxl] steps: the grid fits as many as it can. */
+internal const val CARD_WIDTH_STEPS = 5
+
+/** The next page loads when focus or scrolling gets this close to the end. */
+private const val LOAD_AHEAD = 4
+private const val NOT_NEAR_END = -1
+
+private const val KEY_SEARCH = "search"
+private const val KEY_HEADER = "header"
+private const val KEY_STATUS = "status"
+private const val KEY_FOOTER = "footer"
+
+/**
+ * Search on top (focused on entry), then the results as cards, a page at a time. [restoreFocusTo]
+ * names the card to focus when coming back from it; [onFocusRestored] clears it.
+ */
+@Composable
+fun BrowseScreen(
+    state: BrowseUiState,
+    onIntent: (BrowseIntent) -> Unit,
+    onOpen: (GbMod) -> Unit,
+    modifier: Modifier = Modifier,
+    gridState: LazyGridState = rememberLazyGridState(),
+    restoreFocusTo: Long? = null,
+    onFocusRestored: () -> Unit = {},
+) {
+    val searchFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        if (restoreFocusTo != null) return@LaunchedEffect
+        // The grid composes its items at layout, after this effect starts.
+        withFrameNanos { }
+        runCatching { searchFocus.requestFocus() }
+    }
+    LoadMoreEffect(gridState = gridState, onIntent = onIntent)
+    Surface(modifier = modifier.fillMaxSize(), color = FsTheme.colors.background) {
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(FsTheme.spacing.xxxl * CARD_WIDTH_STEPS),
+            state = gridState,
+            contentPadding = screenPadding(),
+            horizontalArrangement = Arrangement.spacedBy(FsTheme.spacing.md),
+            verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.md),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            fullWidth(KEY_SEARCH) {
+                SearchRow(state = state, onIntent = onIntent, focusRequester = searchFocus)
+            }
+            fullWidth(KEY_HEADER) { ResultsHeader(state) }
+            statusItem(state = state, onIntent = onIntent)
+            items(state.mods, key = { it.id }) { mod ->
+                RestorableCard(
+                    mod = mod,
+                    restore = mod.id == restoreFocusTo,
+                    onOpen = { onOpen(mod) },
+                    onFocusRestored = onFocusRestored,
+                )
+            }
+            if (state.status == BrowseStatus.Ready) {
+                fullWidth(KEY_FOOTER) { ResultsFooter(state = state, onIntent = onIntent) }
+            }
+        }
+    }
+}
+
+private fun LazyGridScope.fullWidth(key: String, content: @Composable LazyGridItemScope.() -> Unit) {
+    item(key = key, span = { GridItemSpan(maxLineSpan) }, content = content)
+}
+
+@Composable
+private fun LoadMoreEffect(gridState: LazyGridState, onIntent: (BrowseIntent) -> Unit) {
+    val currentOnIntent = rememberUpdatedState(onIntent)
+    LaunchedEffect(gridState) {
+        snapshotFlow {
+            val info = gridState.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: return@snapshotFlow NOT_NEAR_END
+            // The item count, so each page that lands still near the end asks for the next.
+            if (last >= info.totalItemsCount - LOAD_AHEAD) info.totalItemsCount else NOT_NEAR_END
+        }
+            .distinctUntilChanged()
+            .filter { it != NOT_NEAR_END }
+            .collect { currentOnIntent.value(BrowseIntent.LoadMore) }
+    }
+}
+
+@Composable
+private fun RestorableCard(mod: GbMod, restore: Boolean, onOpen: () -> Unit, onFocusRestored: () -> Unit) {
+    val requester = remember { FocusRequester() }
+    LaunchedEffect(restore) {
+        if (restore) {
+            runCatching { requester.requestFocus() }
+            onFocusRestored()
+        }
+    }
+    GbModCard(mod = mod, onOpen = onOpen, modifier = Modifier.focusRequester(requester))
+}
+
+@Composable
+private fun SearchRow(
+    state: BrowseUiState,
+    onIntent: (BrowseIntent) -> Unit,
+    focusRequester: FocusRequester,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(FsTheme.spacing.md),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        GamepadSearchField(
+            value = state.query,
+            onValueChange = { onIntent(BrowseIntent.QueryChanged(it)) },
+            onSearch = { onIntent(BrowseIntent.Search) },
+            focusRequester = focusRequester,
+            modifier = Modifier.weight(1f),
+        )
+        FsButton(
+            text = stringResource(R.string.browse_search),
+            onClick = { onIntent(BrowseIntent.Search) },
+            style = FsButtonStyle.Secondary,
+        )
+    }
+}
+
+@Composable
+private fun ResultsHeader(state: BrowseUiState, modifier: Modifier = Modifier) {
+    val text = when {
+        state.searchedQuery.isEmpty() -> stringResource(R.string.browse_most_downloaded)
+        state.status == BrowseStatus.Ready -> {
+            val count = state.total.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            pluralStringResource(R.plurals.browse_results, count, count, state.searchedQuery)
+        }
+        else -> return
+    }
+    Text(
+        text = text,
+        style = FsTheme.typography.title,
+        color = FsTheme.colors.textPrimary,
+        modifier = modifier
+            .padding(top = FsTheme.spacing.sm)
+            .semantics { heading() },
+    )
+}
+
+private fun LazyGridScope.statusItem(state: BrowseUiState, onIntent: (BrowseIntent) -> Unit) {
+    when (val status = state.status) {
+        BrowseStatus.Ready -> Unit
+        BrowseStatus.Loading -> fullWidth(KEY_STATUS) { LoadingRow(stringResource(R.string.browse_loading)) }
+        BrowseStatus.TooShort -> fullWidth(KEY_STATUS) {
+            StatusBanner(
+                tone = StatusTone.Info,
+                message = pluralStringResource(R.plurals.browse_too_short, SEARCH_MIN_LETTERS, SEARCH_MIN_LETTERS),
+            )
+        }
+        BrowseStatus.Empty -> fullWidth(KEY_STATUS) {
+            EmptyState(
+                title = stringResource(R.string.browse_empty_title),
+                message = stringResource(R.string.browse_empty_message),
+            )
+        }
+        is BrowseStatus.Failed -> fullWidth(KEY_STATUS) {
+            ProblemState(problem = status.problem, onRetry = { onIntent(BrowseIntent.Retry) })
+        }
+    }
+}
+
+/** Offline or a GameBanana error, with Try again (which takes focus when it shows). */
+@Composable
+fun ProblemState(problem: BrowseProblem, onRetry: () -> Unit, modifier: Modifier = Modifier) {
+    val retryFocus = remember { FocusRequester() }
+    LaunchedEffect(problem) { runCatching { retryFocus.requestFocus() } }
+    EmptyState(
+        title = stringResource(
+            if (problem is BrowseProblem.Offline) R.string.browse_offline_title else R.string.browse_error_title,
+        ),
+        message = when (problem) {
+            BrowseProblem.Offline -> stringResource(R.string.browse_offline_message)
+            is BrowseProblem.Error -> stringResource(R.string.browse_error_message, problem.reason)
+        },
+        modifier = modifier.fillMaxWidth(),
+        action = {
+            FsButton(
+                text = stringResource(R.string.action_try_again),
+                onClick = onRetry,
+                modifier = Modifier.focusRequester(retryFocus).bringIntoViewOnFocus(),
+            )
+        },
+    )
+}
+
+@Composable
+private fun ResultsFooter(state: BrowseUiState, onIntent: (BrowseIntent) -> Unit, modifier: Modifier = Modifier) {
+    val problem = state.moreProblem
+    when {
+        problem != null -> StatusBanner(
+            tone = StatusTone.Error,
+            message = stringResource(
+                if (problem is BrowseProblem.Offline) R.string.browse_more_offline else R.string.browse_more_failed,
+            ),
+            modifier = modifier,
+            action = {
+                FsButton(
+                    text = stringResource(R.string.action_try_again),
+                    onClick = { onIntent(BrowseIntent.Retry) },
+                    style = FsButtonStyle.Secondary,
+                    modifier = Modifier.bringIntoViewOnFocus(),
+                )
+            },
+        )
+        state.complete -> Text(
+            text = stringResource(R.string.browse_end),
+            style = FsTheme.typography.label,
+            color = FsTheme.colors.textTertiary,
+            modifier = modifier.padding(vertical = FsTheme.spacing.lg),
+        )
+        else -> LoadingRow(stringResource(R.string.browse_loading_more), modifier = modifier)
+    }
+}
+
+@Composable
+fun LoadingRow(text: String, modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = FsTheme.spacing.lg),
+        horizontalArrangement = Arrangement.spacedBy(FsTheme.spacing.md, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CircularProgressIndicator(color = FsTheme.colors.accent, strokeWidth = FsTheme.focus.ringWidth)
+        Text(text = text, style = FsTheme.typography.body, color = FsTheme.colors.textSecondary)
+    }
+}
+
+/** The safe drawing insets plus the screen margin, so the grid scrolls under the system bars. */
+@Composable
+internal fun screenPadding(): PaddingValues {
+    val insets = WindowInsets.safeDrawing.asPaddingValues()
+    val direction = LocalLayoutDirection.current
+    val margin = FsTheme.spacing.xl
+    return PaddingValues(
+        start = insets.calculateStartPadding(direction) + margin,
+        top = insets.calculateTopPadding() + margin,
+        end = insets.calculateEndPadding(direction) + margin,
+        bottom = insets.calculateBottomPadding() + margin,
+    )
+}
+
+@FsPreviews
+@Composable
+private fun BrowseScreenResultsPreview() {
+    FsTheme {
+        val author = stringResource(R.string.preview_gb_author)
+        val category = stringResource(R.string.preview_gb_category)
+        BrowseScreen(
+            state = BrowseUiState(
+                query = stringResource(R.string.preview_gb_query),
+                searchedQuery = stringResource(R.string.preview_gb_query),
+                mods = listOf(
+                    previewMod(1, stringResource(R.string.preview_mod_name), author, category),
+                    previewMod(2, stringResource(R.string.preview_mod_name_2), author, category),
+                    previewMod(3, stringResource(R.string.preview_mod_name_3), author, category),
+                ),
+                total = 3,
+                complete = true,
+                status = BrowseStatus.Ready,
+            ),
+            onIntent = {},
+            onOpen = {},
+        )
+    }
+}
+
+@FsPreviews
+@Composable
+private fun BrowseScreenOfflinePreview() {
+    FsTheme {
+        BrowseScreen(
+            state = BrowseUiState(status = BrowseStatus.Failed(BrowseProblem.Offline)),
+            onIntent = {},
+            onOpen = {},
+        )
+    }
+}

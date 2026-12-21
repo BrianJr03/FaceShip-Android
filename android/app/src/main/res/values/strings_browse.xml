@@ -1,0 +1,56 @@
+<resources>
+    <string name="browse_open">Browse GameBanana</string>
+    <string name="browse_open_hint">Find mods online and install them here</string>
+
+    <string name="browse_search_hint">Search GameBanana</string>
+    <string name="browse_search">Search</string>
+    <string name="browse_most_downloaded">Most downloaded on GameBanana</string>
+    <plurals name="browse_results">
+        <item quantity="one">%1$d mod for \"%2$s\"</item>
+        <item quantity="other">%1$d mods for \"%2$s\"</item>
+    </plurals>
+    <string name="browse_loading">Loading mods…</string>
+    <string name="browse_loading_more">Loading more…</string>
+    <string name="browse_end">That\'s every mod.</string>
+    <string name="browse_by">by %1$s</string>
+    <plurals name="browse_too_short">
+        <item quantity="one">Type at least %1$d letter to search, or clear the search to see the most downloaded mods.</item>
+        <item quantity="other">Type at least %1$d letters to search, or clear the search to see the most downloaded mods.</item>
+    </plurals>
+    <string name="browse_empty_title">No mods found</string>
+    <string name="browse_empty_message">Try other words, or clear the search to see the most downloaded mods.</string>
+    <string name="browse_offline_title">You\'re offline</string>
+    <string name="browse_offline_message">Connect to the internet to browse GameBanana. Mods you already installed still work.</string>
+    <string name="browse_error_title">Couldn\'t reach GameBanana</string>
+    <string name="browse_error_message">GameBanana said: %1$s</string>
+    <string name="browse_more_failed">Couldn\'t load more mods.</string>
+    <string name="browse_more_offline">Couldn\'t load more mods: you\'re offline.</string>
+
+    <string name="details_loading">Loading the mod…</string>
+    <string name="details_meta">by %1$s · %2$s</string>
+    <string name="details_files">Files</string>
+    <string name="details_no_files">This mod has no files to download.</string>
+    <string name="details_screenshots">Screenshots</string>
+    <string name="details_screenshot">Screenshot %1$d of %2$d</string>
+    <string name="details_description">About this mod</string>
+    <string name="details_install">Install</string>
+    <string name="details_cancel">Cancel</string>
+    <string name="details_installing">Installing…</string>
+    <string name="details_installed_short">Installed</string>
+    <string name="details_downloading">Downloading %1$s of %2$s</string>
+    <string name="details_canceled">Download canceled.</string>
+    <string name="details_install_failed">Couldn\'t install it: %1$s</string>
+    <string name="details_install_offline">Couldn\'t install it: you\'re offline.</string>
+    <string name="details_installed_title">Installed, turned off</string>
+    <string name="details_installed_message">%1$s is in your mods and off for now. Turn it on from Home.</string>
+    <string name="details_back_home">Back to Home</string>
+
+    <string name="blocker_empty">This file is only a placeholder; the real download is on another site.</string>
+    <string name="blocker_archived">GameBanana archived this file, so it can\'t be downloaded.</string>
+    <string name="blocker_not_clean">GameBanana\'s virus scan didn\'t mark this file clean, so it won\'t be installed.</string>
+    <string name="blocker_no_md5">GameBanana gives no checksum for this file, so the download can\'t be checked.</string>
+    <string name="blocker_not_zip_format">This file is a .%1$s; only .zip mods install on Android.</string>
+    <string name="blocker_not_zip">This file isn\'t a .zip; only .zip mods install on Android.</string>
+    <string name="blocker_not_archive">This file isn\'t an archive; only .zip mods install on Android.</string>
+    <string name="blocker_unknown">This file can\'t be installed on Android.</string>
+</resources>

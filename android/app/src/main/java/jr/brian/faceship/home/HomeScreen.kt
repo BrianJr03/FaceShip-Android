@@ -34,6 +34,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import jr.brian.faceship.R
+import jr.brian.faceship.browse.BrowseEntryRow
 import jr.brian.faceship.safemode.SafeModeEffect
 import jr.brian.faceship.safemode.SafeModeIntent
 import jr.brian.faceship.safemode.SafeModeUiState
@@ -58,6 +59,7 @@ private const val KEY_SETUP = "setup"
 private const val KEY_MESSAGE = "message"
 private const val KEY_EMPTY = "empty"
 private const val KEY_IMPORT = "import"
+private const val KEY_BROWSE = "browse"
 
 /**
  * The home screen wired to [viewModel] and [safeMode]: reloads and looks for a crash on every
@@ -69,6 +71,7 @@ fun HomeRoute(
     safeMode: SafeModeViewModel,
     onPlay: (noMods: Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    onBrowse: () -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val safeModeState by safeMode.state.collectAsStateWithLifecycle()
@@ -104,6 +107,7 @@ fun HomeRoute(
         modifier = modifier,
         safeMode = safeModeState,
         onSafeModeIntent = safeMode::onIntent,
+        onBrowse = onBrowse,
     )
 }
 
@@ -119,6 +123,7 @@ fun HomeScreen(
     modifier: Modifier = Modifier,
     safeMode: SafeModeUiState = SafeModeUiState(),
     onSafeModeIntent: (SafeModeIntent) -> Unit = {},
+    onBrowse: () -> Unit = {},
 ) {
     // Play, or Check again while Play is off: where focus starts and returns.
     val primary = remember { FocusRequester() }
@@ -164,7 +169,12 @@ fun HomeScreen(
                     MessageBanner(message = message, onIntent = onIntent, modifier = Modifier.selectOnFocus(null, onIntent))
                 }
             }
-            if (!state.loading) modSections(state = state, onIntent = onIntent, onImport = onImport)
+            if (!state.loading) {
+                modSections(state = state, onIntent = onIntent, onImport = onImport)
+                item(key = KEY_BROWSE) {
+                    BrowseEntryRow(onBrowse = onBrowse, modifier = Modifier.selectOnFocus(null, onIntent))
+                }
+            }
         }
     }
 }

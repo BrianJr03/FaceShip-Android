@@ -1,0 +1,79 @@
+package jr.brian.faceship.browse
+
+import jr.brian.faceship.mods.GameBananaRepository
+import jr.brian.faceship.mods.GbArchiveFormat
+import jr.brian.faceship.mods.GbFile
+import jr.brian.faceship.mods.GbFileBlocker
+import jr.brian.faceship.mods.GbInstallState
+import jr.brian.faceship.mods.GbMod
+import jr.brian.faceship.mods.GbModDetails
+import jr.brian.faceship.mods.GbPage
+import jr.brian.faceship.mods.ModBridgeException
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.consumeAsFlow
+import kotlinx.coroutines.flow.onCompletion
+
+/**
+ * Pages of [pageSize] mods out of [total]; [failSearchPages] fail. Installs send whatever the test
+ * puts in [installSteps], and [installCanceled] says whether the collection was cancelled.
+ */
+class FakeGameBananaRepository(
+    var total: Int = 25,
+    private val pageSize: Int = 10,
+) : GameBananaRepository {
+
+    val searches = mutableListOf<Pair<String, Int>>()
+    var failSearchPages = mutableSetOf<Int>()
+    var failDetails = false
+    var installSteps = Channel<GbInstallState>(Channel.UNLIMITED)
+    var installCanceled = false
+    var installs = 0
+
+    override suspend fun search(query: String, page: Int): Result<GbPage> {
+        searches += query to page
+        if (page in failSearchPages) return Result.failure(ModBridgeException("server said no"))
+        val from = (page - 1) * pageSize
+        val ids = (from until minOf(from + pageSize, total)).map { it.toLong() }
+        return Result.success(GbPage(ids.map { mod(it) }, total.toLong(), complete = from + pageSize >= total))
+    }
+
+    override suspend fun details(modId: Long): Result<GbModDetails> =
+        if (failDetails) Result.failure(ModBridgeException("no page")) else Result.success(detailsOf(modId))
+
+    override fun install(modId: Long, file: GbFile, displayName: String): Flow<GbInstallState> {
+        installs++
+        return installSteps.consumeAsFlow().onCompletion { if (it != null) installCanceled = true }
+    }
+
+    companion object {
+        const val ZIP_ID = 100L
+        const val SEVEN_ZIP_ID = 101L
+
+        fun mod(id: Long) = GbMod(id, "mod $id", "author", "Textures", "1", null, 0, 0, 0)
+
+        fun detailsOf(id: Long) = GbModDetails(
+            id = id,
+            name = "mod $id",
+            author = "author",
+            category = "Textures",
+            version = "1",
+            summary = "",
+            description = "",
+            downloads = 0,
+            likes = 0,
+            views = 0,
+            updatedEpochSeconds = 0,
+            screenshots = emptyList(),
+            files = listOf(
+                file(SEVEN_ZIP_ID, GbArchiveFormat.SEVEN_ZIP, GbFileBlocker.NOT_ZIP),
+                file(ZIP_ID, GbArchiveFormat.ZIP, null),
+            ),
+            elsewhere = emptyList(),
+            pageUrl = "",
+        )
+
+        private fun file(id: Long, format: GbArchiveFormat, blocker: GbFileBlocker?) =
+            GbFile(id, "file$id", 1000, "", format, "", 0, installable = blocker == null, blocker = blocker)
+    }
+}

@@ -1,0 +1,128 @@
+package jr.brian.faceship.browse
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import dagger.hilt.android.lifecycle.HiltViewModel
+import javax.inject.Inject
+import jr.brian.faceship.mods.GameBananaRepository
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+/**
+ * GameBanana's mods for the typed query, a page at a time. Opens on the most downloaded; a new
+ * search drops the one still running.
+ */
+@HiltViewModel
+class BrowseViewModel @Inject constructor(
+    private val repository: GameBananaRepository,
+    private val network: NetworkStatus,
+) : ViewModel() {
+
+    private val _state = MutableStateFlow(BrowseUiState())
+    val state: StateFlow<BrowseUiState> = _state.asStateFlow()
+
+    private var job: Job? = null
+    private var page = 0
+
+    init {
+        search("")
+    }
+
+    fun onIntent(intent: BrowseIntent) {
+        when (intent) {
+            is BrowseIntent.QueryChanged -> _state.update { it.copy(query = intent.query) }
+            BrowseIntent.Search -> search(_state.value.query.trim())
+            BrowseIntent.LoadMore -> loadMore()
+            BrowseIntent.Retry -> retry()
+        }
+    }
+
+    private fun search(query: String) {
+        job?.cancel()
+        page = 0
+        if (query.isNotEmpty() && query.length < SEARCH_MIN_LETTERS) {
+            _state.update { it.copy(searchedQuery = query, mods = emptyList(), total = 0, status = BrowseStatus.TooShort) }
+            return
+        }
+        _state.update {
+            it.copy(
+                searchedQuery = query,
+                mods = emptyList(),
+                total = 0,
+                complete = false,
+                status = BrowseStatus.Loading,
+                loadingMore = false,
+                moreProblem = null,
+            )
+        }
+        job = viewModelScope.launch {
+            if (!network.isOnline()) {
+                _state.update { it.copy(status = BrowseStatus.Failed(BrowseProblem.Offline)) }
+                return@launch
+            }
+            repository.search(query, FIRST_PAGE).fold(
+                onSuccess = { result ->
+                    page = FIRST_PAGE
+                    _state.update {
+                        it.copy(
+                            mods = result.mods,
+                            total = result.total,
+                            complete = result.complete || result.mods.isEmpty(),
+                            status = if (result.mods.isEmpty()) BrowseStatus.Empty else BrowseStatus.Ready,
+                        )
+                    }
+                },
+                onFailure = { error ->
+                    _state.update { it.copy(status = BrowseStatus.Failed(network.problemOf(error))) }
+                },
+            )
+        }
+    }
+
+    private fun loadMore() {
+        val current = _state.value
+        if (current.status != BrowseStatus.Ready || current.complete || current.loadingMore) return
+        if (current.moreProblem != null) return
+        val query = current.searchedQuery
+        _state.update { it.copy(loadingMore = true) }
+        job = viewModelScope.launch {
+            repository.search(query, page + 1).fold(
+                onSuccess = { result ->
+                    page += 1
+                    _state.update { state ->
+                        val known = state.mods.mapTo(HashSet()) { it.id }
+                        val added = result.mods.filterNot { it.id in known }
+                        state.copy(
+                            mods = state.mods + added,
+                            total = result.total,
+                            complete = result.complete || result.mods.isEmpty(),
+                            loadingMore = false,
+                        )
+                    }
+                },
+                onFailure = { error ->
+                    _state.update { it.copy(loadingMore = false, moreProblem = network.problemOf(error)) }
+                },
+            )
+        }
+    }
+
+    private fun retry() {
+        val current = _state.value
+        when {
+            current.status is BrowseStatus.Failed -> search(current.searchedQuery)
+            current.moreProblem != null -> {
+                _state.update { it.copy(moreProblem = null) }
+                loadMore()
+            }
+        }
+    }
+
+    private companion object {
+        const val FIRST_PAGE = 1
+    }
+}

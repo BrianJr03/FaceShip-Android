@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Sample text for browse @Previews only. -->
+<resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="UnusedResources">
+    <string name="preview_gb_author">StarFan</string>
+    <string name="preview_gb_category">Textures</string>
+    <string name="preview_gb_description">Makes every Star Bit sparkle a little more. Works with the HD pack.</string>
+    <string name="preview_gb_file_zip">shiny_stars.zip</string>
+    <string name="preview_gb_file_7z">shiny_stars_extras.7z</string>
+    <string name="preview_gb_query">stars</string>
+</resources>

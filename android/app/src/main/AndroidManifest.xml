@@ -8,6 +8,8 @@
 
     <!-- GameBanana's mods: search, pages and downloads (android/front). -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Tells "offline" apart from GameBanana failing. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <application
         android:name=".FaceShipApp"
@@ -26,6 +28,9 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity
+            android:name=".browse.BrowseActivity"
+            android:exported="false" />
         <!-- Own process: the game keeps process-wide state (SDL, Rust OnceLocks), so each Play
              starts a fresh process and GameActivity ends it on exit. singleTask joins the home
              screen's task, so finishing returns there. -->
