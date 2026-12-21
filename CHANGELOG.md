@@ -4,6 +4,8 @@ All notable changes to FaceShip Android (the Android app in `android/`) are list
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-21
+
 ### Added
 - FaceShip has its own launcher icon: a ringed planet with a small moon, drawn for the app (nothing in it comes from the game). It adapts to your launcher's icon shape and, on Android 13 and later, follows themed icons. Before, downloaded builds showed Android's blank default icon.
 - Avoid camera cutout in Settings, on phones whose screen has a camera hole or notch (the AYN Thor has none, so nothing changes there). On by default: the game draws beside the camera with a black band there instead of under it, and the menus keep their buttons and text clear of it. Off draws everything to the screen's edge, under the camera. The menus follow at once; the game on its next start.
@@ -14,14 +16,13 @@ All notable changes to FaceShip Android (the Android app in `android/`) are list
 ### Changed
 - Vulkan drivers are now kept inside the app, ready for more than one. A Turnip package already in the `driver` folder moves in on its own and stays in use, so nothing changes for you, and the game no longer copies it from shared storage at every start.
 
-### Changed
 - On a phone held upright or in a narrow window, the menus now stack like the Thor's two screens in one: the game card (or the setup checklist) on top at full width, and the full deck below with its tabs and the Import and Play buttons under your thumb. Settings shows once, and searching or naming a loadout gives the keyboard the whole screen. Rotating or resizing keeps your tab, your place in the lists and which half the controller was in. The AYN Thor looks and works as before.
 - The deck's tab names are never cut short: on a narrow screen or with a large font the L1 and R1 hints step aside first, then the names wrap.
 - On one screen, the deck's note about missing game files no longer sends you to "the top screen".
 
 ### Fixed
 - A Vulkan driver package whose meta.json names its library with a folder in it (like `../` or a full path) is now refused and the system driver is used instead, so a bad package can't write over the app's own files. A driver that was only partly copied is never loaded.
-- The app no longer closes on start on a phone held upright (for example a foldable's cover screen): the deck rail now fits in half the screen.
+- The app no longer closes on start on a phone held upright (for example a foldable's cover screen).
 - When the GPU driver gave up during play ("the logical device has been lost"), the game crashed a second time on its way out, inside the driver. It now saves and closes cleanly, with only the first error in the crash report. Needs a new game library.
 
 ## [0.1.1] - 2026-12-21
