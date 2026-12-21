@@ -77,6 +77,8 @@ data class FsSky(
     val nebulaReach: Float = 0.7f,
     val planetLarge: Dp = 208.dp,
     val planetSmall: Dp = 72.dp,
+    /** A mod's cover beside its name in a Loadout row: square, under the row's 48 dp height. */
+    val rowArt: Dp = 40.dp,
     /** Home's ship: as tall as [planetLarge]'s sphere, so it keeps the planet's clearances. */
     val ship: Dp = 120.dp,
     /** The ship's gold halo: radius as a share of [ship], and strength at its center. */

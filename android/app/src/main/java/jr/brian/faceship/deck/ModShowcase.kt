@@ -204,14 +204,20 @@ private fun HeroActions(
 /**
  * A mod's picture: its cover at [thumbnailUrl], over a planet-colored gradient tile with the first
  * letter of its [name] that shows while it loads, when it fails, or when there is none.
- * Decorative: the name is always shown next to it.
+ * Decorative: the name is always shown next to it. The cover is cropped to [ratio] (width / height).
  */
 @Composable
-fun ModArt(name: String, thumbnailUrl: String?, modifier: Modifier = Modifier, small: Boolean = false) {
+fun ModArt(
+    name: String,
+    thumbnailUrl: String?,
+    modifier: Modifier = Modifier,
+    small: Boolean = false,
+    ratio: Float = ART_RATIO,
+) {
     val colors = FsTheme.colors
     Box(
         modifier = modifier
-            .aspectRatio(ART_RATIO)
+            .aspectRatio(ratio)
             .clip(if (small) FsTheme.shapes.small else FsTheme.shapes.large)
             .background(Brush.linearGradient(listOf(colors.planetLight, colors.planetMid, colors.planetDark))),
         contentAlignment = Alignment.Center,

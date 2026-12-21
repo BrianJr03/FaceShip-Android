@@ -1,5 +1,6 @@
 package jr.brian.faceship.deck
 
+import android.content.res.Configuration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -44,6 +45,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.zIndex
 import jr.brian.faceship.R
 import jr.brian.faceship.home.ModItem
@@ -56,6 +58,7 @@ import jr.brian.faceship.ui.components.FsCard
 import jr.brian.faceship.ui.components.FsSwitch
 import jr.brian.faceship.ui.focus.LocalDeckGamepad
 import jr.brian.faceship.ui.focus.deckControl
+import jr.brian.faceship.ui.theme.FsDeckPreviews
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
 import jr.brian.faceship.ui.theme.toneContainer
@@ -65,6 +68,7 @@ private const val KEY_EMPTY = "empty"
 private const val KEY_ON_HINT = "on-hint"
 private const val KEY_OFF_HEADER = "off-header"
 private const val NAME_LINES = 2
+private const val ROW_ART_RATIO = 1f
 
 /**
  * The deck's Loadout: the mods that are on in load order with drag handles, then the
@@ -197,7 +201,7 @@ private fun DeckNote(text: String, modifier: Modifier = Modifier) {
 }
 
 /**
- * Handle (while on), place, name and switch. Touch only on the bottom screen; in the rail the row
+ * Handle (while on), place, cover, name and switch. Touch only on the bottom screen; in the rail the row
  * takes gamepad focus (which shows its mod on the showcase) and A turns it on or off.
  */
 @Composable
@@ -246,6 +250,13 @@ private fun DeckModRow(
             text = position?.let { stringResource(R.string.loadout_tile_position, it) }.orEmpty(),
             style = FsTheme.typography.title,
             color = if (selected) colors.accent else colors.textSecondary,
+        )
+        ModArt(
+            name = mod.name,
+            thumbnailUrl = mod.thumbnailUrl,
+            small = true,
+            ratio = ROW_ART_RATIO,
+            modifier = Modifier.size(FsTheme.sky.rowArt),
         )
         DeckModName(name = mod.name, suggestedOff = suggestedOff, modifier = Modifier.weight(1f))
         val toggleDescription = stringResource(R.string.loadout_toggle, mod.name)
@@ -343,4 +354,42 @@ private fun DeckLoadoutSuggestedOffPreview() {
                 .padding(FsTheme.spacing.xl),
         )
     }
+}
+
+/** The single-screen rail at its narrowest ([RailMinWidth]), light and dark. */
+@Preview(name = "Light, rail", uiMode = Configuration.UI_MODE_NIGHT_NO, widthDp = 320, heightDp = 468, showBackground = true)
+@Preview(name = "Dark, rail", uiMode = Configuration.UI_MODE_NIGHT_YES, widthDp = 320, heightDp = 468, showBackground = true)
+private annotation class RailPreviews
+
+@Composable
+private fun PreviewLoadoutOnScreen(modifier: Modifier = Modifier, suggestedOff: String? = null) {
+    val first = stringResource(R.string.preview_mod_name)
+    DeckLoadout(
+        state = ModsUiState(
+            loading = false,
+            mods = listOf(
+                ModItem(first, enabled = true, position = 1),
+                ModItem(stringResource(R.string.preview_mod_name_2), enabled = true, position = 2),
+                ModItem(stringResource(R.string.preview_mod_name_3), enabled = false),
+            ),
+            selectedMod = first,
+        ),
+        onIntent = {},
+        suggestedOff = suggestedOff,
+        modifier = modifier
+            .background(FsTheme.colors.background)
+            .padding(FsTheme.spacing.lg),
+    )
+}
+
+@RailPreviews
+@Composable
+private fun DeckLoadoutRailPreview() {
+    FsTheme { PreviewLoadoutOnScreen(suggestedOff = stringResource(R.string.preview_mod_name_2)) }
+}
+
+@FsDeckPreviews
+@Composable
+private fun DeckLoadoutDeckPreview() {
+    FsTheme { PreviewLoadoutOnScreen(suggestedOff = stringResource(R.string.preview_mod_name_2)) }
 }
