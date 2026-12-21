@@ -30,6 +30,10 @@ import jr.brian.faceship.home.ModItem
 import jr.brian.faceship.home.ModsIntent
 import jr.brian.faceship.home.ModsUiState
 import jr.brian.faceship.home.ModsViewModel
+import jr.brian.faceship.settings.SettingsIntent
+import jr.brian.faceship.settings.SettingsList
+import jr.brian.faceship.settings.SettingsUiState
+import jr.brian.faceship.settings.SettingsViewModel
 import jr.brian.faceship.ui.components.EmptyState
 import jr.brian.faceship.ui.components.FsCard
 import jr.brian.faceship.ui.components.NebulaBackground
@@ -38,17 +42,25 @@ import jr.brian.faceship.ui.theme.FsTheme
 
 private const val PLAY_WEIGHT = 1.4f
 
-/** The bottom screen's control deck wired to the shared [deck] and the home screen's [mods]. */
+/** The bottom screen's control deck wired to the shared [deck], [settings] and the home screen's [mods]. */
 @Composable
-fun ControlDeckRoute(deck: DeckViewModel, mods: ModsViewModel, modifier: Modifier = Modifier) {
+fun ControlDeckRoute(
+    deck: DeckViewModel,
+    mods: ModsViewModel,
+    settings: SettingsViewModel,
+    modifier: Modifier = Modifier,
+) {
     val deckState by deck.state.collectAsStateWithLifecycle()
     val modsState by mods.state.collectAsStateWithLifecycle()
+    val settingsState by settings.state.collectAsStateWithLifecycle()
     ControlDeck(
         tab = deckState.tab,
         mods = modsState,
         onSelectTab = { deck.onIntent(DeckIntent.Select(it)) },
         onModsIntent = mods::onIntent,
         modifier = modifier,
+        settings = settingsState,
+        onSettingsIntent = settings::onIntent,
     )
 }
 
@@ -63,6 +75,8 @@ fun ControlDeck(
     onSelectTab: (DeckTab) -> Unit,
     onModsIntent: (ModsIntent) -> Unit,
     modifier: Modifier = Modifier,
+    settings: SettingsUiState = SettingsUiState(),
+    onSettingsIntent: (SettingsIntent) -> Unit = {},
 ) {
     NebulaBackground(modifier = modifier.fillMaxSize()) {
         Column(
@@ -73,14 +87,26 @@ fun ControlDeck(
             verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.lg),
         ) {
             DeckTabs(selected = tab, onSelect = onSelectTab, modifier = Modifier.fillMaxWidth())
-            DeckPanel(tab = tab, mods = mods, modifier = Modifier.weight(1f).fillMaxWidth())
+            DeckPanel(
+                tab = tab,
+                mods = mods,
+                settings = settings,
+                onSettingsIntent = onSettingsIntent,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            )
             DeckActions(mods = mods, onModsIntent = onModsIntent, modifier = Modifier.fillMaxWidth())
         }
     }
 }
 
 @Composable
-private fun DeckPanel(tab: DeckTab, mods: ModsUiState, modifier: Modifier = Modifier) {
+private fun DeckPanel(
+    tab: DeckTab,
+    mods: ModsUiState,
+    settings: SettingsUiState,
+    onSettingsIntent: (SettingsIntent) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     when (tab) {
         DeckTab.Loadout -> FsCard(modifier = modifier.fillMaxHeight()) {
             val selected = mods.selectedItem
@@ -91,11 +117,7 @@ private fun DeckPanel(tab: DeckTab, mods: ModsUiState, modifier: Modifier = Modi
             message = stringResource(R.string.deck_discover_message),
             modifier = modifier,
         )
-        DeckTab.Settings -> DeckPlaceholder(
-            title = stringResource(R.string.deck_settings_title),
-            message = stringResource(R.string.deck_settings_message),
-            modifier = modifier,
-        )
+        DeckTab.Settings -> SettingsList(state = settings, onIntent = onSettingsIntent, modifier = modifier)
     }
 }
 
@@ -176,5 +198,13 @@ private fun ControlDeckDiscoverPreview() {
             onSelectTab = {},
             onModsIntent = {},
         )
+    }
+}
+
+@FsPreviews
+@Composable
+private fun ControlDeckSettingsPreview() {
+    FsTheme {
+        ControlDeck(tab = DeckTab.Settings, mods = previewMods(), onSelectTab = {}, onModsIntent = {})
     }
 }

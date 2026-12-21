@@ -40,7 +40,6 @@ private const val SECONDARY_REACH = 0.85f
 fun NebulaBackground(
     modifier: Modifier = Modifier,
     planet: Boolean = false,
-    twinkle: Boolean = false,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val colors = FsTheme.colors
@@ -66,7 +65,7 @@ fun NebulaBackground(
                 }
             },
     ) {
-        Starfield(modifier = Modifier.matchParentSize(), twinkle = twinkle)
+        Starfield(modifier = Modifier.matchParentSize())
         if (planet) {
             // The box's empty margins slide past the insets, so the drawing sits as high and far
             // out as it can while the sphere stays below the status bar and clear of the content.

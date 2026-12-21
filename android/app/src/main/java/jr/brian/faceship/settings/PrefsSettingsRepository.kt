@@ -1,0 +1,56 @@
+package jr.brian.faceship.settings
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.core.content.edit
+import dagger.hilt.android.qualifiers.ApplicationContext
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.withContext
+
+/** Settings in the main process's preferences; a write reaches every collector (both screens) at once. */
+@Singleton
+class PrefsSettingsRepository internal constructor(
+    private val prefs: Lazy<SharedPreferences>,
+    private val io: CoroutineDispatcher,
+) : SettingsRepository {
+
+    @Inject
+    constructor(@ApplicationContext context: Context) : this(
+        prefs = lazy { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE) },
+        io = Dispatchers.IO,
+    )
+
+    override val settings: Flow<AppSettings> = callbackFlow {
+        val store = prefs.value
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { changed, _ -> trySend(changed.read()) }
+        store.registerOnSharedPreferenceChangeListener(listener)
+        send(store.read())
+        awaitClose { store.unregisterOnSharedPreferenceChangeListener(listener) }
+    }.distinctUntilChanged().flowOn(io)
+
+    override suspend fun setAnimateStars(on: Boolean): Result<Unit> = withContext(io) {
+        runCatching {
+            val store = prefs.value
+            store.edit(commit = true) { putBoolean(KEY_ANIMATE_STARS, on) }
+            check(store.read().animateStars == on) { "settings not saved" }
+        }
+    }
+
+    private fun SharedPreferences.read(): AppSettings {
+        val defaults = AppSettings()
+        return AppSettings(animateStars = getBoolean(KEY_ANIMATE_STARS, defaults.animateStars))
+    }
+
+    private companion object {
+        const val PREFS = "settings"
+        const val KEY_ANIMATE_STARS = "animate_stars"
+    }
+}

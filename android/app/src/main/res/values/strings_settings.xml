@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The Settings tab, on the top screen and the deck. -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_section_appearance">Appearance</string>
+    <string name="settings_animate_stars_title">Animate background stars</string>
+    <string name="settings_animate_stars_description">Stars twinkle and slowly drift behind every screen</string>
+    <string name="settings_animate_stars_reduced">Stars stay still while system animations are off</string>
+</resources>

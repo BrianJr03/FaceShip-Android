@@ -141,7 +141,7 @@ fun HomeScreen(
     val listState = rememberLazyListState()
     HomeFocusEffects(state = state, primary = primary, listState = listState)
     SafeModeEffects(safeMode = safeMode, primary = primary, listState = listState, onIntent = onSafeModeIntent)
-    NebulaBackground(planet = true, twinkle = true, modifier = modifier.fillMaxSize()) {
+    NebulaBackground(planet = true, modifier = modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
             contentPadding = screenPadding(),

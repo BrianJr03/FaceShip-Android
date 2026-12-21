@@ -1,25 +1,30 @@
 package jr.brian.faceship.deck
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import jr.brian.faceship.R
-import jr.brian.faceship.ui.components.EmptyState
-import jr.brian.faceship.ui.components.FsButton
+import jr.brian.faceship.settings.SettingsIntent
+import jr.brian.faceship.settings.SettingsList
+import jr.brian.faceship.settings.SettingsUiState
 import jr.brian.faceship.ui.components.NebulaBackground
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
@@ -35,6 +40,7 @@ fun TopShowcase(
     onBackToLoadout: () -> Unit,
     loadout: @Composable () -> Unit,
     discover: @Composable () -> Unit,
+    settings: @Composable () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     BackHandler(enabled = tab != DeckTab.Loadout, onBack = onBackToLoadout)
@@ -42,37 +48,47 @@ fun TopShowcase(
         when (tab) {
             DeckTab.Loadout -> loadout()
             DeckTab.Discover -> discover()
-            DeckTab.Settings -> SettingsShowcase(onBack = onBackToLoadout)
+            DeckTab.Settings -> settings()
         }
     }
 }
 
-/** Settings' placeholder, with Back to Loadout focused so the gamepad always has a target. */
+/**
+ * Settings on the top screen: the title, then the [SettingsList] with focus on its first row.
+ * No planet here: the rows run the full width under it.
+ */
 @Composable
-fun SettingsShowcase(onBack: () -> Unit, modifier: Modifier = Modifier) {
-    val back = remember { FocusRequester() }
+fun SettingsShowcase(
+    state: SettingsUiState,
+    onIntent: (SettingsIntent) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val first = remember { FocusRequester() }
     LaunchedEffect(Unit) {
         withFrameNanos { }
-        runCatching { back.requestFocus() }
+        runCatching { first.requestFocus() }
     }
-    NebulaBackground(planet = true, modifier = modifier.fillMaxSize()) {
-        Box(
+    NebulaBackground(modifier = modifier.fillMaxSize()) {
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.safeDrawing),
-            contentAlignment = Alignment.Center,
+            verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm),
         ) {
-            EmptyState(
-                title = stringResource(R.string.showcase_settings_title),
-                message = stringResource(R.string.showcase_settings_message),
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                action = {
-                    FsButton(
-                        text = stringResource(R.string.showcase_back_to_loadout),
-                        onClick = onBack,
-                        modifier = Modifier.focusRequester(back),
-                    )
-                },
+            Text(
+                text = stringResource(R.string.settings_title),
+                style = FsTheme.typography.display,
+                color = FsTheme.colors.textPrimary,
+                modifier = Modifier
+                    .padding(start = FsTheme.spacing.xl, top = FsTheme.spacing.xl, end = FsTheme.spacing.xl)
+                    .semantics { heading() },
+            )
+            SettingsList(
+                state = state,
+                onIntent = onIntent,
+                firstRow = first,
+                contentPadding = PaddingValues(FsTheme.spacing.xl),
+                modifier = Modifier.fillMaxWidth(),
             )
         }
     }
@@ -82,6 +98,6 @@ fun SettingsShowcase(onBack: () -> Unit, modifier: Modifier = Modifier) {
 @Composable
 private fun SettingsShowcasePreview() {
     FsTheme {
-        SettingsShowcase(onBack = {})
+        SettingsShowcase(state = SettingsUiState(), onIntent = {})
     }
 }

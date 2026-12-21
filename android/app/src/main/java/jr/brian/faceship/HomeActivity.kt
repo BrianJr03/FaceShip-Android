@@ -25,6 +25,7 @@ import jr.brian.faceship.deck.DeckKey
 import jr.brian.faceship.deck.DeckKeys
 import jr.brian.faceship.deck.DeckTab
 import jr.brian.faceship.deck.DeckViewModel
+import jr.brian.faceship.deck.SettingsShowcase
 import jr.brian.faceship.deck.TopShowcase
 import jr.brian.faceship.dual.BottomScreenController
 import jr.brian.faceship.dual.BottomScreenPresentation
@@ -33,6 +34,7 @@ import jr.brian.faceship.home.HomeRoute
 import jr.brian.faceship.home.ModsIntent
 import jr.brian.faceship.home.ModsViewModel
 import jr.brian.faceship.safemode.SafeModeViewModel
+import jr.brian.faceship.settings.SettingsViewModel
 import jr.brian.faceship.ui.focus.ActivationFallback
 import jr.brian.faceship.ui.focus.LocalActivationFallback
 import jr.brian.faceship.ui.theme.FsTheme
@@ -49,6 +51,7 @@ class HomeActivity : ComponentActivity() {
     private val mods: ModsViewModel by viewModels()
     private val safeMode: SafeModeViewModel by viewModels()
     private val deck: DeckViewModel by viewModels()
+    private val settings: SettingsViewModel by viewModels()
 
     // Only made once Discover first shows: Browse loads GameBanana's list as it starts.
     private val browse: BrowseViewModel by viewModels()
@@ -62,7 +65,7 @@ class HomeActivity : ComponentActivity() {
         setContent {
             setSingletonImageLoaderFactory(GbImages::imageLoader)
             CompositionLocalProvider(LocalActivationFallback provides activationFallback) {
-                FsTheme { Showcase() }
+                AppTheme { Showcase() }
             }
         }
         // Runs after the views and this activity passed on a key.
@@ -75,7 +78,7 @@ class HomeActivity : ComponentActivity() {
         }
         bottomScreen = BottomScreenController(this) { display ->
             BottomScreenPresentation(this, display) {
-                FsTheme { ControlDeckRoute(deck = deck, mods = mods) }
+                AppTheme { ControlDeckRoute(deck = deck, mods = mods, settings = settings) }
             }
         }
         lifecycle.addObserver(bottomScreen)
@@ -103,6 +106,13 @@ class HomeActivity : ComponentActivity() {
         return true
     }
 
+    /** [FsTheme] with the player's settings, so a change shows on both screens at once. */
+    @Composable
+    private fun AppTheme(content: @Composable () -> Unit) {
+        val settingsState by settings.state.collectAsStateWithLifecycle()
+        FsTheme(animateStars = settingsState.animateStars, content = content)
+    }
+
     @Composable
     private fun Showcase() {
         val deckState by deck.state.collectAsStateWithLifecycle()
@@ -119,6 +129,10 @@ class HomeActivity : ComponentActivity() {
                 )
             },
             discover = { BrowseRoute(browse = browse, details = details, onExit = toLoadout) },
+            settings = {
+                val settingsState by settings.state.collectAsStateWithLifecycle()
+                SettingsShowcase(state = settingsState, onIntent = settings::onIntent)
+            },
         )
     }
 

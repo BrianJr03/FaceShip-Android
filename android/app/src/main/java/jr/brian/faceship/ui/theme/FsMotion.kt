@@ -16,15 +16,19 @@ import androidx.compose.runtime.Immutable
 /**
  * Durations and easings. With [reduced] on (system animator scale off), every spec snaps to its
  * end state, infinite animations included: build them from these helpers, never a bare tween.
+ * [animateStars] is the player's setting for the background stars.
  */
 @Immutable
 data class FsMotion(
     val reduced: Boolean,
+    val animateStars: Boolean = true,
     val durationShort: Int = 100,
     val durationMedium: Int = 180,
     val durationLong: Int = 320,
     /** One slow ambient cycle, such as the starfield's twinkle. */
     val durationAmbient: Int = 8000,
+    /** The background stars' drift: the farthest ones cross the screen once per cycle. */
+    val durationDrift: Int = 300_000,
     val standard: Easing = FastOutSlowInEasing,
     val emphasized: Easing = CubicBezierEasing(0.2f, 0f, 0f, 1f),
 ) {
@@ -40,9 +44,17 @@ data class FsMotion(
     /** False under reduced motion: callers then skip the ambient animation entirely (no frames). */
     val ambientEnabled: Boolean get() = !reduced
 
+    /** The stars twinkle and drift only when the setting is on and the system allows motion. */
+    val starsMove: Boolean get() = animateStars && ambientEnabled
+
     /** A slow endless 0..1 cycle for ambient effects. Only use it while [ambientEnabled]. */
-    fun ambient(): InfiniteRepeatableSpec<Float> = infiniteRepeatable(
-        animation = tween(durationMillis = durationAmbient, easing = LinearEasing),
+    fun ambient(): InfiniteRepeatableSpec<Float> = loop(durationAmbient)
+
+    /** The stars' drift cycle. Only use it while [starsMove]. */
+    fun drift(): InfiniteRepeatableSpec<Float> = loop(durationDrift)
+
+    private fun loop(duration: Int): InfiniteRepeatableSpec<Float> = infiniteRepeatable(
+        animation = tween(durationMillis = duration, easing = LinearEasing),
         repeatMode = RepeatMode.Restart,
     )
 

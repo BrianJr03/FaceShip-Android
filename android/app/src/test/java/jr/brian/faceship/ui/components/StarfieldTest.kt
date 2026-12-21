@@ -34,6 +34,15 @@ class StarfieldTest {
         assertEquals(0.8f, twinkleAlpha(alpha = 0.8f, phase = 0.25f, cycle = 0.75f, depth = 0.5f), DELTA)
     }
 
+    @Test
+    fun driftMovesTowardTheStartAndWrapsWithoutASeam() {
+        assertEquals(0.4f, driftX(x = 0.5f, cycle = 0.1f, lanes = 1), DELTA)
+        assertEquals(0.3f, driftX(x = 0.5f, cycle = 0.1f, lanes = 2), DELTA)
+        assertEquals(0.9f, driftX(x = 0.1f, cycle = 0.2f, lanes = 1), DELTA)
+        // The end of a cycle matches its start, so the restart doesn't jump.
+        assertEquals(driftX(x = 0.3f, cycle = 0f, lanes = 2), driftX(x = 0.3f, cycle = 1f, lanes = 2), DELTA)
+    }
+
     private companion object {
         const val SEED = 7
         const val DELTA = 1e-4f

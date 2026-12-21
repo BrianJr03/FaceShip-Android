@@ -32,11 +32,12 @@ val LocalFsSky = staticCompositionLocalOf { FsSky() }
 fun FsTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     reducedMotion: Boolean = FsMotion.systemReduced(),
+    animateStars: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val colors = if (darkTheme) DarkFsColors else LightFsColors
     val shapes = remember { FsShapes() }
-    val motion = remember(reducedMotion) { FsMotion(reduced = reducedMotion) }
+    val motion = remember(reducedMotion, animateStars) { FsMotion(reduced = reducedMotion, animateStars = animateStars) }
     CompositionLocalProvider(
         LocalFsColors provides colors,
         LocalFsTypography provides DefaultFsTypography,

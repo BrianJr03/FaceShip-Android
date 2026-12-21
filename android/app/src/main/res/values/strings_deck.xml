@@ -15,9 +15,4 @@
     </plurals>
     <string name="deck_discover_title">Discover on the top screen</string>
     <string name="deck_discover_message">GameBanana\'s mods are up top. Pick one with the gamepad to see its page and install it.</string>
-    <string name="deck_settings_title">Settings</string>
-    <string name="deck_settings_message">Game files, driver, HD pack and crash reports will live here.</string>
-    <string name="showcase_settings_title">Settings</string>
-    <string name="showcase_settings_message">Game files, driver, HD pack and crash reports will get a home here.</string>
-    <string name="showcase_back_to_loadout">Back to Loadout</string>
 </resources>

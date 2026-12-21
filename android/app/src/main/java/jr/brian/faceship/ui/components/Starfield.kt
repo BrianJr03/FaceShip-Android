@@ -26,6 +26,9 @@ import kotlin.random.Random
 private const val DEFAULT_SEED = 7
 private const val SPARKLE_WAIST = 0.28f
 
+/** Stars bigger than this share of the size range are nearer and drift twice as fast. */
+private const val NEAR_SIZE = 0.6f
+
 /** One star, in 0..1 coordinates of the field; [size] picks between the sky's min and max radius. */
 @Immutable
 internal data class Star(
@@ -61,39 +64,48 @@ internal fun twinkleAlpha(alpha: Float, phase: Float, cycle: Float, depth: Float
 }
 
 /**
- * A quiet field of seeded stars and a few sparkles, drawn in one pass. With [twinkle] some stars
- * slowly pulse; under reduced motion they hold still and no frames are scheduled.
+ * Where a star sits across the field at [cycle] (0..1) of the drift: it moves toward the start by
+ * [lanes] whole widths per cycle and wraps, so the loop has no seam.
+ */
+internal fun driftX(x: Float, cycle: Float, lanes: Int): Float {
+    val moved = (x - cycle * lanes) % 1f
+    return if (moved < 0f) moved + 1f else moved
+}
+
+/**
+ * A quiet field of seeded stars and a few sparkles, drawn in one pass. While [animated] (by
+ * default the player's setting, and never under reduced motion) some stars slowly twinkle and the
+ * whole field drifts sideways, nearer stars faster; otherwise it holds still and schedules no frames.
  */
 @Composable
 fun Starfield(
     modifier: Modifier = Modifier,
-    twinkle: Boolean = false,
+    animated: Boolean = FsTheme.motion.starsMove,
     seed: Int = DEFAULT_SEED,
 ) {
     val sky = FsTheme.sky
     val color = FsTheme.colors.star
     val motion = FsTheme.motion
     val stars = remember(seed, sky) { seededStars(seed, sky) }
-    val cycle: State<Float>? = if (twinkle && motion.ambientEnabled) {
-        rememberInfiniteTransition(label = "twinkle")
-            .animateFloat(initialValue = 0f, targetValue = 1f, animationSpec = motion.ambient(), label = "twinkleCycle")
-    } else {
-        null
-    }
+    val transition = if (animated && motion.ambientEnabled) rememberInfiniteTransition(label = "stars") else null
+    val twinkle: State<Float>? = transition?.animateFloat(0f, 1f, motion.ambient(), label = "twinkleCycle")
+    val drift: State<Float>? = transition?.animateFloat(0f, 1f, motion.drift(), label = "driftCycle")
     Spacer(
         modifier.drawWithCache {
             val minRadius = sky.starRadiusMin.toPx()
             val maxRadius = sky.starRadiusMax.toPx()
             val sparkle = sparklePath(sky.sparkleRadius.toPx())
             onDrawBehind {
-                val now = cycle?.value
+                val now = twinkle?.value
+                val shift = drift?.value ?: 0f
                 stars.forEach { star ->
                     val alpha = if (now != null && star.twinkles) {
                         twinkleAlpha(star.alpha, star.phase, now, sky.twinkleDepth)
                     } else {
                         star.alpha
                     }
-                    val center = Offset(star.x * size.width, star.y * size.height)
+                    val lanes = if (star.size > NEAR_SIZE) 2 else 1
+                    val center = Offset(driftX(star.x, shift, lanes) * size.width, star.y * size.height)
                     if (star.sparkle) {
                         translate(center.x, center.y) { drawPath(sparkle, color, alpha = alpha) }
                     } else {
