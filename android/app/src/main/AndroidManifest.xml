@@ -6,6 +6,9 @@
     <uses-feature android:name="android.hardware.gamepad" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
+    <!-- GameBanana's mods: search, pages and downloads (android/front). -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <application
         android:name=".FaceShipApp"
         android:label="@string/app_name"

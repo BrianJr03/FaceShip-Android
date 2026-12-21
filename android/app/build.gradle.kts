@@ -83,6 +83,8 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
+    // The real org.json for unit tests: android.jar's is stubs that throw.
+    testImplementation(libs.org.json)
 
     // SDL's Java side (SDLActivity), fetched by fetch-sdl.sh.
     implementation(files("libs/sdl3.jar"))

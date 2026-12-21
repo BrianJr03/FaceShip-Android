@@ -26,4 +26,31 @@ internal object FrontBridge {
     /** `{"installed": ["..."]}`: the folders made in [modsDir]. Zips only. */
     @JvmStatic
     external fun installZip(zipPath: String, displayName: String, modsDir: String): String?
+
+    /**
+     * GameBanana's search for [query], or the most downloaded mods when it is blank; [page] is
+     * 1-based. `{"mods": [...], "total": n, "complete": bool}`, mods rated for adults left out.
+     */
+    @JvmStatic
+    external fun gbSearch(query: String, page: Int): String?
+
+    /** A mod's page: description, screenshots, files (each `installable` or with a `blocker`). */
+    @JvmStatic
+    external fun gbDetails(modId: Long): String?
+
+    /**
+     * Blocks until file [fileId] of mod [modId] is downloaded into [destDir] and its MD5 checked:
+     * `{"path": "..."}`. Zips from GameBanana's hosts only. Followed through [gbProgress] and
+     * stopped through [gbCancel], both by [jobId].
+     */
+    @JvmStatic
+    external fun gbDownload(jobId: Long, modId: Long, fileId: Long, destDir: String): String?
+
+    /** `{"done": bytes, "total": bytes}`, zeros once the job is over. */
+    @JvmStatic
+    external fun gbProgress(jobId: Long): String?
+
+    /** Stops the job; also before it starts. */
+    @JvmStatic
+    external fun gbCancel(jobId: Long)
 }

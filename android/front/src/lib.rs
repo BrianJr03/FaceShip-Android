@@ -6,13 +6,18 @@ use std::path::Path;
 
 use jni::JNIEnv;
 use jni::objects::{JClass, JString};
-use jni::sys::jstring;
+use jni::sys::{jint, jlong, jstring};
 use serde_json::{Value, json};
 
 // The desktop launcher's own installer, compiled from where it lives (not copied, not edited).
 #[path = "../../../launcher/src/mod_install.rs"]
 #[allow(dead_code)]
 mod mod_install;
+// GameBanana, the same way; its own requests (list, search, profile, picture) go unused here.
+#[path = "../../../launcher/src/gamebanana.rs"]
+#[allow(dead_code)]
+mod gamebanana;
+mod gb;
 mod mods;
 
 fn error(message: impl Into<String>) -> Value {
@@ -94,4 +99,51 @@ pub extern "system" fn Java_jr_brian_faceship_mods_FrontBridge_installZip<'a>(
     call(&mut env, [&zip_path, &display_name, &mods_dir], |[zip, name, dir]| {
         answer(mods::install_zip(Path::new(&zip), &name, Path::new(&dir)).map(|m| json!({ "installed": m })))
     })
+}
+
+fn id(value: jlong) -> Result<u64, String> {
+    u64::try_from(value).map_err(|_| format!("{value} is not an id"))
+}
+
+/// GameBanana's search for `query`, or the most downloaded when it is empty; 1-based `page`.
+/// `{"mods": [{"id", "name", "author", "category", "version", "thumbnail", "likes", "views",
+/// "updated"}], "total": n, "complete": bool}`, mods rated for adults left out.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_jr_brian_faceship_mods_FrontBridge_gbSearch<'a>(mut env: JNIEnv<'a>, _class: JClass<'a>, query: JString<'a>, page: jint) -> jstring {
+    call(&mut env, [&query], |[query]| answer(gb::search(&query, u32::try_from(page).unwrap_or(1))))
+}
+
+/// A mod's page: `{"id", "name", ..., "summary", "description", "screenshots": [{"small",
+/// "large", "caption"}], "files": [{"id", "name", "size", "md5", "format", "installable",
+/// "blocker"}], "elsewhere", "pageUrl"}`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_jr_brian_faceship_mods_FrontBridge_gbDetails<'a>(mut env: JNIEnv<'a>, _class: JClass<'a>, mod_id: jlong) -> jstring {
+    call(&mut env, [], |[]| answer(id(mod_id).and_then(gb::details)))
+}
+
+/// Blocks until file `file_id` of mod `mod_id` is in `dest_dir`, checked: `{"path": "..."}`.
+/// Followed with `gbProgress(job_id)`, stopped with `gbCancel(job_id)`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_jr_brian_faceship_mods_FrontBridge_gbDownload<'a>(
+    mut env: JNIEnv<'a>,
+    _class: JClass<'a>,
+    job_id: jlong,
+    mod_id: jlong,
+    file_id: jlong,
+    dest_dir: JString<'a>,
+) -> jstring {
+    call(&mut env, [&dest_dir], |[dir]| {
+        answer(id(mod_id).and_then(|m| id(file_id).and_then(|f| gb::download(job_id, m, f, Path::new(&dir)))))
+    })
+}
+
+/// `{"done": bytes, "total": bytes}`
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_jr_brian_faceship_mods_FrontBridge_gbProgress<'a>(mut env: JNIEnv<'a>, _class: JClass<'a>, job_id: jlong) -> jstring {
+    call(&mut env, [], |[]| gb::progress(job_id))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_jr_brian_faceship_mods_FrontBridge_gbCancel<'a>(_env: JNIEnv<'a>, _class: JClass<'a>, job_id: jlong) {
+    let _ = catch_unwind(|| gb::cancel(job_id));
 }

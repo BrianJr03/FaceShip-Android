@@ -4,7 +4,7 @@ edition = "2024"
 version = "0.1.0"
 license = "GPL-3.0-or-later"
 publish = false
-description = "The Android app's mods over JNI: the mods folder, the enabled list in settings.toml, and zip installs"
+description = "The Android app's mods over JNI: the mods folder, the enabled list in settings.toml, zip installs, and GameBanana"
 
 # Fork-only: not a member of the root workspace, which is upstream's.
 [workspace]
@@ -21,6 +21,10 @@ serde_json = "1"
 # As the launcher's: mod_install.rs is compiled from launcher/src. In the root workspace another
 # crate picks flate2's backend (zlib-rs); here zip picks it.
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+# As the launcher's, for gamebanana.rs (also compiled from launcher/src): rustls on aws-lc-rs with
+# Mozilla's roots built in (webpki-roots). No OpenSSL, and Android's certificate store is not read.
+ureq = "3"
+md-5 = "0.10"
 
 [profile.release]
 lto = true

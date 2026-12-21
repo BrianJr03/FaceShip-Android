@@ -1,0 +1,23 @@
+package jr.brian.faceship.mods
+
+import kotlinx.coroutines.flow.Flow
+
+/**
+ * GameBanana's Super Mario Galaxy 2 mods, through the desktop launcher's own code on the Rust
+ * side: mods rated for adults are left out, and files are downloaded from GameBanana's hosts
+ * only, MD5 checked. Every call runs off the main thread and reports failure as a [Result] (a
+ * [ModBridgeException] carries the Rust side's English message).
+ */
+interface GameBananaRepository {
+
+    /** A page (1-based) of what GameBanana finds for [query]; the most downloaded when blank. */
+    suspend fun search(query: String = "", page: Int = 1): Result<GbPage>
+
+    suspend fun details(modId: Long): Result<GbModDetails>
+
+    /**
+     * Downloads [file] of mod [modId] and installs it as mods named after [displayName]. Only
+     * [GbFile.installable] files (zips). Cancelling the collection stops the download.
+     */
+    fun install(modId: Long, file: GbFile, displayName: String): Flow<GbInstallState>
+}
