@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Sample text for browse @Previews only. -->
+<resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="UnusedResources">
+    <string name="preview_gb_author">StarFan</string>
+    <string name="preview_gb_category">Textures</string>
+    <string name="preview_gb_category_files">Game files</string>
+    <string name="preview_gb_category_maps">Maps</string>
+    <string name="preview_gb_category_skins">Skins</string>
+    <string name="preview_gb_description">Makes every Star Bit sparkle a little more. Works with the HD pack.</string>
+    <string name="preview_gb_file_zip">shiny_stars.zip</string>
+    <string name="preview_gb_file_archived">shiny_stars_beta.zip</string>
+    <string name="preview_gb_query">stars</string>
+    <string name="preview_gb_install_error">The download stopped partway through. Check the connection and try again.</string>
+</resources>

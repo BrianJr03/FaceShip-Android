@@ -1,0 +1,80 @@
+<resources>
+    <string name="app_name">FaceShip</string>
+    <string name="home_play">Play</string>
+
+    <string name="status_info">Info</string>
+    <string name="status_warning">Warning</string>
+    <string name="status_error">Error</string>
+
+    <string name="action_ok">OK</string>
+    <string name="action_try_again">Try again</string>
+    <!-- The reason in a "Couldn't ...: %1$s" message when the failure gave none. -->
+    <string name="error_reason_unknown">something went wrong</string>
+
+    <string name="home_setup_title">Game files not found</string>
+    <string name="home_setup_message">Three ways, all from your own disc: import the game bundle you made on your computer (easiest), extract your disc image here and then import the game library, or copy the extracted files over USB to the folder below.</string>
+    <string name="setup_game_files">Game files</string>
+    <string name="setup_hd_pack">HD pack (optional)</string>
+    <string name="setup_driver">Driver package (optional)</string>
+    <string name="setup_found">Found</string>
+    <string name="setup_missing">Missing</string>
+    <string name="setup_not_added">Not added</string>
+    <string name="setup_unreadable">Can\'t read</string>
+    <string name="home_setup_check">Check again</string>
+    <string name="home_set_up_game">Set up the game</string>
+    <string name="home_setup_library_title">Game library needed</string>
+    <string name="home_setup_library_message">Play needs the game library, built on your computer from your own disc. FaceShip doesn\'t come with any part of the game.</string>
+    <string name="setup_game_library">Game library</string>
+    <string name="setup_library_bundled">Built in</string>
+    <string name="setup_unusable">Can\'t be used</string>
+    <string name="setup_library_missing_detail">Built from your own disc. FaceShip doesn\'t include it.</string>
+    <string name="setup_library_not_readable">The library file can\'t be read.</string>
+    <string name="setup_library_not_elf">This file isn\'t a game library.</string>
+    <string name="setup_library_not_64_bit">This library is 32-bit. FaceShip needs a 64-bit arm64 build.</string>
+    <string name="setup_library_wrong_architecture">This library is for another kind of processor. FaceShip needs an arm64 build.</string>
+    <string name="setup_library_no_sdl_main">This library has no SDL_main, so it isn\'t the game. Build it with android/build-game.sh.</string>
+    <string name="setup_library_mismatch">Built for a different version of FaceShip Android. Rebuild it with android/build-game.sh from this version.</string>
+    <string name="setup_library_link_failed">This library didn\'t load last time. Build it again and import the new one.</string>
+    <string name="library_how_to">Build libmain.so on your computer from your own disc with android/build-game.sh (see Setup in the README). Then import it here, or copy it to %1$s and press Check again.</string>
+    <string name="library_import">Import library file only</string>
+    <string name="library_remove">Remove game library</string>
+    <string name="library_confirm_remove">Press again to remove</string>
+    <string name="library_cancel">Cancel</string>
+    <string name="library_copying">Copying the game library: %1$s of %2$s</string>
+    <string name="library_copying_unknown">Copying the game library: %1$s</string>
+    <string name="library_imported">Done: the game library is in place.</string>
+    <string name="library_removed">Removed: your game library is gone from this device.</string>
+    <string name="library_canceled">Canceled: the game library was left as it was.</string>
+    <string name="library_remove_failed">Not removed: the game library couldn\'t be deleted.</string>
+    <string name="library_failed">Not imported. %1$s</string>
+    <string name="library_cant_read">The file couldn\'t be read.</string>
+    <string name="library_too_large">The file is over 512 MB, far bigger than a game library.</string>
+    <string name="library_cant_save">It couldn\'t be saved. Check that there is free space.</string>
+
+    <string name="mods_on_title">On</string>
+    <string name="mods_on_hint">Mods load top to bottom. Where two change the same file, the higher one wins.</string>
+    <string name="mods_off_title">Off</string>
+    <string name="mods_load_order">Load order %1$d</string>
+
+    <string name="mods_import">Import a mod</string>
+    <string name="mods_importing">Installing the mod…</string>
+
+
+    <string name="mods_installed_title">Installed, turned off</string>
+    <string name="mods_installed_one">%1$s is in your mods and off for now.</string>
+    <plurals name="mods_installed_many">
+        <item quantity="one">%1$d mod is in your mods and off for now.</item>
+        <item quantity="other">%1$d mods are in your mods and off for now.</item>
+    </plurals>
+    <string name="mods_installed_turn_on">Turn on</string>
+    <string name="mods_installed_not_now">Not now</string>
+    <string name="mods_import_failed">Couldn\'t install the mod: %1$s</string>
+    <string name="mods_import_empty">That archive has no mods in it.</string>
+    <string name="mods_save_failed">Couldn\'t save which mods are on: %1$s</string>
+    <string name="mods_load_failed">Couldn\'t read the mods: %1$s</string>
+
+    <string name="bottom_mod_no_xmls">No Riivolution XML files found</string>
+    <string name="bottom_summary_none_installed">No mods yet. Import one, or find one in Discover.</string>
+    <string name="bottom_setup_copy_to">Copy the game files to</string>
+    <string name="bottom_setup_how_to">On the top screen, import the game bundle you made on your computer, or extract your disc image here and then import the game library. Or copy the extracted files over USB, then press Check again on the top screen.</string>
+</resources>

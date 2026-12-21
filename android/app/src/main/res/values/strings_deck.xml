@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The bottom screen's control deck and the top screen's showcase that follows its tab. -->
+    <string name="deck_tab_loadout">Loadout</string>
+    <string name="deck_tab_discover">Discover</string>
+    <string name="deck_tab_settings">Settings</string>
+    <string name="deck_hint_previous">L1</string>
+    <string name="deck_hint_next">R1</string>
+    <string name="deck_hint_previous_description">L1 for the previous tab</string>
+    <string name="deck_hint_next_description">R1 for the next tab</string>
+    <string name="deck_play_no_mods">Play (no mods)</string>
+    <plurals name="deck_play_mods">
+        <item quantity="one">Play (%1$d mod)</item>
+        <item quantity="other">Play (%1$d mods)</item>
+    </plurals>
+</resources>

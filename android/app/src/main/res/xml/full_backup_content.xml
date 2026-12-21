@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Same set as data_extraction_rules.xml, for backup paths that still read the old format. -->
+<full-backup-content>
+    <include domain="sharedpref" path="settings.xml" />
+    <include domain="sharedpref" path="loadouts.xml" />
+</full-backup-content>

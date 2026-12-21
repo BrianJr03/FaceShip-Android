@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Sample text for safe mode @Previews only. -->
+<resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="UnusedResources">
+    <string name="preview_crash_report">FaceShip crash report\n\nWhat happened: a panic in host code\n  the guest touched memory outside the console\'s\n\nThread: main\nr1  8063a5c0  r2  806c7ee0  r3  00000000\n\nLast lines of the log:\n[mods] applied: Shiny Stars</string>
+</resources>
