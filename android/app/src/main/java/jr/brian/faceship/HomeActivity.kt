@@ -2,16 +2,21 @@ package jr.brian.faceship
 
 import android.content.Intent
 import android.os.Bundle
+import android.util.Log
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.runtime.CompositionLocalProvider
 import dagger.hilt.android.AndroidEntryPoint
 import jr.brian.faceship.dual.BottomScreenController
 import jr.brian.faceship.dual.BottomScreenRoute
 import jr.brian.faceship.home.HomeRoute
 import jr.brian.faceship.home.ModsViewModel
 import jr.brian.faceship.safemode.SafeModeViewModel
+import jr.brian.faceship.ui.focus.ActivationFallback
+import jr.brian.faceship.ui.focus.LocalActivationFallback
 import jr.brian.faceship.ui.theme.FsTheme
 
 /** The launcher. Lives in the main process and never loads the game's libraries. */
@@ -20,13 +25,24 @@ class HomeActivity : ComponentActivity() {
 
     private val mods: ModsViewModel by viewModels()
     private val safeMode: SafeModeViewModel by viewModels()
+    private val activationFallback = ActivationFallback()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            FsTheme {
-                HomeRoute(viewModel = mods, safeMode = safeMode, onPlay = ::startGame)
+            CompositionLocalProvider(LocalActivationFallback provides activationFallback) {
+                FsTheme {
+                    HomeRoute(viewModel = mods, safeMode = safeMode, onPlay = ::startGame)
+                }
+            }
+        }
+        // Runs after the views and this activity passed on a key.
+        window.decorView.addOnUnhandledKeyEventListener { _, event ->
+            activationFallback.onUnhandledKey(event).also { used ->
+                if (used && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    Log.i(TAG, "key ${event.keyCode} missed Compose; activated the focused control")
+                }
             }
         }
         lifecycle.addObserver(
@@ -54,6 +70,8 @@ class HomeActivity : ComponentActivity() {
     }
 
     private companion object {
+        const val TAG = "HomeActivity"
+
         /** adb: am start -n jr.brian.faceship/.HomeActivity --ez autostart true */
         const val EXTRA_AUTOSTART = "autostart"
 

@@ -1,5 +1,6 @@
 package jr.brian.faceship.home
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -10,12 +11,22 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import jr.brian.faceship.R
 import jr.brian.faceship.safemode.LastCrash
@@ -53,6 +64,7 @@ fun LazyListScope.crashBannerItem(
             modsOn = mods.any { it.enabled },
             canPlay = canPlay,
             turnOffMod = modToTurnOff(safeMode.lastEnabledMod, mods),
+            reportOpen = safeMode.report != null,
             onIntent = onIntent,
             modifier = Modifier.selectOnFocus(null, onModsIntent),
         )
@@ -91,9 +103,34 @@ fun SafeModeEffects(
 }
 
 /**
- * The last run crashed: play once without mods (while any are on and the game can start), turn off the last mod turned
- * on (while known and on), read the report (when the game wrote one), or dismiss. The first
- * action takes focus when the banner shows.
+ * The banner's actions in order: play once without mods (while any are on and the game can
+ * start), turn off the last mod turned on (while known and on), read the report (when the game
+ * wrote one), then dismiss, always last.
+ */
+fun crashBannerActions(
+    modsOn: Boolean,
+    canPlay: Boolean,
+    turnOffMod: String?,
+    hasReport: Boolean,
+): List<CrashAction> = buildList {
+    if (modsOn && canPlay) add(CrashAction(R.string.safe_mode_play_without_mods, SafeModeIntent.Play(noMods = true)))
+    if (turnOffMod != null) add(CrashAction(R.string.safe_mode_turn_off, SafeModeIntent.TurnOffMod(turnOffMod), turnOffMod))
+    if (hasReport) add(CrashAction(R.string.safe_mode_view_report, SafeModeIntent.ViewReport))
+    add(CrashAction(R.string.safe_mode_dismiss, SafeModeIntent.Dismiss))
+}
+
+/** One banner button: its label (with [labelArg] when the label names a mod) and what it does. */
+data class CrashAction(
+    @param:StringRes val labelRes: Int,
+    val intent: SafeModeIntent,
+    val labelArg: String? = null,
+)
+
+/**
+ * The last run crashed: the [crashBannerActions], which wrap onto more lines when they don't fit.
+ * The first action takes focus when the banner shows, and View crash report takes it back when
+ * the report closes. Left and right move along the actions and stop at the ends; up and down
+ * leave the banner from whichever line focus is on.
  */
 @Composable
 fun CrashBanner(
@@ -103,42 +140,87 @@ fun CrashBanner(
     onIntent: (SafeModeIntent) -> Unit,
     modifier: Modifier = Modifier,
     canPlay: Boolean = true,
+    reportOpen: Boolean = false,
 ) {
-    val actions = buildList {
-        if (modsOn && canPlay) add(stringResource(R.string.safe_mode_play_without_mods) to SafeModeIntent.Play(noMods = true))
-        if (turnOffMod != null) add(stringResource(R.string.safe_mode_turn_off, turnOffMod) to SafeModeIntent.TurnOffMod(turnOffMod))
-        if (crash.reportName != null) add(stringResource(R.string.safe_mode_view_report) to SafeModeIntent.ViewReport)
-        add(stringResource(R.string.safe_mode_dismiss) to SafeModeIntent.Dismiss)
-    }
+    val actions = crashBannerActions(modsOn, canPlay, turnOffMod, hasReport = crash.reportName != null)
     val message = when {
         turnOffMod != null -> stringResource(R.string.safe_mode_message_last_mod, turnOffMod)
         modsOn -> stringResource(R.string.safe_mode_message_mods)
         else -> stringResource(R.string.safe_mode_message_no_mods)
     }
-    val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focus.requestFocus() }
+    val requesters = remember(actions.size) { List(actions.size) { FocusRequester() } }
+    LaunchedEffect(Unit) { requesters.first().requestFocus() }
+    ReportClosedFocus(reportOpen = reportOpen, target = requesters.getOrNull(actions.indexOfFirst { it.intent == SafeModeIntent.ViewReport }))
     StatusBanner(
         tone = StatusTone.Error,
         title = stringResource(R.string.safe_mode_title),
         message = message,
         modifier = modifier,
         action = {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(FsTheme.spacing.md),
-                verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.md),
-            ) {
-                actions.forEachIndexed { i, (label, intent) ->
-                    val first = i == 0
-                    FsButton(
-                        text = label,
-                        onClick = { onIntent(intent) },
-                        style = if (first) FsButtonStyle.Primary else FsButtonStyle.Secondary,
-                        modifier = (if (first) Modifier.focusRequester(focus) else Modifier).bringIntoViewOnFocus(),
-                    )
-                }
-            }
+            CrashBannerActions(actions = actions, requesters = requesters, onIntent = onIntent)
         },
     )
+}
+
+@Composable
+private fun CrashBannerActions(
+    actions: List<CrashAction>,
+    requesters: List<FocusRequester>,
+    onIntent: (SafeModeIntent) -> Unit,
+) {
+    val focusManager = LocalFocusManager.current
+    var focused by remember { mutableIntStateOf(0) }
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(FsTheme.spacing.md),
+        verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.md),
+        modifier = Modifier.onPreviewKeyEvent { event ->
+            if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+            // Search from the top or bottom line, so a wrapped line is never the next stop.
+            val (from, direction) = when (event.key) {
+                Key.DirectionUp -> requesters.first() to FocusDirection.Up
+                Key.DirectionDown -> requesters.last() to FocusDirection.Down
+                else -> return@onPreviewKeyEvent false
+            }
+            val current = requesters.getOrNull(focused)
+            from.requestFocus()
+            if (!focusManager.moveFocus(direction)) current?.requestFocus()
+            true
+        },
+    ) {
+        actions.forEachIndexed { i, action ->
+            FsButton(
+                text = if (action.labelArg != null) {
+                    stringResource(action.labelRes, action.labelArg)
+                } else {
+                    stringResource(action.labelRes)
+                },
+                onClick = { onIntent(action.intent) },
+                style = if (i == 0) FsButtonStyle.Primary else FsButtonStyle.Secondary,
+                modifier = Modifier
+                    .focusRequester(requesters[i])
+                    .focusProperties {
+                        left = requesters.getOrNull(i - 1) ?: FocusRequester.Cancel
+                        right = requesters.getOrNull(i + 1) ?: FocusRequester.Cancel
+                    }
+                    .onFocusChanged { if (it.isFocused) focused = i }
+                    .bringIntoViewOnFocus(),
+            )
+        }
+    }
+}
+
+/** Focus back on [target] (View crash report) once the report over the screen closes. */
+@Composable
+private fun ReportClosedFocus(reportOpen: Boolean, target: FocusRequester?) {
+    var wasOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(reportOpen) {
+        if (reportOpen) {
+            wasOpen = true
+        } else if (wasOpen) {
+            wasOpen = false
+            target?.requestFocus()
+        }
+    }
 }
 
 @FsPreviews

@@ -46,7 +46,16 @@
     <string name="bottom_mod_xmls">Riivolution files</string>
     <string name="bottom_mod_no_xmls">No Riivolution XML files found</string>
     <string name="bottom_summary_title">Your mods</string>
-    <plurals name="bottom_summary_on">
+    <string name="bottom_summary_none_installed">No mods yet. Import one on the top screen.</string>
+    <plurals name="bottom_summary_all_on">
+        <item quantity="one">Your mod is on</item>
+        <item quantity="other">All %1$d mods are on</item>
+    </plurals>
+    <plurals name="bottom_summary_all_off">
+        <item quantity="one">Your mod is off</item>
+        <item quantity="other">All %1$d mods are off</item>
+    </plurals>
+    <plurals name="bottom_summary_some_on">
         <item quantity="one">%1$d of %2$d mods is on</item>
         <item quantity="other">%1$d of %2$d mods are on</item>
     </plurals>

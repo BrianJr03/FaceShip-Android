@@ -129,10 +129,9 @@ fun HomeSummary(state: ModsUiState, modifier: Modifier = Modifier) {
     DetailsColumn(modifier = modifier) {
         DetailsTitle(stringResource(R.string.bottom_summary_title))
         if (!state.loading) {
-            val on = state.mods.count { it.enabled }
             Text(
                 text = if (state.gameFilesPresent) {
-                    pluralStringResource(R.plurals.bottom_summary_on, on, on, state.mods.size)
+                    modsSummaryText(modsSummary(on = state.mods.count { it.enabled }, total = state.mods.size))
                 } else {
                     stringResource(R.string.bottom_summary_no_game)
                 },
@@ -170,6 +169,29 @@ private fun DetailsTitle(text: String) {
         color = FsTheme.colors.textPrimary,
         modifier = Modifier.semantics { heading() },
     )
+}
+
+/** How many of the installed mods are on, worded for none installed, all, none or some on. */
+sealed interface ModsSummary {
+    data object NoneInstalled : ModsSummary
+    data class AllOn(val total: Int) : ModsSummary
+    data class AllOff(val total: Int) : ModsSummary
+    data class SomeOn(val on: Int, val total: Int) : ModsSummary
+}
+
+fun modsSummary(on: Int, total: Int): ModsSummary = when {
+    total <= 0 -> ModsSummary.NoneInstalled
+    on >= total -> ModsSummary.AllOn(total)
+    on <= 0 -> ModsSummary.AllOff(total)
+    else -> ModsSummary.SomeOn(on, total)
+}
+
+@Composable
+private fun modsSummaryText(summary: ModsSummary): String = when (summary) {
+    ModsSummary.NoneInstalled -> stringResource(R.string.bottom_summary_none_installed)
+    is ModsSummary.AllOn -> pluralStringResource(R.plurals.bottom_summary_all_on, summary.total, summary.total)
+    is ModsSummary.AllOff -> pluralStringResource(R.plurals.bottom_summary_all_off, summary.total, summary.total)
+    is ModsSummary.SomeOn -> pluralStringResource(R.plurals.bottom_summary_some_on, summary.on, summary.on, summary.total)
 }
 
 @FsPreviews

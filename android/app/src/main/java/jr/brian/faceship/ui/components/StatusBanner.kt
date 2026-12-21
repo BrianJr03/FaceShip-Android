@@ -5,23 +5,22 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.LayoutDirection
 import jr.brian.faceship.R
 import jr.brian.faceship.ui.theme.FsColors
 import jr.brian.faceship.ui.theme.FsPreviews
@@ -55,37 +54,35 @@ fun StatusBanner(
     val colors = FsTheme.colors
     val spacing = FsTheme.spacing
     val toneColor = colors.color(tone)
-    Row(
+    // The tone bar is drawn, not laid out: an intrinsic-height Row under-measures a wrapping
+    // action row (FlowRow sizes lines by min intrinsic widths) and clipped its second line.
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .height(IntrinsicSize.Min)
             .clip(FsTheme.shapes.medium)
             .background(colors.toneContainer(toneColor))
-            .semantics { liveRegion = LiveRegionMode.Polite },
-    ) {
-        Box(
-            modifier = Modifier
-                .width(spacing.xs)
-                .fillMaxHeight()
-                .background(toneColor),
-        )
-        Column(
-            modifier = Modifier.padding(spacing.lg),
-            verticalArrangement = Arrangement.spacedBy(spacing.xs),
-        ) {
-            Text(
-                text = stringResource(tone.labelRes),
-                style = FsTheme.typography.label,
-                color = toneColor,
-            )
-            if (title != null) {
-                Text(text = title, style = FsTheme.typography.body, color = colors.textPrimary)
+            .drawBehind {
+                val bar = spacing.xs.toPx()
+                val x = if (layoutDirection == LayoutDirection.Ltr) 0f else size.width - bar
+                drawRect(toneColor, topLeft = Offset(x, 0f), size = Size(bar, size.height))
             }
-            Text(text = message, style = FsTheme.typography.body, color = colors.textSecondary)
-            if (action != null) {
-                Box(modifier = Modifier.padding(top = spacing.sm), contentAlignment = Alignment.CenterStart) {
-                    action()
-                }
+            .padding(start = spacing.xs)
+            .padding(spacing.lg)
+            .semantics { liveRegion = LiveRegionMode.Polite },
+        verticalArrangement = Arrangement.spacedBy(spacing.xs),
+    ) {
+        Text(
+            text = stringResource(tone.labelRes),
+            style = FsTheme.typography.label,
+            color = toneColor,
+        )
+        if (title != null) {
+            Text(text = title, style = FsTheme.typography.body, color = colors.textPrimary)
+        }
+        Text(text = message, style = FsTheme.typography.body, color = colors.textSecondary)
+        if (action != null) {
+            Box(modifier = Modifier.padding(top = spacing.sm), contentAlignment = Alignment.CenterStart) {
+                action()
             }
         }
     }
