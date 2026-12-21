@@ -174,70 +174,97 @@ fn fs_moved(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     // out: what is just beside a thing there has some of its colour. And the nearest as wide here.
     let there = vec2<i32>(floor(was * scale));
     var nearest_then = 2.0;
-    var nearest_wide = nearest;
-    // (Whether a particle's solid part was at one of the nine there; and how many of nine places
-    // further apart it covers, there and here: see `PARTICLE_LARGE`.)
+    // (Whether a particle's solid part was at one of the nine there.)
     var particle_there = false;
-    var particles_then = 0;
-    var particles_now = 0;
-    let reach = max(1, i32(round(moved.drawn.y / PARTICLE_REACH)));
     for (var i = 0; i < 18; i++) {
         let d = vec2<i32>(i % 3 - 1, (i % 9) / 3 - 1) * select(1, 2, i >= 9);
         nearest_then = min(nearest_then, textureLoad(last_depth, clamp(there + d, vec2<i32>(0), end), 0));
         if (i < 9) {
             particle_there = particle_there || textureLoad(last_mask, clamp(there + d, vec2<i32>(0), end), 0).x > PARTICLE;
-            particles_then += i32(textureLoad(last_mask, clamp(there + d * reach, vec2<i32>(0), end), 0).x > PARTICLE);
-            particles_now += i32(textureLoad(mask, clamp(middle + d * reach, vec2<i32>(0), end), 0).x > PARTICLE);
-        }
-        if (i >= 9) {
-            nearest_wide = min(nearest_wide, textureLoad(depth, clamp(middle + d, vec2<i32>(0), end), 0));
         }
     }
     let now = distance_of(nearest);
     let then = distance_of(nearest_then);
-    // (How much further the surface is a pixel on, each way the less of both sides.)
-    var slant = 0.0;
-    for (var i = 0; i < 2; i++) {
-        let d = select(vec2<i32>(0, 1), vec2<i32>(1, 0), i == 0);
-        let before = distance_of(textureLoad(depth, clamp(mover - d, vec2<i32>(0), end), 0));
-        let after = distance_of(textureLoad(depth, clamp(mover + d, vec2<i32>(0), end), 0));
-        slant += min(abs(before - now), abs(after - now));
+    // It was another thing, where it was as far off as it is now, or as far as it was if it has
+    // come nearer or gone further since, which its size then tells (`larger_then`), or between:
+    // with the camera going fast by something near (round Bowser's lava tower on its lift), all it
+    // passed was nearer or further by more than `SAME_DEPTH` in a picture's time and so taken for
+    // another thing, and the picture between two upscaled ones was the one drawn nearly all over,
+    // coarse and in the game's own light, in two pictures of three. (Where this one stands still,
+    // what was there has to have moved off as well: beside the edge of a thing that stands still
+    // too, all is as it was, and the last picture's smooth edge stays.) Most of a picture is one
+    // thing, as it was, and what tells it is read only where it can be otherwise: the size cannot
+    // take it further off than it was, whatever it is, and the slant only adds to how far it may
+    // be; and the wide depth is read last.
+    let near_most = SAME_DEPTH * min(now, then);
+    var another = false;
+    if (abs(now - then) > near_most) {
+        let size_then = larger_then(mover, came * scale, end);
+        let off = max(min(now, now / size_then) - then, then - max(now, now / size_then));
+        if (off > near_most) {
+            // (How much further the surface is a pixel on, each way the less of both sides.)
+            var slant = 0.0;
+            for (var i = 0; i < 2; i++) {
+                let d = select(vec2<i32>(0, 1), vec2<i32>(1, 0), i == 0);
+                let before = distance_of(textureLoad(depth, clamp(mover - d, vec2<i32>(0), end), 0));
+                let after = distance_of(textureLoad(depth, clamp(mover + d, vec2<i32>(0), end), 0));
+                slant += min(abs(before - now), abs(after - now));
+            }
+            let give = near_most + 3.0 * min(slant, 0.1 * now);
+            if (off > give) {
+                if (any(abs(came) > vec2<f32>(0.5))) {
+                    another = true;
+                } else {
+                    // And the nearest as wide here.
+                    var nearest_wide = nearest;
+                    for (var i = 9; i < 18; i++) {
+                        let d = vec2<i32>(i % 3 - 1, (i % 9) / 3 - 1) * 2;
+                        nearest_wide = min(nearest_wide, textureLoad(depth, clamp(middle + d, vec2<i32>(0), end), 0));
+                    }
+                    let wide = distance_of(nearest_wide);
+                    let off_wide = max(min(wide, wide / size_then) - then, then - max(wide, wide / size_then));
+                    another = off_wide > SAME_DEPTH * min(wide, then) + 3.0 * min(slant, 0.1 * now);
+                }
+            }
+        }
     }
-    // It was another thing. (Where this one stands still, what was there has to have moved off as
-    // well: beside the edge of a thing that stands still too, all is as it was, and the last
-    // picture's smooth edge stays.)
-    let wide = distance_of(nearest_wide);
-    let give = SAME_DEPTH * min(now, then) + 3.0 * min(slant, 0.1 * now);
-    // As far off as it is now, or as far as it was if it has come nearer or gone further since,
-    // which its size then tells (`larger_then`), or between: with the camera going fast by
-    // something near (round Bowser's lava tower on its lift), all it passed was nearer or further
-    // by more than `SAME_DEPTH` in a picture's time and so taken for another thing, and the
-    // picture between two upscaled ones was the one drawn nearly all over, coarse and in the
-    // game's own light, in two pictures of three.
-    let size_then = larger_then(mover, came * scale, end);
-    let off = max(min(now, now / size_then) - then, then - max(now, now / size_then));
-    let off_wide = max(min(wide, wide / size_then) - then, then - max(wide, wide / size_then));
-    let another = off > give && (any(abs(came) > vec2<f32>(0.5)) || off_wide > SAME_DEPTH * min(wide, then) + 3.0 * min(slant, 0.1 * now));
     // From outside the picture, or a thing the last one does not have: there is only this one, as
     // it is drawn. (A particle over a thing that jumped has its mark, not the jump's: it goes as
     // particles do.)
-    // A particle is here, or was there in the last picture, where it is a large one: a drop of
-    // lava, a fireball. A spark's bright middle is a few pixels with a faint glow round it that
-    // stays with what it is over (`PARTICLE_SHOWS` in the uber shader), and so the spark stays
-    // with it too, until the upscaler's next picture: taken out of the last picture, it left a
-    // dark hole in the middle of its own glow, and put in from the picture drawn, a hard square.
-    let particle_then = particle_there && particles_then >= PARTICLE_LARGE;
-    let particle_now = textureLoad(mask, middle, 0).x > PARTICLE && particles_now >= PARTICLE_LARGE;
     let jumped = textureLoad(mask, mover, 0).x;
     let uv = clamp(at * scale, vec2<f32>(0.5), moved.drawn - 0.5) / vec2<f32>(textureDimensions(picture));
     if (any(was < vec2<f32>(0.0)) || any(was > moved.shown) || another || (jumped > JUMPED && jumped <= PARTICLE)) {
         return vec4<f32>(textureSampleLevel(picture, smp, uv, 0.0).rgb, 1.0);
     }
-    // A particle this one or the last one has there (this one's is looked for here, not at
-    // `mover`: a particle writes no depth, and the nearest of the nine is any of them): there is
-    // only this picture, as it is drawn.
-    if (particle_then || particle_now) {
+    // A particle is here, or was there in the last picture, where it is a large one: a drop of
+    // lava, a fireball (at least `PARTICLE_LARGE` of nine places, each `reach` pixels from the
+    // next, are a particle's). A spark's bright middle is a few pixels with a faint glow round it
+    // that stays with what it is over (`PARTICLE_SHOWS` in the uber shader), and so the spark
+    // stays with it too, until the upscaler's next picture: taken out of the last picture, it left
+    // a dark hole in the middle of its own glow, and put in from the picture drawn, a hard
+    // square. (This one's is looked for here, not at `mover`: a particle writes no depth, and the
+    // nearest of the nine is any of them.) Where there is one, there is only this picture, as it
+    // is drawn. The places are counted only where a particle is: most of a picture has none.
+    let reach = max(1, i32(round(moved.drawn.y / PARTICLE_REACH)));
+    var particles = 0;
+    if (particle_there) {
+        for (var i = 0; i < 9; i++) {
+            let d = vec2<i32>(i % 3 - 1, i / 3 - 1);
+            particles += i32(textureLoad(last_mask, clamp(there + d * reach, vec2<i32>(0), end), 0).x > PARTICLE);
+        }
+    }
+    if (particles >= PARTICLE_LARGE) {
         return vec4<f32>(textureSampleLevel(picture, smp, uv, 0.0).rgb, 1.0);
+    }
+    if (textureLoad(mask, middle, 0).x > PARTICLE) {
+        particles = 0;
+        for (var i = 0; i < 9; i++) {
+            let d = vec2<i32>(i % 3 - 1, i / 3 - 1);
+            particles += i32(textureLoad(mask, clamp(middle + d * reach, vec2<i32>(0), end), 0).x > PARTICLE);
+        }
+        if (particles >= PARTICLE_LARGE) {
+            return vec4<f32>(textureSampleLevel(picture, smp, uv, 0.0).rgb, 1.0);
+        }
     }
     var color: vec3<f32>;
     if (all(abs(came) < vec2<f32>(0.02))) {
@@ -245,9 +272,21 @@ fn fs_moved(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     } else {
         color = last_at(was);
     }
+    if (moved.relit != 0.0) {
+        // (Drawn in another light, and grainy with it, the colours drawn say nothing of what
+        // these are to be: the last picture is not held to them. What has changed since stays as
+        // it was until the upscaler's next picture, the game's next frame.)
+        return vec4<f32>(color, 1.0);
+    }
     let room = (high - low) * DETAIL_SHARE + moved.detail;
     let below = low - room - (low2 - low) * POINT_SHARE;
     let above = high + room + (high - high2) * POINT_SHARE;
+    // Held to the colours drawn only where it lies beyond them: where it does not, holding it
+    // changes nothing, and what has changed round it is not looked at.
+    let held_to = clamp(color, below, above);
+    if (all(held_to == color)) {
+        return vec4<f32>(color, 1.0);
+    }
     // How much has changed round it since the last was drawn.
     var sum_then = vec3<f32>(0.0);
     for (var i = 0; i < 9; i++) {
@@ -256,11 +295,5 @@ fn fs_moved(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let change = abs(sum - sum_then) / 9.0;
     let changed = (high - low) * CHANGED + moved.detail * 0.5;
     let held = smoothstep(changed, 2.0 * changed, change);
-    if (moved.relit != 0.0) {
-        // (Drawn in another light, and grainy with it, the colours drawn say nothing of what
-        // these are to be: the last picture is not held to them. What has changed since stays as
-        // it was until the upscaler's next picture, the game's next frame.)
-        return vec4<f32>(color, 1.0);
-    }
-    return vec4<f32>(mix(color, clamp(color, below, above), held), 1.0);
+    return vec4<f32>(mix(color, held_to, held), 1.0);
 }

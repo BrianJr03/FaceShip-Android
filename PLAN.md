@@ -2631,7 +2631,15 @@ With no upscaler the default picture is drawn as before.
   pixels round a shown one, the last picture read there through a Catmull-Rom filter, and the colour
   kept near those drawn now, so what has changed is not a ghost; what has come into sight is told by
   the last picture's depth (eighth pass). That takes
-  0.05 ms or less. Motion vectors are from the kit's last picture then, not from the last one shown
+  0.05 ms or less (an RTX 5090 at 1080p; 0.23 ms for 3424x1346 on a Radeon RX 7900 XT, the card of the
+  hub's pictures between on 17 December). By 20 December the pass read twice as many places a pixel
+  (particles, what has changed since, the size then: 0.50 ms there, a fifth of the card's time of
+  every picture shown between), because it asked for all of them at every pixel. Now what each tells is
+  read only where it can matter (the particles' places where a particle is, the wide depth and the
+  slant where the depth is far enough off to be another thing, what has changed round it where the
+  colour is past those drawn): the same pictures, to the bit, and 0.30 ms (hub, path tracing off,
+  `SB4_UPSCALE_TIMER`; the card reads textures at about a fetch a clock, so the pass costs what it
+  fetches). Motion vectors are from the kit's last picture then, not from the last one shown
   (`Renderer::upscaled_last`), for its own next picture too, and a picture between has no jitter.
   Where each picture is far enough from the one before (a frame cap, vsync, interpolation off) the
   kit makes them all, as it does while frames are dumped; `SB4_UPSCALE_EVERY=<n>` has every nth
