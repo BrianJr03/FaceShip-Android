@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -45,7 +47,6 @@ import jr.brian.faceship.settings.SettingsUiState
 import jr.brian.faceship.settings.SettingsViewModel
 import jr.brian.faceship.ui.components.EmptyState
 import jr.brian.faceship.ui.components.NebulaBackground
-import jr.brian.faceship.ui.system.safeDrawingAboveGestures
 import jr.brian.faceship.ui.theme.FsDeckPreviews
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsRailPreviews
@@ -100,7 +101,9 @@ fun ControlDeckRoute(
  * loadout name or a Discover search is typed ([typing]) the row steps aside, so the field and the
  * whole keyboard fit. Touch only on the bottom screen; as the single screen's [rail] it is narrower,
  * its controls also take gamepad focus, and it has no Import and Play row (the showcase beside it
- * has Play): panels take the full height and Import is the Loadout list's last row.
+ * has Play): panels take the full height and Import is the Loadout list's last row. The system
+ * bars are hidden, so the row sits a small margin from the bottom edge and the panels get the
+ * height: a tap there still reaches it, only a swipe up from the edge brings the bars back.
  */
 @Composable
 fun ControlDeck(
@@ -123,8 +126,8 @@ fun ControlDeck(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeDrawingAboveGestures)
-                .padding(if (rail) FsTheme.spacing.lg else FsTheme.spacing.xl),
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(deckPadding(rail)),
             verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.lg),
         ) {
             DeckTabs(selected = tab, onSelect = onSelectTab, compact = rail, modifier = Modifier.fillMaxWidth())
@@ -145,6 +148,17 @@ fun ControlDeck(
                 DeckActions(mods = mods, onModsIntent = onModsIntent, modifier = Modifier.fillMaxWidth())
             }
         }
+    }
+}
+
+/** The rail keeps an even margin; the bottom screen's deck only a token one under its button row. */
+@Composable
+private fun deckPadding(rail: Boolean): PaddingValues {
+    val spacing = FsTheme.spacing
+    return if (rail) {
+        PaddingValues(spacing.lg)
+    } else {
+        PaddingValues(start = spacing.xl, top = spacing.xl, end = spacing.xl, bottom = spacing.sm)
     }
 }
 
@@ -170,7 +184,6 @@ private fun DeckPanel(
             loadouts = loadouts,
             onLoadoutsIntent = onLoadoutsIntent,
             importRow = rail,
-            details = deckDetails(mods, rail = rail, naming = loadouts.naming),
             modifier = modifier.fillMaxHeight(),
         )
         DeckTab.Discover -> discover(modifier)

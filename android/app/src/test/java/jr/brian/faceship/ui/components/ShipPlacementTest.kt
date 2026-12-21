@@ -1,6 +1,7 @@
 package jr.brian.faceship.ui.components
 
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import jr.brian.faceship.settings.ShipSize
 import jr.brian.faceship.ui.theme.FsSky
@@ -14,6 +15,38 @@ class ShipPlacementTest {
     private val screen = Size(SCREEN_WIDTH, SCREEN_HEIGHT)
 
     private fun mark(size: ShipSize) = sky.shipScale(size).let { Size(MARK * it, MARK * it) }
+
+    /** The game card across the top of the screen. */
+    private val card = Rect(0f, 0f, SCREEN_WIDTH, CARD_BOTTOM)
+
+    @Test
+    fun `a ship resting on the game card moves just below it, at every size`() = ShipSize.entries.forEach { size ->
+        val mark = mark(size)
+        val room = shipRoom(screen, mark)
+        val topEnd = Offset(room.width, 0f)
+        assertEquals(size.name, Offset(room.width, CARD_BOTTOM + GAP), clearOf(topEnd, mark, card, room, GAP))
+    }
+
+    @Test
+    fun `a ship clear of the card, or with no card, stays put`() {
+        val mark = mark(ShipSize.Large)
+        val room = shipRoom(screen, mark)
+        val bottomEnd = Offset(room.width, room.height)
+        assertEquals(bottomEnd, clearOf(bottomEnd, mark, card, room, GAP))
+        assertEquals(Offset.Zero, clearOf(Offset.Zero, mark, null, room, GAP))
+        assertEquals(Offset.Zero, clearOf(Offset.Zero, mark, Rect.Zero, room, GAP))
+    }
+
+    @Test
+    fun `with no room below the card the ship goes above it, else stays`() {
+        val mark = mark(ShipSize.Large)
+        val room = shipRoom(screen, mark)
+        val low = Rect(0f, SCREEN_HEIGHT - CARD_BOTTOM, SCREEN_WIDTH, SCREEN_HEIGHT)
+        val spot = Offset(0f, room.height)
+        assertEquals(Offset(0f, low.top - GAP - mark.height), clearOf(spot, mark, low, room, GAP))
+        val whole = Rect(0f, 0f, SCREEN_WIDTH, SCREEN_HEIGHT)
+        assertEquals(spot, clearOf(spot, mark, whole, room, GAP))
+    }
 
     @Test
     fun `Large is the full mark and the smaller sizes read clearly smaller`() {
@@ -81,5 +114,7 @@ class ShipPlacementTest {
         const val SCREEN_HEIGHT = 1080f
         const val MARK = 360f
         const val MIN_STEP = 0.2f
+        const val CARD_BOTTOM = 500f
+        const val GAP = 16f
     }
 }

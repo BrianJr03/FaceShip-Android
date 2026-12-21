@@ -43,6 +43,7 @@ import jr.brian.faceship.ui.components.NebulaBackground
 import jr.brian.faceship.ui.components.PlanetMark
 import jr.brian.faceship.ui.components.PlayButton
 import jr.brian.faceship.ui.components.rememberThemeArtRequest
+import jr.brian.faceship.ui.components.shipKeepOut
 import jr.brian.faceship.ui.theme.FsBesideRailPreviews
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
@@ -61,7 +62,8 @@ private const val COMPACT_COVER_SHARE = 0.4f
  * logo from the player's own game files ([LocalGameLogo]), else the drawn planet; beside it the
  * title, how many mods are on, Play (focused first through [playFocus]) and Mods, which opens
  * Discover through [onMods]. In a narrow width (beside the rail) the cover shrinks beside the
- * title and the buttons go under them, so Play is on screen without scrolling.
+ * title and the buttons go under them, so Play is on screen without scrolling. The Starship
+ * rests clear of it ([shipKeepOut]).
  */
 @Composable
 fun LoadoutGameCard(
@@ -72,7 +74,7 @@ fun LoadoutGameCard(
     modifier: Modifier = Modifier,
     logo: String? = LocalGameLogo.current,
 ) {
-    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+    BoxWithConstraints(modifier = modifier.fillMaxWidth().shipKeepOut()) {
         val sideBySide = maxWidth >= FsTheme.sky.planetLarge * SIDE_BY_SIDE_PLANETS
         val actions = @Composable {
             GameCardActions(canPlay = state.setup.complete, onIntent = onIntent, onMods = onMods, playFocus = playFocus)

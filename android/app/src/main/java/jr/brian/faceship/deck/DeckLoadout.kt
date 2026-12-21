@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
@@ -74,13 +73,14 @@ private const val ROW_ART_RATIO = 1f
 
 /**
  * The deck's Loadout: the mods that are on in load order with drag handles, then the
- * off ones. A tap on a row selects that mod (its details above the list, its tile on the top screen) without moving gamepad focus; the
+ * off ones. The selected row (the mod focused on the top screen, or the row last tapped) also
+ * lists its Riivolution files. A tap on a row selects it without moving gamepad focus; the
  * switch turns it on or off; dragging a handle reorders, saved when let go. After a crash,
  * [suggestedOff] shows struck through with a Suggested off tag: a preview only, its switch and
  * the saved list stay as they are until the player turns it off. The saved [loadouts] picker
  * sits above the list; while a loadout name is typed, its editor takes the whole card. With
  * [importRow] (the single screen's rail, which has no Import button below), Import a mod is the
- * list's last row. [details] (the mod focused on the top screen) shows above the list, fixed.
+ * list's last row.
  */
 @Composable
 fun DeckLoadout(
@@ -91,7 +91,6 @@ fun DeckLoadout(
     loadouts: LoadoutsUiState = LoadoutsUiState(),
     onLoadoutsIntent: (LoadoutsIntent) -> Unit = {},
     importRow: Boolean = false,
-    details: ModItem? = null,
 ) {
     val (on, off) = remember(state.mods) { state.mods.partition { it.enabled } }
     var drag by remember { mutableStateOf<DeckDrag?>(null) }
@@ -106,14 +105,6 @@ fun DeckLoadout(
         if (!state.loading && loadouts.naming) {
             LoadoutNaming(loadouts = loadouts, mods = state, onIntent = onLoadoutsIntent, modifier = Modifier.fillMaxWidth())
             return@FsCard
-        }
-        if (details != null) {
-            ModDetails(
-                mod = details,
-                onCount = state.enabledCount,
-                modifier = Modifier.padding(FsTheme.spacing.sm),
-            )
-            HorizontalDivider(color = FsTheme.colors.glassBorder, thickness = FsTheme.focus.borderWidth)
         }
         LazyColumn(
             verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.xs),
@@ -288,7 +279,12 @@ private fun DeckModRow(
             ratio = ROW_ART_RATIO,
             modifier = Modifier.size(FsTheme.sky.rowArt),
         )
-        DeckModName(name = mod.name, suggestedOff = suggestedOff, modifier = Modifier.weight(1f))
+        DeckModName(
+            name = mod.name,
+            suggestedOff = suggestedOff,
+            files = if (selected) mod.xmls else null,
+            modifier = Modifier.weight(1f),
+        )
         val toggleDescription = stringResource(R.string.loadout_toggle, mod.name)
         Box(
             modifier = Modifier
@@ -310,9 +306,12 @@ private fun DeckModRow(
     }
 }
 
-/** The name, struck through and dimmed over a Suggested off tag while [suggestedOff]. */
+/**
+ * The name, struck through and dimmed over a Suggested off tag while [suggestedOff]; with [files]
+ * (the selected row) its Riivolution files in a line under it.
+ */
 @Composable
-private fun DeckModName(name: String, suggestedOff: Boolean, modifier: Modifier = Modifier) {
+private fun DeckModName(name: String, suggestedOff: Boolean, files: List<String>?, modifier: Modifier = Modifier) {
     val colors = FsTheme.colors
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.xs)) {
         Text(
@@ -323,6 +322,15 @@ private fun DeckModName(name: String, suggestedOff: Boolean, modifier: Modifier 
             maxLines = NAME_LINES,
             overflow = TextOverflow.Ellipsis,
         )
+        if (files != null) {
+            Text(
+                text = modFilesText(files),
+                style = FsTheme.typography.label,
+                color = if (files.isEmpty()) colors.textTertiary else colors.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         if (suggestedOff) SuggestedOffTag()
     }
 }
@@ -391,7 +399,6 @@ private fun PreviewLoadoutOnScreen(
     modifier: Modifier = Modifier,
     suggestedOff: String? = null,
     importRow: Boolean = false,
-    details: Boolean = false,
 ) {
     val first = stringResource(R.string.preview_mod_name)
     val state = ModsUiState(
@@ -405,7 +412,6 @@ private fun PreviewLoadoutOnScreen(
     )
     DeckLoadout(
         state = state,
-        details = if (details) state.showcased else null,
         onIntent = {},
         suggestedOff = suggestedOff,
         importRow = importRow,
@@ -424,5 +430,5 @@ private fun DeckLoadoutRailPreview() {
 @FsDeckPreviews
 @Composable
 private fun DeckLoadoutDeckPreview() {
-    FsTheme { PreviewLoadoutOnScreen(suggestedOff = stringResource(R.string.preview_mod_name_2), details = true) }
+    FsTheme { PreviewLoadoutOnScreen(suggestedOff = stringResource(R.string.preview_mod_name_2)) }
 }

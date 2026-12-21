@@ -3,8 +3,6 @@
     <!-- The Loadout: the top screen's game card and filmstrip, and the deck's list. -->
     <string name="loadout_load_order">Load order %1$d of %2$d</string>
     <string name="loadout_off">Off</string>
-    <string name="loadout_by_author">by %1$s</string>
-    <string name="loadout_meta_separator">" · "</string>
     <string name="loadout_carrying">Moving %1$s: left and right to place it, A to drop it, B to put it back.</string>
     <string name="loadout_hint_dual">Left and right: browse mods. A or X: turn on or off. Y: move. R1: Discover.</string>
     <string name="loadout_hint_single">Left and right: browse mods. A or X: turn on or off. Y: move. R1: Discover. Select: the side panel.</string>

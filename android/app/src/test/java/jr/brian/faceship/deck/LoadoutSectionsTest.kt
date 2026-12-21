@@ -26,23 +26,18 @@ class LoadoutSectionsTest {
     }
 
     @Test
-    fun `the focused mod's details go to the deck with two screens, under the filmstrip with one`() {
-        assertEquals(b, deckDetails(loaded, rail = false, naming = false))
+    fun `the focused mod's line under the filmstrip shows only on one screen`() {
         assertNull(belowRowDetails(loaded, deckShowing = true))
-
-        assertNull(deckDetails(loaded, rail = true, naming = false))
         assertEquals(b, belowRowDetails(loaded, deckShowing = false))
     }
 
     @Test
-    fun `details step aside while naming a loadout, carrying a mod or loading`() {
-        assertNull(deckDetails(loaded, rail = false, naming = true))
+    fun `the line steps aside while a mod is carried`() {
         assertNull(belowRowDetails(loaded.copy(carrying = "a"), deckShowing = false))
-        assertNull(deckDetails(ModsUiState(loading = true, mods = listOf(a)), rail = false, naming = false))
     }
 
     @Test
-    fun `with nothing focused yet the details follow the first mod`() {
-        assertEquals(a, deckDetails(loaded.copy(selectedMod = null), rail = false, naming = false))
+    fun `with nothing focused yet the line follows the first mod`() {
+        assertEquals(a, belowRowDetails(loaded.copy(selectedMod = null), deckShowing = false))
     }
 }

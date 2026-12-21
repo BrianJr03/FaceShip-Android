@@ -30,10 +30,3 @@ fun modsSection(state: ModsUiState, cardShown: Boolean): ModsSection = when {
  */
 fun belowRowDetails(state: ModsUiState, deckShowing: Boolean): ModItem? =
     if (deckShowing || state.carrying != null) null else state.showcased
-
-/**
- * The focused mod's details at the top of the bottom deck's Loadout: not in the single screen's
- * [rail] (the line under the filmstrip has them), nor while a loadout name is typed.
- */
-fun deckDetails(state: ModsUiState, rail: Boolean, naming: Boolean): ModItem? =
-    if (rail || naming || state.loading) null else state.showcased

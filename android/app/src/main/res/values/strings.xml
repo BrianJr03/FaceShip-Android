@@ -73,7 +73,6 @@
     <string name="mods_save_failed">Couldn\'t save which mods are on: %1$s</string>
     <string name="mods_load_failed">Couldn\'t read the mods: %1$s</string>
 
-    <string name="bottom_mod_xmls">Riivolution files</string>
     <string name="bottom_mod_no_xmls">No Riivolution XML files found</string>
     <string name="bottom_summary_none_installed">No mods yet. Import one, or find one in Discover.</string>
     <string name="bottom_setup_copy_to">Copy the game files to</string>

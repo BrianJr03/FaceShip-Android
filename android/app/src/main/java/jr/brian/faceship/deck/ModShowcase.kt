@@ -1,6 +1,5 @@
 package jr.brian.faceship.deck
 
-import android.text.format.Formatter
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,7 +16,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -25,7 +23,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import coil3.compose.AsyncImage
 import jr.brian.faceship.R
 import jr.brian.faceship.home.ModItem
-import jr.brian.faceship.ui.components.FsCard
 import jr.brian.faceship.ui.components.NebulaBackground
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
@@ -33,43 +30,6 @@ import jr.brian.faceship.ui.theme.FsTheme
 private const val ART_RATIO = 16f / 9f
 private const val NAME_LINES = 2
 private const val FILES_LINES = 2
-
-/**
- * The focused mod on the bottom deck: its cover beside its load order (or Off), name, author and
- * size when known, and its Riivolution files. Focusing a mod on the top screen changes it; the
- * top screen's card stays the game.
- */
-@Composable
-fun ModDetails(mod: ModItem, onCount: Int, modifier: Modifier = Modifier) {
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(FsTheme.spacing.md),
-        verticalAlignment = Alignment.Top,
-    ) {
-        ModArt(
-            name = mod.name,
-            thumbnailUrl = mod.thumbnailUrl,
-            small = true,
-            ratio = 1f,
-            modifier = Modifier.size(FsTheme.sky.planetSmall),
-        )
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.xs)) {
-            LoadOrderLabel(mod = mod, onCount = onCount)
-            Text(
-                text = mod.name,
-                style = FsTheme.typography.title,
-                color = FsTheme.colors.textPrimary,
-                maxLines = NAME_LINES,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.semantics { heading() },
-            )
-            metaLine(mod)?.let { meta ->
-                Text(text = meta, style = FsTheme.typography.label, color = FsTheme.colors.textSecondary)
-            }
-            ModFilesLine(mod = mod)
-        }
-    }
-}
 
 /**
  * The focused mod in a line or two under the single screen's filmstrip, which has no deck below:
@@ -108,16 +68,19 @@ private fun LoadOrderLabel(mod: ModItem, onCount: Int, modifier: Modifier = Modi
     )
 }
 
+/** "Riivolution files: a.xml, b.xml", or that there are none. */
+@Composable
+internal fun modFilesText(xmls: List<String>): String = if (xmls.isEmpty()) {
+    stringResource(R.string.bottom_mod_no_xmls)
+} else {
+    stringResource(R.string.loadout_files_line, xmls.joinToString(stringResource(R.string.loadout_list_separator)))
+}
+
 /** The mod's Riivolution files in one wrapped line, or a note that it has none. */
 @Composable
 private fun ModFilesLine(mod: ModItem, modifier: Modifier = Modifier) {
-    val text = if (mod.xmls.isEmpty()) {
-        stringResource(R.string.bottom_mod_no_xmls)
-    } else {
-        stringResource(R.string.loadout_files_line, mod.xmls.joinToString(stringResource(R.string.loadout_list_separator)))
-    }
     Text(
-        text = text,
+        text = modFilesText(mod.xmls),
         style = FsTheme.typography.body,
         color = if (mod.xmls.isEmpty()) FsTheme.colors.textTertiary else FsTheme.colors.textSecondary,
         maxLines = FILES_LINES,
@@ -163,50 +126,13 @@ fun ModArt(
     }
 }
 
-/** "by author · 24 MB", whichever of the two is known; null when neither is. */
 @Composable
-private fun metaLine(mod: ModItem): String? {
-    val context = LocalContext.current
-    val parts = listOfNotNull(
-        mod.author?.let { stringResource(R.string.loadout_by_author, it) },
-        mod.sizeBytes?.let { Formatter.formatShortFileSize(context, it) },
-    )
-    return if (parts.isEmpty()) null else parts.joinToString(stringResource(R.string.loadout_meta_separator))
-}
-
-@Composable
-private fun previewMod(enabled: Boolean = true): ModItem = ModItem(
+private fun previewMod(): ModItem = ModItem(
     stringResource(R.string.preview_mod_name),
-    enabled = enabled,
-    position = if (enabled) 1 else null,
+    enabled = true,
+    position = 1,
     xmls = listOf(stringResource(R.string.preview_mod_xml)),
-    author = stringResource(R.string.preview_mod_name_2),
-    sizeBytes = PREVIEW_SIZE,
 )
-
-@FsPreviews
-@Composable
-private fun ModDetailsPreview() {
-    FsTheme {
-        NebulaBackground {
-            FsCard(modifier = Modifier.padding(FsTheme.spacing.xl)) {
-                ModDetails(mod = previewMod(), onCount = 2)
-            }
-        }
-    }
-}
-
-@FsPreviews
-@Composable
-private fun ModDetailsOffPreview() {
-    FsTheme {
-        NebulaBackground {
-            FsCard(modifier = Modifier.padding(FsTheme.spacing.xl)) {
-                ModDetails(mod = previewMod(enabled = false).copy(xmls = emptyList()), onCount = 2)
-            }
-        }
-    }
-}
 
 @FsPreviews
 @Composable
@@ -217,5 +143,3 @@ private fun ModDetailsLinePreview() {
         }
     }
 }
-
-private const val PREVIEW_SIZE = 24L * 1024 * 1024

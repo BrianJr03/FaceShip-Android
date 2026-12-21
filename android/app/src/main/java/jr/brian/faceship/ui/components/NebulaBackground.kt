@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
@@ -40,6 +41,7 @@ fun NebulaBackground(
     val sky = FsTheme.sky
     val drag = rememberShipDrag()
     val onShipMoved = rememberShipOnMoved()
+    val keepOut = remember { ShipKeepOut() }
     Box(
         modifier = modifier
             .then(if (planet) Modifier.shipDragGesture(drag, onShipMoved) else Modifier)
@@ -67,12 +69,13 @@ fun NebulaBackground(
         ShowcaseBackdrop(modifier = Modifier.matchParentSize())
         Starfield(modifier = Modifier.matchParentSize())
         if (planet) {
-            ShipLayer(drag = drag, modifier = Modifier.matchParentSize())
+            ShipLayer(drag = drag, keepOut = keepOut, modifier = Modifier.matchParentSize())
         }
         // A ground drawn inside this one sits on the skybox already.
         CompositionLocalProvider(
             LocalContentColor provides colors.textPrimary,
             LocalShowcaseGround provides false,
+            LocalShipKeepOut provides keepOut.takeIf { planet },
         ) {
             content()
         }

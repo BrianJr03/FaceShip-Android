@@ -5,6 +5,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -15,6 +16,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -22,6 +24,9 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChangeIgnoreConsumed
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.LayoutDirection
 import jr.brian.faceship.settings.ShipSize
@@ -65,6 +70,48 @@ internal fun clampToRoom(topLeft: Offset, room: Size) =
 internal fun shareToTopLeft(share: Offset, room: Size) = clampToRoom(Offset(share.x * room.width, share.y * room.height), room)
 
 val LocalShipPlacement = staticCompositionLocalOf { ShipPlacement() }
+
+/**
+ * Where the resting [HeroMark] must not sit: [rect] (window coordinates) is set by content that
+ * wears [shipKeepOut], [origin] is the ship layer's own place in the window.
+ */
+@Stable
+internal class ShipKeepOut {
+    var rect: Rect? by mutableStateOf(null)
+    var origin: Offset by mutableStateOf(Offset.Zero)
+
+    /** [rect] in the ship layer's coordinates. */
+    val local: Rect? get() = rect?.translate(-origin)
+}
+
+internal val LocalShipKeepOut = staticCompositionLocalOf<ShipKeepOut?> { null }
+
+/**
+ * Keeps the ship off this content (a card's title and buttons, say) on a ground that draws it;
+ * the ship then rests just below it, or above when there is no room below. One area per screen.
+ */
+fun Modifier.shipKeepOut(): Modifier = composed {
+    val keepOut = LocalShipKeepOut.current
+    if (keepOut == null) {
+        Modifier
+    } else {
+        DisposableEffect(keepOut) { onDispose { keepOut.rect = null } }
+        Modifier.onGloballyPositioned { keepOut.rect = it.boundsInWindow() }
+    }
+}
+
+/**
+ * The resting [topLeft] of a [mark] moved clear of [keepOut], [gap] away: below it, else above it,
+ * else left where it is when neither fits in [room] (the top lefts that keep it on screen).
+ */
+internal fun clearOf(topLeft: Offset, mark: Size, keepOut: Rect?, room: Size, gap: Float): Offset {
+    if (keepOut == null || keepOut.isEmpty || !Rect(topLeft, mark).overlaps(keepOut)) return topLeft
+    val below = keepOut.bottom + gap
+    if (below <= room.height) return Offset(topLeft.x, below)
+    val above = keepOut.top - gap - mark.height
+    if (above >= 0f) return Offset(topLeft.x, above)
+    return topLeft
+}
 
 /** The mark's last layout, read by the drag, and the spot it is dragged to or was just let go at. */
 @Stable
@@ -131,16 +178,20 @@ internal fun Modifier.shipDragGesture(drag: ShipDrag, onMoved: () -> (Offset) ->
 
 /**
  * Fills the screen and places the [HeroMark]: where a finger drags it, else the saved spot, else
- * the bottom end corner clear of the system bars. Always fully on screen.
+ * the bottom end corner clear of the system bars, and at rest moved clear of [keepOut]. Always
+ * fully on screen.
  */
 @Composable
-internal fun ShipLayer(drag: ShipDrag, modifier: Modifier = Modifier) {
+internal fun ShipLayer(drag: ShipDrag, keepOut: ShipKeepOut, modifier: Modifier = Modifier) {
     val placement = LocalShipPlacement.current
     val saved = placement.position
     val scale = FsTheme.sky.shipScale(placement.size)
     val insets = WindowInsets.safeDrawing
     val gap = FsTheme.spacing.sm
-    Layout(content = { HeroMark(scale = scale) }, modifier = modifier) { measurables, constraints ->
+    Layout(
+        content = { HeroMark(scale = scale) },
+        modifier = modifier.onGloballyPositioned { keepOut.origin = it.positionInWindow() },
+    ) { measurables, constraints ->
         val mark = measurables.single().measure(Constraints())
         layout(constraints.maxWidth, constraints.maxHeight) {
             val room = shipRoom(
@@ -158,8 +209,15 @@ internal fun ShipLayer(drag: ShipDrag, modifier: Modifier = Modifier) {
                 y = room.height - insets.getBottom(this@Layout) - pad,
             )
             val share = drag.held ?: saved
-            val topLeft = drag.clamp(drag.dragging ?: share?.let { shareToTopLeft(it, room) } ?: corner)
-            drag.bounds = Rect(topLeft, Size(mark.width.toFloat(), mark.height.toFloat()))
+            val markSize = Size(mark.width.toFloat(), mark.height.toFloat())
+            val topLeft = drag.dragging?.let(drag::clamp) ?: clearOf(
+                topLeft = drag.clamp(share?.let { shareToTopLeft(it, room) } ?: corner),
+                mark = markSize,
+                keepOut = keepOut.local,
+                room = room,
+                gap = pad,
+            )
+            drag.bounds = Rect(topLeft, markSize)
             mark.place(topLeft.x.roundToInt(), topLeft.y.roundToInt())
         }
     }
