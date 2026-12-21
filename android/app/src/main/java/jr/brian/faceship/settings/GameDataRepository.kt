@@ -35,12 +35,23 @@ data class GameDataStatus(
     val crashReports: List<CrashReportFile>,
 )
 
+/** What a folder holds, to tell when a copy into it has stopped: file count, total size, newest change. */
+@Immutable
+data class FolderContents(val files: Int, val bytes: Long, val newestMillis: Long)
+
+/** The game files folder; [contents] only once its marker is there, since walking it is not free. */
+@Immutable
+data class GameFilesSnapshot(val folder: GameFolder, val contents: FolderContents? = null)
+
 /** A file to hand to the share sheet: its content URI and type. */
 data class ShareTarget(val uri: String, val mimeType: String)
 
 /** The game's files in the app's external files folder. */
 interface GameDataRepository {
     suspend fun status(): Result<GameDataStatus>
+
+    /** `extracted/`, or [folder] (a plain name in the files folder, for a dev extra) instead. */
+    suspend fun gameFiles(folder: String? = null): Result<GameFilesSnapshot>
 
     suspend fun deleteCrashReport(name: String): Result<Unit>
 

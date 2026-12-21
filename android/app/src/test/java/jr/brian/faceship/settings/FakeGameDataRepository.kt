@@ -17,6 +17,15 @@ class FakeGameDataRepository(
         return if (failStatus) Result.failure(IllegalStateException("unreadable")) else Result.success(status)
     }
 
+    /** What [gameFiles] returns for each folder asked (null is `extracted/`); defaults to [status]'s. */
+    var gameFiles: (String?) -> Result<GameFilesSnapshot> = { Result.success(GameFilesSnapshot(status.gameFiles, FolderContents(1, 1, 0))) }
+    val gameFilesAsked = mutableListOf<String?>()
+
+    override suspend fun gameFiles(folder: String?): Result<GameFilesSnapshot> {
+        gameFilesAsked += folder
+        return gameFiles.invoke(folder)
+    }
+
     override suspend fun deleteCrashReport(name: String): Result<Unit> {
         if (failDelete) return Result.failure(IllegalStateException("not deleted"))
         deleted += name

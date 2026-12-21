@@ -37,6 +37,9 @@ class ModsViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val fakeNoGameFiles = BuildConfig.DEV_EXTRAS && saved.get<Boolean>(EXTRA_FAKE_NO_GAME_FILES) == true
+    private val scratchGameFiles = saved.get<String>(EXTRA_GAME_FILES_DIR)?.takeIf { BuildConfig.DEV_EXTRAS }
+    private var watchingGameFiles = false
+    private var gameFilesJob: Job? = null
 
     private val _state = MutableStateFlow(ModsUiState())
     val state: StateFlow<ModsUiState> = _state.asStateFlow()
@@ -61,6 +64,10 @@ class ModsViewModel @Inject constructor(
     fun onIntent(intent: ModsIntent) {
         when (intent) {
             ModsIntent.Refresh -> refresh()
+            is ModsIntent.WatchGameFiles -> {
+                watchingGameFiles = intent.on
+                updateGameFilesWatch()
+            }
             is ModsIntent.Toggle -> if (carried == null) toggle(intent.name)
             is ModsIntent.TurnOff -> {
                 cancelCarry()
@@ -91,11 +98,12 @@ class ModsViewModel @Inject constructor(
         viewModelScope.launch {
             disk.withLock {
                 val status = gameData.status()
+                val scratch = scratchGameFiles?.let { gameData.gameFiles(it) }
                 val failure = load()
                 _state.update { state ->
                     state.copy(
                         loading = false,
-                        setup = gameSetup(status, fakeNoGameFiles, state.setup),
+                        setup = gameSetup(status, fakeNoGameFiles, state.setup, scratch),
                         mods = items(),
                         carrying = carried,
                         message = when {
@@ -105,7 +113,29 @@ class ModsViewModel @Inject constructor(
                         },
                     )
                 }
+                updateGameFilesWatch()
             }
+        }
+    }
+
+    /** While the screen is started and the checklist shows, reloads once copied game files settle. */
+    private fun updateGameFilesWatch() {
+        val state = _state.value
+        if (!watchingGameFiles || state.loading || state.gameFilesPresent) {
+            gameFilesJob?.cancel()
+            gameFilesJob = null
+            return
+        }
+        if (gameFilesJob?.isActive == true) return
+        gameFilesJob = viewModelScope.launch {
+            awaitGameFiles(
+                read = {
+                    gameData.gameFiles(scratchGameFiles).map { snapshot ->
+                        if (fakeNoGameFiles) snapshot.copy(folder = snapshot.folder.copy(present = false)) else snapshot
+                    }
+                },
+            )
+            refresh()
         }
     }
 
@@ -309,5 +339,8 @@ class ModsViewModel @Inject constructor(
     companion object {
         /** adb, with the game files in place: am start -S -n jr.brian.faceship/.HomeActivity --ez fake_no_game_files true */
         const val EXTRA_FAKE_NO_GAME_FILES = "fake_no_game_files"
+
+        /** adb, to try the checklist without moving the real game files: reads files/<name> instead of extracted/. */
+        const val EXTRA_GAME_FILES_DIR = "game_files_dir"
     }
 }

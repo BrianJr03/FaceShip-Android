@@ -2,6 +2,7 @@ package jr.brian.faceship.home
 
 import jr.brian.faceship.settings.DriverPackageStatus
 import jr.brian.faceship.settings.FakeGameDataRepository
+import jr.brian.faceship.settings.GameFilesSnapshot
 import jr.brian.faceship.settings.GameFolder
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -41,5 +42,17 @@ class GameSetupTest {
         val setup = gameSetup(Result.failure(IllegalStateException("unreadable")), fakeMissing = false, previous = previous)
 
         assertEquals(previous.copy(gameFiles = previous.gameFiles.copy(present = false)), setup)
+    }
+
+    @Test
+    fun `a scratch folder replaces the game files, and the fake still hides them`() {
+        val scratch = Result.success(GameFilesSnapshot(GameFolder(present = true, path = "scratch")))
+
+        assertEquals(GameFolder(true, "scratch"), gameSetup(Result.success(read), false, GameSetup(), scratch).gameFiles)
+        assertFalse(gameSetup(Result.success(read), true, GameSetup(), scratch).gameFiles.present)
+
+        val previous = gameSetup(Result.success(read), false, GameSetup())
+        val failed = gameSetup(Result.success(read), false, previous, Result.failure(IllegalStateException("gone")))
+        assertEquals(previous.gameFiles.copy(present = false), failed.gameFiles)
     }
 }

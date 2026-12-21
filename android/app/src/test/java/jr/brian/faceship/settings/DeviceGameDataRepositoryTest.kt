@@ -115,4 +115,31 @@ class DeviceGameDataRepositoryTest {
         )
         assertTrue(repository().shareCrashReport("crash-20261222-100000.txt").isFailure)
     }
+
+    @Test
+    fun `game files are walked only once the marker is there, and change as files land`() = runTest(dispatcher) {
+        write("extracted/files/a.arc", "12345")
+        val before = repository().gameFiles().getOrThrow()
+        assertEquals(GameFolder(false, "Android/data/jr.brian.faceship/files/extracted"), before.folder)
+        assertEquals(null, before.contents)
+
+        write("extracted/sys/main.dol", "123")
+        val landed = repository().gameFiles().getOrThrow()
+        assertTrue(landed.folder.present)
+        assertEquals(2, landed.contents?.files)
+        assertEquals(8L, landed.contents?.bytes)
+
+        write("extracted/files/b.arc", "1")
+        assertTrue(repository().gameFiles().getOrThrow().contents != landed.contents)
+    }
+
+    @Test
+    fun `a dev scratch folder is read instead, and only by a plain name`() = runTest(dispatcher) {
+        write("scratch/sys/main.dol")
+
+        val scratch = repository().gameFiles("scratch").getOrThrow()
+        assertEquals(GameFolder(true, "Android/data/jr.brian.faceship/files/scratch"), scratch.folder)
+        assertTrue(repository().gameFiles("../files").isFailure)
+        assertTrue(repository().gameFiles("a/b").isFailure)
+    }
 }

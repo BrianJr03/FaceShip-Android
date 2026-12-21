@@ -53,6 +53,18 @@ class DeviceGameDataRepository internal constructor(
         }
     }
 
+    override suspend fun gameFiles(folder: String?): Result<GameFilesSnapshot> = withContext(io) {
+        runCatching {
+            require(folder == null || PLAIN_NAME.matches(folder)) { "not a folder name: $folder" }
+            val dir = File(home(), folder ?: GAME_FILES)
+            val present = File(dir, GAME_MARKER).isFile
+            GameFilesSnapshot(
+                folder = GameFolder(present = present, path = shownPath(dir)),
+                contents = if (present) contents(dir) else null,
+            )
+        }
+    }
+
     override suspend fun deleteCrashReport(name: String): Result<Unit> = withContext(io) {
         runCatching {
             val file = crashReport(name)
@@ -72,6 +84,20 @@ class DeviceGameDataRepository internal constructor(
     private fun crashReport(name: String): File {
         require(isCrashReport(name)) { "not a crash report: $name" }
         return File(crashDir, name)
+    }
+
+    private fun contents(dir: File): FolderContents {
+        var files = 0
+        var bytes = 0L
+        var newest = 0L
+        dir.walkTopDown().forEach { file ->
+            newest = maxOf(newest, file.lastModified())
+            if (file.isFile) {
+                files++
+                bytes += file.length()
+            }
+        }
+        return FolderContents(files = files, bytes = bytes, newestMillis = newest)
     }
 
     private fun driverStatus(dir: File): DriverPackageStatus {
@@ -94,6 +120,7 @@ class DeviceGameDataRepository internal constructor(
         const val GAME_FILES = "extracted"
         /** Every extracted disc has it; GameActivity passes `extracted/` as `--disc`. */
         const val GAME_MARKER = "sys/main.dol"
+        val PLAIN_NAME = Regex("[A-Za-z0-9_-]+")
         const val DRIVER_DIR = "driver"
         const val DRIVER_META = "meta.json"
         const val META_LIBRARY = "libraryName"

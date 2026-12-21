@@ -77,6 +77,9 @@ sealed interface HomeMessage {
 sealed interface ModsIntent {
     data object Refresh : ModsIntent
 
+    /** The home screen started ([on]) or stopped; while on and the game files are missing, they are watched for. */
+    data class WatchGameFiles(val on: Boolean) : ModsIntent
+
     data class Toggle(val name: String) : ModsIntent
 
     /** Turns [name] off if it is on (safe mode's last mod after a crash). */
