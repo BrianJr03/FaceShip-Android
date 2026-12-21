@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use sb4_formats::archive::Archive;
 use sb4_formats::{Image, bti, gxtex, tpl};
 
+mod logo;
+
 /// Largest archive opened, as the launcher's own limit, so a stray stream is never read whole.
 const MAX_ARCHIVE_BYTES: u64 = 48 << 20;
 /// Largest side the app may ask for.
@@ -19,9 +21,6 @@ const MAX_PIXELS: u64 = 4096 * 4096;
 const PREFERRED_LANGUAGES: [&str; 3] = ["UsEnglish", "EuEnglish", "English"];
 /// Folders the top of an extracted game has; two of them tell the `files` folder.
 const KNOWN_FOLDERS: [&str; 4] = ["AudioRes", "LayoutData", "ObjectData", "StageData"];
-
-const LOGO_ARCHIVE: &str = "LayoutData/TitleLogo.arc";
-const LOGO_FILE: &str = "timg/Logo.tpl";
 
 /// One picture the theme uses, by the name the app asks for it with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,15 +44,16 @@ impl Piece {
         })
     }
 
-    /// Archive under `files/`, file inside it, and picture index; the logo is found by language.
-    fn place(self) -> (&'static str, &'static str, usize) {
-        match self {
-            Piece::Logo => (LOGO_ARCHIVE, LOGO_FILE, 0),
+    /// Archive under `files/`, file inside it, and picture index. None for the logo, which is
+    /// searched for (see [`logo`]).
+    fn place(self) -> Option<(&'static str, &'static str, usize)> {
+        Some(match self {
+            Piece::Logo => return None,
             Piece::Backdrop => ("ObjectData/GalaxySky.arc", "GalaxySky.bdl", 0),
             Piece::StarPointer => ("LayoutData/DPDPointer.arc", "timg/HandPointerStarP.tpl", 0),
             Piece::StarIcon => ("LayoutData/StarCounter.arc", "timg/ImIconStar.tpl", 0),
             Piece::Ship => ("ObjectData/StaffRollDecorateFaceShip.arc", "StaffRollDecorateFaceShip.bdl", 1),
-        }
+        })
     }
 }
 
@@ -75,7 +75,11 @@ pub fn extract(extracted: &Path, piece: &str, max_side: u32) -> Result<Option<Ar
     let Some(files) = files_dir(extracted) else {
         return Ok(None);
     };
-    Ok(load(&files, piece).map(as_mask).and_then(|image| fit(image, max_side)))
+    let image = match piece.place() {
+        Some((archive, inner, index)) => picture(&files, archive, inner, index).map(as_mask),
+        None => logo::find(&files, max_side),
+    };
+    Ok(image.and_then(|image| fit(image, max_side)))
 }
 
 /// The game's `files` folder: under `extracted`, under its `DATA` (Dolphin), or `extracted` itself.
@@ -86,26 +90,9 @@ fn files_dir(extracted: &Path) -> Option<PathBuf> {
         .find(|d| looks_like_files(d))
 }
 
-fn load(files: &Path, piece: Piece) -> Option<Image> {
-    let (archive, inner, index) = piece.place();
-    if piece == Piece::Logo {
-        return languages(files)
-            .iter()
-            .find_map(|lang| picture(files, &format!("LocalizeData/{lang}/{archive}"), inner, index))
-            .or_else(|| picture(files, archive, inner, index));
-    }
-    picture(files, archive, inner, index)
-}
-
 /// The language folders under `LocalizeData`, most preferred first, then the rest by name.
 fn languages(files: &Path) -> Vec<String> {
-    let mut out: Vec<String> = std::fs::read_dir(files.join("LocalizeData"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-        .filter_map(|e| e.file_name().into_string().ok())
-        .collect();
+    let mut out = names_in(&files.join("LocalizeData"), true);
     out.sort_by_key(|lang| {
         let rank = PREFERRED_LANGUAGES.iter().position(|p| p == lang).unwrap_or(PREFERRED_LANGUAGES.len());
         (rank, lang.to_ascii_lowercase())
@@ -113,23 +100,46 @@ fn languages(files: &Path) -> Vec<String> {
     out
 }
 
-fn picture(files: &Path, archive: &str, inner: &str, index: usize) -> Option<Image> {
-    let path = files.join(archive);
+/// File or folder names directly in `dir`, sorted ignoring case.
+fn names_in(dir: &Path, folders: bool) -> Vec<String> {
+    let mut out: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir() == folders))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    out.sort_by_key(|n| n.to_ascii_lowercase());
+    out
+}
+
+fn open_archive(files: &Path, rel: &str) -> Option<Archive> {
+    let path = files.join(rel);
     if std::fs::metadata(&path).ok()?.len() > MAX_ARCHIVE_BYTES {
         return None;
     }
-    let archive = Archive::open(std::fs::read(&path).ok()?)?;
-    let file = archive.find_suffix(inner)?;
-    let bytes = archive.bytes(file);
-    let lower = file.name().to_ascii_lowercase();
+    Archive::open(std::fs::read(&path).ok()?)
+}
+
+/// Every whole picture in one file of an archive, by its type (as the launcher's).
+fn decode_pictures(bytes: &[u8], name: &str) -> Vec<Image> {
+    let lower = name.to_ascii_lowercase();
     let pictures = if lower.ends_with(".tpl") {
-        tpl::decode(bytes, file.name())
+        tpl::decode(bytes, name)
+    } else if lower.ends_with(".bti") {
+        bti::decode(bytes, name).into_iter().collect()
     } else if lower.ends_with(".bdl") || lower.ends_with(".bmd") {
-        bti::decode_model_textures(bytes, file.name())
+        bti::decode_model_textures(bytes, name)
     } else {
         Vec::new()
     };
-    pictures.into_iter().nth(index).filter(is_whole)
+    pictures.into_iter().filter(is_whole).collect()
+}
+
+fn picture(files: &Path, archive: &str, inner: &str, index: usize) -> Option<Image> {
+    let archive = open_archive(files, archive)?;
+    let file = archive.find_suffix(inner)?;
+    decode_pictures(archive.bytes(file), file.name()).into_iter().nth(index)
 }
 
 fn is_whole(image: &Image) -> bool {
@@ -210,7 +220,7 @@ mod tests {
     use sb4_formats::encode::{TextureSpec, model_build, rarc_build, tpl_build, yaz0_encode};
 
     /// A stand-in game made of flat test colors: nothing from the game.
-    fn scratch(name: &str) -> PathBuf {
+    pub(super) fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("faceship-front-theme-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         for folder in ["files/LayoutData", "files/ObjectData"] {
@@ -220,15 +230,15 @@ mod tests {
         dir
     }
 
-    fn flat(width: u32, height: u32, px: [u8; 4]) -> Vec<u8> {
+    pub(super) fn flat(width: u32, height: u32, px: [u8; 4]) -> Vec<u8> {
         px.iter().copied().cycle().take((width * height * 4) as usize).collect()
     }
 
-    fn spec(width: u32, height: u32, format: u32, rgba: &[u8]) -> TextureSpec<'_> {
+    pub(super) fn spec(width: u32, height: u32, format: u32, rgba: &[u8]) -> TextureSpec<'_> {
         TextureSpec { name: "t", width, height, format, rgba }
     }
 
-    fn put(dir: &Path, rel: &str, bytes: Vec<u8>) {
+    pub(super) fn put(dir: &Path, rel: &str, bytes: Vec<u8>) {
         let path = dir.join("files").join(rel);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, bytes).unwrap();

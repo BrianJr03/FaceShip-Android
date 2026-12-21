@@ -191,7 +191,7 @@ class DeviceThemeArtRepository internal constructor(
         const val PNG = ".png"
 
         /** Bump when android/front `theme_art.rs` picks or sizes pictures differently. */
-        const val EXTRACTOR_VERSION = 1
+        const val EXTRACTOR_VERSION = 2
 
         /** What saved art was built from: the extractor and the game files' contents. */
         fun artKey(contents: FolderContents): String =
