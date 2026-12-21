@@ -1,6 +1,7 @@
 package jr.brian.faceship.deck
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyColumn
@@ -46,8 +47,10 @@ import jr.brian.faceship.safemode.SafeModeViewModel
 import jr.brian.faceship.safemode.crashSuggestion
 import jr.brian.faceship.ui.components.NebulaBackground
 import jr.brian.faceship.ui.focus.FocusRoom
+import jr.brian.faceship.ui.focus.FocusTop
 import jr.brian.faceship.ui.focus.LocalFocusRoom
 import jr.brian.faceship.ui.focus.clipBelowStatusBar
+import jr.brian.faceship.ui.focus.focusTop
 import jr.brian.faceship.ui.focus.fsScreenPadding
 import jr.brian.faceship.ui.theme.FsBesideRailPreviews
 import jr.brian.faceship.ui.theme.FsPreviews
@@ -108,6 +111,8 @@ fun LoadoutShowcase(
     var hintHeight by remember { mutableIntStateOf(0) }
     val gap = FsTheme.spacing.lg
     val filmstripRoom = FocusRoom(below = with(LocalDensity.current) { hintHeight.toDp() } + gap)
+    // Up from the filmstrip lands on a hero button: scroll back to the top so the cover shows whole.
+    val heroTop = remember(listState) { FocusTop { listState.layoutInfo.viewportSize.height } }
     NebulaBackground(planet = true, modifier = modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
@@ -136,31 +141,33 @@ fun LoadoutShowcase(
                 },
         ) {
             item(key = KEY_HERO) {
-                val crash = safeMode.crash
-                if (!state.loading && !state.gameFilesPresent) {
-                    SetupChecklist(
-                        setup = state.setup,
-                        onCheckAgain = { onIntent(ModsIntent.Refresh) },
-                        checkAgainModifier = Modifier.focusRequester(primary),
-                    )
-                } else if (crash != null) {
-                    CrashCard(
-                        suggestion = crashSuggestion(
-                            lastEnabledMod = safeMode.lastEnabledMod,
-                            mods = state.mods,
-                            canPlay = state.canPlay,
-                            hasReport = crash.reportName != null,
-                        ),
-                        onIntent = onSafeModeIntent,
-                        reportOpen = safeMode.report != null,
-                    )
-                } else {
-                    ModShowcaseHero(
-                        state = state,
-                        onIntent = onIntent,
-                        playFocus = primary,
-                        emptyMessage = if (state.loading) "" else stringResource(R.string.mods_empty_message, modsFolder()),
-                    )
+                HeroItem(top = heroTop) {
+                    val crash = safeMode.crash
+                    if (!state.loading && !state.gameFilesPresent) {
+                        SetupChecklist(
+                            setup = state.setup,
+                            onCheckAgain = { onIntent(ModsIntent.Refresh) },
+                            checkAgainModifier = Modifier.focusRequester(primary),
+                        )
+                    } else if (crash != null) {
+                        CrashCard(
+                            suggestion = crashSuggestion(
+                                lastEnabledMod = safeMode.lastEnabledMod,
+                                mods = state.mods,
+                                canPlay = state.canPlay,
+                                hasReport = crash.reportName != null,
+                            ),
+                            onIntent = onSafeModeIntent,
+                            reportOpen = safeMode.report != null,
+                        )
+                    } else {
+                        ModShowcaseHero(
+                            state = state,
+                            onIntent = onIntent,
+                            playFocus = primary,
+                            emptyMessage = if (state.loading) "" else stringResource(R.string.mods_empty_message, modsFolder()),
+                        )
+                    }
                 }
             }
             state.message?.let { message ->
@@ -189,6 +196,14 @@ fun LoadoutShowcase(
                 }
             }
         }
+    }
+}
+
+/** The hero slot: its controls bring all of it into view with them ([FocusTop]). */
+@Composable
+private fun HeroItem(top: FocusTop, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalFocusRoom provides FocusRoom(toTopOf = top)) {
+        Box(modifier = modifier.focusTop(top)) { content() }
     }
 }
 
