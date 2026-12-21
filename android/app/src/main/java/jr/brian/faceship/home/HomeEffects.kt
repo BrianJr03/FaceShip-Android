@@ -11,11 +11,12 @@ import jr.brian.faceship.safemode.SafeModeEffect
 import jr.brian.faceship.safemode.SafeModeIntent
 import jr.brian.faceship.safemode.SafeModeViewModel
 
-/** Zip types as file managers label them; some only say octet-stream. */
-private val ZIP_TYPES = arrayOf(
+/** Zip and 7z types as file managers label them; some only say octet-stream. */
+private val ARCHIVE_TYPES = arrayOf(
     "application/zip",
     "application/x-zip-compressed",
     "application/x-zip",
+    "application/x-7z-compressed",
     "application/octet-stream",
 )
 
@@ -52,7 +53,7 @@ fun HomeEffects(
         viewModel.effects.collect { effect ->
             when (effect) {
                 ModsEffect.StartGame -> safeMode.onIntent(SafeModeIntent.Play(noMods = false))
-                ModsEffect.PickZip -> picker.launch(ZIP_TYPES)
+                ModsEffect.PickZip -> picker.launch(ARCHIVE_TYPES)
             }
         }
     }

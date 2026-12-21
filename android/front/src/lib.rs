@@ -19,6 +19,7 @@ mod mod_install;
 mod gamebanana;
 mod gb;
 mod mods;
+mod sevenz;
 
 fn error(message: impl Into<String>) -> Value {
     json!({ "error": message.into() })
@@ -87,7 +88,7 @@ pub extern "system" fn Java_jr_brian_faceship_mods_FrontBridge_setEnabledMods<'a
     })
 }
 
-/// `{"installed": ["..."]}`
+/// A zip or 7z archive (by its first bytes): `{"installed": ["..."]}`
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_jr_brian_faceship_mods_FrontBridge_installZip<'a>(
     mut env: JNIEnv<'a>,
@@ -97,7 +98,7 @@ pub extern "system" fn Java_jr_brian_faceship_mods_FrontBridge_installZip<'a>(
     mods_dir: JString<'a>,
 ) -> jstring {
     call(&mut env, [&zip_path, &display_name, &mods_dir], |[zip, name, dir]| {
-        answer(mods::install_zip(Path::new(&zip), &name, Path::new(&dir)).map(|m| json!({ "installed": m })))
+        answer(mods::install_archive(Path::new(&zip), &name, Path::new(&dir)).map(|m| json!({ "installed": m })))
     })
 }
 

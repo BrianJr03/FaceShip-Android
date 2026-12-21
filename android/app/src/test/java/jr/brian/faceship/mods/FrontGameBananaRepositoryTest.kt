@@ -92,7 +92,7 @@ class FrontGameBananaRepositoryTest {
     @Test
     fun aFileThatIsNotInstallableIsNotDownloaded() = runBlocking {
         val bridge = FakeBridge()
-        val rar = zipFile.copy(name = "s.rar", installable = false, blocker = GbFileBlocker.NOT_ZIP)
+        val rar = zipFile.copy(name = "s.rar", installable = false, blocker = GbFileBlocker.RAR)
         val state = FrontGameBananaRepository(bridge, FakeModRepository()).install(9, rar, "x").first()
         assertTrue(state is GbInstallState.Failed)
         assertTrue(bridge.downloads.isEmpty())

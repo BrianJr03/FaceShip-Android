@@ -1,7 +1,7 @@
 package jr.brian.faceship.browse
 
 import jr.brian.faceship.R
-import jr.brian.faceship.browse.FakeGameBananaRepository.Companion.SEVEN_ZIP_ID
+import jr.brian.faceship.browse.FakeGameBananaRepository.Companion.RAR_ID
 import jr.brian.faceship.browse.FakeGameBananaRepository.Companion.ZIP_ID
 import jr.brian.faceship.home.ModsIntent
 import jr.brian.faceship.mods.GbArchiveFormat
@@ -114,13 +114,13 @@ class DiscoverDeckTest {
     }
 
     @Test
-    fun `a card with no zip shows why and Install does nothing`() = runTest(dispatcher) {
+    fun `a card with only a rar shows why and Install does nothing`() = runTest(dispatcher) {
         repository.blockedMods += 5
         val vm = focused(5)
 
         val card = vm.state.value.deckCard as DeckCard.Blocked
-        assertEquals(SEVEN_ZIP_ID, card.file?.id)
-        assertEquals(TextRes(R.string.blocker_not_zip_format, "7z"), blockerOf(card.file!!))
+        assertEquals(RAR_ID, card.file?.id)
+        assertEquals(TextRes(R.string.blocker_rar), blockerOf(card.file!!))
 
         vm.onIntent(ModDetailsIntent.InstallDeckCard)
         advanceUntilIdle()
@@ -134,8 +134,8 @@ class DiscoverDeckTest {
 
         assertEquals(TextRes(R.string.blocker_empty), blocked(GbFileBlocker.EMPTY))
         assertEquals(TextRes(R.string.blocker_not_clean), blocked(GbFileBlocker.NOT_CLEAN))
-        assertEquals(TextRes(R.string.blocker_not_zip_format, "rar"), blocked(GbFileBlocker.NOT_ZIP, GbArchiveFormat.RAR))
-        assertEquals(TextRes(R.string.blocker_not_zip), blocked(GbFileBlocker.NOT_ZIP))
+        assertEquals(TextRes(R.string.blocker_rar), blocked(GbFileBlocker.RAR, GbArchiveFormat.RAR))
+        assertEquals(TextRes(R.string.blocker_not_archive), blocked(GbFileBlocker.NOT_ARCHIVE))
         assertEquals(TextRes(R.string.blocker_unknown), blockerOf(previewFile(1, "f", GbArchiveFormat.ZIP).copy(installable = false)))
     }
 

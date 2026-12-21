@@ -55,7 +55,7 @@ class FakeGameBananaRepository(
         return if (failCategories) Result.failure(ModBridgeException("no categories")) else Result.success(categories)
     }
 
-    /** Mods whose every file is blocked (a 7z only). */
+    /** Mods whose every file is blocked (a rar only). */
     val blockedMods = mutableSetOf<Long>()
 
     override suspend fun details(modId: Long): Result<GbModDetails> {
@@ -72,7 +72,7 @@ class FakeGameBananaRepository(
 
     companion object {
         const val ZIP_ID = 100L
-        const val SEVEN_ZIP_ID = 101L
+        const val RAR_ID = 101L
         const val MAPS_ID = 6866L
         const val SKINS_ID = 11339L
 
@@ -92,7 +92,7 @@ class FakeGameBananaRepository(
             updatedEpochSeconds = 0,
             screenshots = emptyList(),
             files = listOf(
-                file(SEVEN_ZIP_ID, GbArchiveFormat.SEVEN_ZIP, GbFileBlocker.NOT_ZIP),
+                file(RAR_ID, GbArchiveFormat.RAR, GbFileBlocker.RAR),
                 file(ZIP_ID, GbArchiveFormat.ZIP, null),
             ),
             elsewhere = emptyList(),

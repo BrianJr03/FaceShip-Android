@@ -23,7 +23,7 @@ internal object FrontBridge {
     @JvmStatic
     external fun setEnabledMods(settingsFile: String, modsJson: String): String?
 
-    /** `{"installed": ["..."]}`: the folders made in [modsDir]. Zips only. */
+    /** `{"installed": ["..."]}`: the folders made in [modsDir]. A zip or 7z, by its first bytes. */
     @JvmStatic
     external fun installZip(zipPath: String, displayName: String, modsDir: String): String?
 

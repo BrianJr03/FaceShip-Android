@@ -1,6 +1,6 @@
 package jr.brian.faceship.browse
 
-import jr.brian.faceship.browse.FakeGameBananaRepository.Companion.SEVEN_ZIP_ID
+import jr.brian.faceship.browse.FakeGameBananaRepository.Companion.RAR_ID
 import jr.brian.faceship.browse.FakeGameBananaRepository.Companion.ZIP_ID
 import jr.brian.faceship.mods.GbInstallState
 import jr.brian.faceship.mods.ModBridgeException
@@ -98,7 +98,7 @@ class ModDetailsViewModelTest {
     @Test
     fun `a file that does not install is never sent`() = runTest(dispatcher) {
         val vm = opened()
-        vm.onIntent(ModDetailsIntent.Install(SEVEN_ZIP_ID))
+        vm.onIntent(ModDetailsIntent.Install(RAR_ID))
         advanceUntilIdle()
 
         assertEquals(0, repository.installs)

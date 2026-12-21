@@ -343,7 +343,7 @@ private fun DiscoverDeckBlockedPreview() {
             author = stringResource(R.string.preview_gb_author),
             category = stringResource(R.string.preview_gb_category),
         )
-        val file = previewFile(2, stringResource(R.string.preview_gb_file_7z), GbArchiveFormat.SEVEN_ZIP, GbFileBlocker.NOT_ZIP)
+        val file = previewFile(2, stringResource(R.string.preview_gb_file_rar), GbArchiveFormat.RAR, GbFileBlocker.RAR)
         DiscoverDeck(
             browse = BrowseUiState(
                 sort = GbSort.Newest,

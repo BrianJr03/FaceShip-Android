@@ -55,8 +55,8 @@ enum class GbFileBlocker(val key: String) {
     /** GameBanana's virus scan did not call it clean. */
     NOT_CLEAN("not_clean"),
     NO_MD5("no_md5"),
-    /** A 7z or rar archive: installable on a computer only. */
-    NOT_ZIP("not_zip"),
+    /** A rar archive: no unpacker for it on Android under a GPL-compatible license. */
+    RAR("rar"),
     NOT_ARCHIVE("not_archive"),
     ;
 

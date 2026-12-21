@@ -19,12 +19,12 @@
     <string name="mods_load_order">Load order %1$d</string>
 
     <string name="mods_import">Import a mod</string>
-    <string name="mods_import_hint">Pick a .zip file on this device</string>
+    <string name="mods_import_hint">Pick a .zip or .7z file on this device</string>
     <string name="mods_importing">Installing the mod…</string>
     <string name="mods_importing_hint">This can take a moment for big mods</string>
 
     <string name="mods_empty_title">No mods yet</string>
-    <string name="mods_empty_message">Import a mod as a .zip file, or copy its folder to %1$s.</string>
+    <string name="mods_empty_message">Import a mod as a .zip or .7z file, or copy its folder to %1$s.</string>
 
     <string name="mods_installed_title">Installed, turned off</string>
     <string name="mods_installed_one">%1$s is in your mods and off for now.</string>
@@ -35,7 +35,7 @@
     <string name="mods_installed_turn_on">Turn on</string>
     <string name="mods_installed_not_now">Not now</string>
     <string name="mods_import_failed">Couldn\'t install the mod: %1$s</string>
-    <string name="mods_import_empty">That zip has no mods in it.</string>
+    <string name="mods_import_empty">That archive has no mods in it.</string>
     <string name="mods_save_failed">Couldn\'t save which mods are on: %1$s</string>
     <string name="mods_load_failed">Couldn\'t read the mods: %1$s</string>
 

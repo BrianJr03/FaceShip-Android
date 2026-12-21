@@ -149,9 +149,7 @@ fun blockerOf(file: GbFile): TextRes = when (file.blocker) {
     GbFileBlocker.ARCHIVED -> TextRes(R.string.blocker_archived)
     GbFileBlocker.NOT_CLEAN -> TextRes(R.string.blocker_not_clean)
     GbFileBlocker.NO_MD5 -> TextRes(R.string.blocker_no_md5)
-    GbFileBlocker.NOT_ZIP -> file.format?.takeIf { it != GbArchiveFormat.ZIP }
-        ?.let { TextRes(R.string.blocker_not_zip_format, it.key) }
-        ?: TextRes(R.string.blocker_not_zip)
+    GbFileBlocker.RAR -> TextRes(R.string.blocker_rar)
     GbFileBlocker.NOT_ARCHIVE -> TextRes(R.string.blocker_not_archive)
     null -> TextRes(R.string.blocker_unknown)
 }
@@ -190,7 +188,7 @@ private fun GbFileRowPreview() {
                 onIntent = {},
             )
             GbFileRow(
-                file = previewFile(2, stringResource(R.string.preview_gb_file_7z), GbArchiveFormat.SEVEN_ZIP, GbFileBlocker.NOT_ZIP),
+                file = previewFile(2, stringResource(R.string.preview_gb_file_rar), GbArchiveFormat.RAR, GbFileBlocker.RAR),
                 install = InstallStatus.Idle,
                 busy = false,
                 onIntent = {},

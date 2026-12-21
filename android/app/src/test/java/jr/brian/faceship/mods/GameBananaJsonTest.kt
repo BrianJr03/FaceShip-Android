@@ -40,7 +40,7 @@ class GameBananaJsonTest {
         assertEquals(GbArchiveFormat.ZIP, zip.format)
         assertEquals(100L, zip.sizeBytes)
         assertFalse(rar.installable)
-        assertEquals(GbFileBlocker.NOT_ZIP, rar.blocker)
+        assertEquals(GbFileBlocker.RAR, rar.blocker)
         assertEquals(GbArchiveFormat.RAR, rar.format)
     }
 
@@ -75,7 +75,7 @@ class GameBananaJsonTest {
               {"id": 7, "name": "s.zip", "size": 100, "md5": "abc", "format": "zip", "description": "", "downloads": 0,
                "added": 0, "installable": true, "blocker": null},
               {"id": 8, "name": "s.rar", "size": 90, "md5": "d", "format": "rar", "description": "", "downloads": 0,
-               "added": 0, "installable": false, "blocker": "not_zip"}],
+               "added": 0, "installable": false, "blocker": "rar"}],
             "elsewhere": ["mediafire.com"], "pageUrl": "https://gamebanana.com/mods/9"}"""
     }
 }

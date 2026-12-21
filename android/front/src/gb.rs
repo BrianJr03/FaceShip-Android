@@ -1,8 +1,9 @@
 //! GameBanana for the app: a search (or the most downloaded), a mod's page, and a checked
 //! download, answered as JSON. The reading of GameBanana's answers, the file checks and the
 //! download (its hosts, MD5, size cap) are the desktop launcher's own (`gamebanana.rs`); this
-//! adds what Android needs on top: mods rated for adults left out, only zips installable, the
-//! game's categories to filter by, and downloads that can be followed and cancelled by a job id.
+//! adds what Android needs on top: mods rated for adults left out, only zips and 7z archives
+//! installable, the game's categories to filter by, and downloads that can be followed and
+//! cancelled by a job id.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -28,8 +29,8 @@ pub enum Blocker {
     Archived,
     NotClean,
     NoMd5,
-    /// A 7z or rar: installable on a computer, not here.
-    NotZip,
+    /// A rar: installable on a computer, not here (no unpacker for it under a GPL-compatible license).
+    Rar,
     /// Not an archive at all.
     NotArchive,
 }
@@ -41,13 +42,13 @@ impl Blocker {
             Blocker::Archived => "archived",
             Blocker::NotClean => "not_clean",
             Blocker::NoMd5 => "no_md5",
-            Blocker::NotZip => "not_zip",
+            Blocker::Rar => "rar",
             Blocker::NotArchive => "not_archive",
         }
     }
 }
 
-/// In the order of the launcher's [`File::refusal`], then zip only.
+/// In the order of the launcher's [`File::refusal`], then zip or 7z only.
 pub fn blocker(file: &File) -> Option<Blocker> {
     if !file.has_contents {
         Some(Blocker::Empty)
@@ -59,8 +60,8 @@ pub fn blocker(file: &File) -> Option<Blocker> {
         Some(Blocker::NoMd5)
     } else {
         match Format::named(&file.name) {
-            Some(Format::Zip) => None,
-            Some(_) => Some(Blocker::NotZip),
+            Some(Format::Zip | Format::SevenZip) => None,
+            Some(Format::Rar) => Some(Blocker::Rar),
             None => Some(Blocker::NotArchive),
         }
     }
@@ -326,7 +327,7 @@ pub fn cancel(job_id: i64) {
 }
 
 /// Downloads file `file_id` of mod `mod_id` into `folder`, checked as the launcher checks it
-/// (its page read again here, so the MD5 and URL are GameBanana's, not the caller's). Zips only.
+/// (its page read again here, so the MD5 and URL are GameBanana's, not the caller's). Zips and 7z archives only.
 /// `{"path": "..."}`, or STOPPED when cancelled.
 pub fn download(job_id: i64, mod_id: u64, file_id: u64, folder: &Path) -> Result<Value, String> {
     let job = job(job_id);
@@ -389,7 +390,7 @@ mod tests {
     }
 
     #[test]
-    fn details_are_shaped_with_only_zips_installable() {
+    fn details_are_shaped_with_rar_blocked() {
         let d = shape_details(&parse_details(&profile_json("")).unwrap());
         assert_eq!((d["summary"].as_str(), d["description"].as_str()), (Some("Return to the isle!"), Some("Hello\nthere")));
         assert_eq!((d["downloads"].as_u64(), d["updated"].as_u64()), (Some(30), Some(5)));
@@ -398,7 +399,7 @@ mod tests {
         let files = d["files"].as_array().unwrap();
         assert_eq!((files[0]["md5"].as_str(), files[0]["format"].as_str(), files[0]["installable"].as_bool()), (Some("abc"), Some("zip"), Some(true)));
         assert!(files[0]["blocker"].is_null());
-        assert_eq!((files[1]["format"].as_str(), files[1]["blocker"].as_str()), (Some("rar"), Some("not_zip")));
+        assert_eq!((files[1]["format"].as_str(), files[1]["blocker"].as_str()), (Some("rar"), Some("rar")));
         assert_eq!(files[2]["blocker"], "not_clean");
     }
 
@@ -416,7 +417,8 @@ mod tests {
         let good = File { name: "a.zip".into(), md5: "x".into(), scan: "clean".into(), has_contents: true, ..File::default() };
         assert_eq!(blocker(&good), None);
         assert_eq!(good.refusal(), None);
-        assert_eq!(blocker(&File { name: "a.7z".into(), ..good.clone() }), Some(Blocker::NotZip));
+        assert_eq!(blocker(&File { name: "a.7z".into(), ..good.clone() }), None);
+        assert_eq!(blocker(&File { name: "a.rar".into(), ..good.clone() }), Some(Blocker::Rar));
         assert_eq!(blocker(&File { name: "a.exe".into(), ..good.clone() }), Some(Blocker::NotArchive));
         assert_eq!(blocker(&File { md5: String::new(), ..good.clone() }), Some(Blocker::NoMd5));
         assert_eq!(blocker(&File { archived: true, ..good.clone() }), Some(Blocker::Archived));

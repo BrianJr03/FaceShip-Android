@@ -4,7 +4,7 @@ edition = "2024"
 version = "0.1.0"
 license = "GPL-3.0-or-later"
 publish = false
-description = "The Android app's mods over JNI: the mods folder, the enabled list in settings.toml, zip installs, and GameBanana"
+description = "The Android app's mods over JNI: the mods folder, the enabled list in settings.toml, zip and 7z installs, and GameBanana"
 
 # Fork-only: not a member of the root workspace, which is upstream's.
 [workspace]
@@ -25,6 +25,13 @@ zip = { version = "9.9", default-features = false, features = ["deflate-flate2-z
 # Mozilla's roots built in (webpki-roots). No OpenSSL, and Android's certificate store is not read.
 ureq = "3"
 md-5 = "0.10"
+# 7z mods (Android has no 7-Zip for mod_install to run). Pure Rust, Apache-2.0. Reading only: no
+# encoder, no AES (a mod behind a password is refused).
+sevenz-rust2 = { version = "=0.27.0", default-features = false, features = ["bzip2", "deflate", "ppmd"] }
+
+[dev-dependencies]
+# The tests write their own small 7z archives.
+sevenz-rust2 = { version = "=0.27.0", default-features = false, features = ["compress"] }
 
 [profile.release]
 lto = true

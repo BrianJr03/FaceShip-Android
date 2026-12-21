@@ -1,12 +1,14 @@
-//! The mods folder, the enabled list in `settings.toml`, and installing a zip: what the app's
-//! Kotlin side asks for, answered with the desktop launcher's own code.
+//! The mods folder, the enabled list in `settings.toml`, and installing a zip or 7z archive: what
+//! the app's Kotlin side asks for, answered with the desktop launcher's own code.
 
 use std::path::Path;
+use std::time::SystemTime;
 
 use sb4_settings::Settings;
 use serde::Serialize;
 
 use crate::mod_install::{self, Format};
+use crate::sevenz;
 
 /// A folder of the mods folder laid out as an SD card for Riivolution.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -79,17 +81,57 @@ pub fn set_enabled_mods(settings_file: &Path, mods: Vec<String>) -> Result<(), S
     settings.save_to(settings_file).map_err(|e| e.to_string())
 }
 
-/// Installs the zip at `archive` as mods named after `name` in `mods_dir`. Only zips: Android
-/// has no system program that unpacks 7z or rar archives.
-pub fn install_zip(archive: &Path, name: &str, mods_dir: &Path) -> Result<Vec<String>, String> {
+/// Installs the zip or 7z archive at `archive` as mods named after `name` in `mods_dir`. Not rar:
+/// Android has no program that unpacks one, and no unpacker under a GPL-compatible license.
+pub fn install_archive(archive: &Path, name: &str, mods_dir: &Path) -> Result<Vec<String>, String> {
     match Format::of(archive) {
         Some(Format::Zip) => mod_install::install(archive, name, mods_dir),
-        Some(other) => Err(format!(
-            "{} archives cannot be installed on Android: unpack it on a computer and copy its folder into the mods folder, or use a zip",
-            other.name()
-        )),
-        None => Err("the file is not a zip archive".to_string()),
+        Some(Format::SevenZip) => install_7z(archive, name, mods_dir),
+        Some(Format::Rar) => Err(
+            "rar archives cannot be installed on Android: unpack it on a computer and copy its folder into the mods folder, or use a zip or 7z".to_string(),
+        ),
+        None => Err("the file is not a zip or 7z archive".to_string()),
     }
+}
+
+/// As `mod_install::install`, with the archive unpacked by [`sevenz`] instead of a program of the
+/// system's: staged in `.unpacking-<process>`, then each Riivolution root moved in, all or none.
+fn install_7z(archive: &Path, name: &str, mods_dir: &Path) -> Result<Vec<String>, String> {
+    let staging = mods_dir.join(format!(".unpacking-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&staging);
+    mod_install::remove_stale(mods_dir, |name| name.starts_with(".unpacking-"), SystemTime::now());
+    std::fs::create_dir_all(&staging).map_err(|e| format!("{}: {e}", staging.display()))?;
+    let result = sevenz::unpack(archive, &staging, &|| false).and_then(|()| move_roots(&staging, name, mods_dir));
+    let _ = std::fs::remove_dir_all(&staging);
+    result
+}
+
+fn move_roots(staging: &Path, name: &str, mods_dir: &Path) -> Result<Vec<String>, String> {
+    let roots = mod_install::riivolution_roots(staging);
+    if roots.is_empty() {
+        return Err(
+            "it has no riivolution folder with an XML file in it, so it is not a Riivolution mod: see its page on GameBanana for how it is used".to_string(),
+        );
+    }
+    let base = mod_install::folder_name(name);
+    let mut made: Vec<String> = Vec::new();
+    for (i, root) in roots.iter().enumerate() {
+        let first = if roots.len() == 1 { base.clone() } else { format!("{base} {}", i + 1) };
+        let mut folder = first.clone();
+        let mut n = 2;
+        while mods_dir.join(&folder).exists() {
+            folder = format!("{first} ({n})");
+            n += 1;
+        }
+        if let Err(e) = std::fs::rename(root, mods_dir.join(&folder)) {
+            for moved in &made {
+                let _ = std::fs::remove_dir_all(mods_dir.join(moved));
+            }
+            return Err(format!("{}: {e}", mods_dir.join(&folder).display()));
+        }
+        made.push(folder);
+    }
+    Ok(made)
 }
 
 #[cfg(test)]
@@ -100,6 +142,7 @@ mod tests {
     use sb4_settings::{FramerateCap, WindowMode};
 
     use super::*;
+    use crate::sevenz::tests::sevenz_with;
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("faceship-front-{name}-{}", std::process::id()));
@@ -196,7 +239,7 @@ mod tests {
         let mods = dir.join("mods");
         let archive = dir.join("luigi.zip");
         zip_with(&archive, &[("riivolution/luigi.xml", b"<wiidisc/>"), ("Luigi/files/a.arc", b"a")]);
-        assert_eq!(install_zip(&archive, "Luigi", &mods).unwrap(), vec!["Luigi"]);
+        assert_eq!(install_archive(&archive, "Luigi", &mods).unwrap(), vec!["Luigi"]);
         assert!(mods.join("Luigi/riivolution/luigi.xml").is_file());
         // A folder that is not a mod, and an install in progress, are not listed.
         std::fs::create_dir_all(mods.join("textures/stuff")).unwrap();
@@ -212,7 +255,7 @@ mod tests {
         let mods = dir.join("mods");
         let archive = dir.join("g63.zip");
         zip_with(&archive, &[("Galaxy 63 v1.2/Riivolution/g63.xml", b"<wiidisc/>"), ("Galaxy 63 v1.2/Riivolution/extra.XML", b"<wiidisc/>"), ("Galaxy 63 v1.2/files/a.arc", b"a")]);
-        assert_eq!(install_zip(&archive, "Galaxy 63", &mods).unwrap(), vec!["Galaxy 63"]);
+        assert_eq!(install_archive(&archive, "Galaxy 63", &mods).unwrap(), vec!["Galaxy 63"]);
         assert!(mods.join("Galaxy 63/files/a.arc").is_file());
         let listed = list_mods(&mods).unwrap();
         assert_eq!(listed, vec![ModInfo { name: "Galaxy 63".into(), xmls: vec!["extra.XML".into(), "g63.xml".into()] }]);
@@ -225,7 +268,7 @@ mod tests {
         let mods = dir.join("mods");
         let archive = dir.join("bad.zip");
         zip_with(&archive, &[("riivolution/x.xml", b"<wiidisc/>"), ("../../evil.txt", b"x")]);
-        assert!(install_zip(&archive, "bad", &mods).is_err());
+        assert!(install_archive(&archive, "bad", &mods).is_err());
         assert!(!dir.join("evil.txt").exists() && !std::env::temp_dir().join("evil.txt").exists());
         assert_eq!(std::fs::read_dir(&mods).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(&dir);
@@ -237,21 +280,51 @@ mod tests {
         let mods = dir.join("mods");
         let archive = dir.join("textures.zip");
         zip_with(&archive, &[("tex1_64x64_abc.png", b"x")]);
-        assert!(install_zip(&archive, "t", &mods).unwrap_err().contains("not a Riivolution mod"));
+        assert!(install_archive(&archive, "t", &mods).unwrap_err().contains("not a Riivolution mod"));
         assert_eq!(std::fs::read_dir(&mods).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn only_zips_are_installed() {
+    fn rar_and_other_files_are_not_installed() {
         let dir = scratch("formats");
         let mods = dir.join("mods");
         let rar = dir.join("mod.zip");
         std::fs::write(&rar, mod_install::TEST_RAR).unwrap();
-        assert!(install_zip(&rar, "m", &mods).unwrap_err().contains("rar archives cannot be installed on Android"));
+        assert!(install_archive(&rar, "m", &mods).unwrap_err().contains("rar archives cannot be installed on Android"));
         let text = dir.join("readme.zip");
         std::fs::write(&text, "hello").unwrap();
-        assert!(install_zip(&text, "m", &mods).unwrap_err().contains("not a zip"));
+        assert!(install_archive(&text, "m", &mods).unwrap_err().contains("not a zip or 7z"));
+        assert_eq!(std::fs::read_dir(&mods).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_7z_mod_installs_by_its_first_bytes_and_is_listed() {
+        let dir = scratch("7z");
+        let mods = dir.join("mods");
+        // Named .zip on purpose: the format is read from the first bytes.
+        let archive = dir.join("g63.zip");
+        sevenz_with(&archive, &[("Galaxy 63 v1.2/riivolution/g63.xml", b"<wiidisc/>"), ("Galaxy 63 v1.2/files/a.arc", b"a")]);
+        assert_eq!(install_archive(&archive, "Galaxy 63", &mods).unwrap(), vec!["Galaxy 63"]);
+        assert_eq!(install_archive(&archive, "Galaxy 63", &mods).unwrap(), vec!["Galaxy 63 (2)"]);
+        assert!(mods.join("Galaxy 63/files/a.arc").is_file());
+        let names: Vec<String> = list_mods(&mods).unwrap().into_iter().map(|m| m.name).collect();
+        assert_eq!(names, ["Galaxy 63", "Galaxy 63 (2)"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_7z_that_slips_or_is_not_a_mod_leaves_nothing() {
+        let dir = scratch("7z-bad");
+        let mods = dir.join("mods");
+        let slip = dir.join("slip.7z");
+        sevenz_with(&slip, &[("riivolution/x.xml", b"<wiidisc/>"), ("../../evil.txt", b"x")]);
+        assert!(install_archive(&slip, "bad", &mods).unwrap_err().contains("leaves its folder"));
+        assert!(!dir.join("evil.txt").exists());
+        let textures = dir.join("textures.7z");
+        sevenz_with(&textures, &[("tex1_64x64_abc.png", b"x")]);
+        assert!(install_archive(&textures, "t", &mods).unwrap_err().contains("not a Riivolution mod"));
         assert_eq!(std::fs::read_dir(&mods).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
