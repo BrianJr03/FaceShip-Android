@@ -69,6 +69,8 @@
     <string name="settings_driver_versions">Driver %1$s, package %2$s</string>
     <string name="settings_driver_version">Driver %1$s</string>
     <string name="settings_driver_package_location">From %1$s</string>
+    <string name="settings_driver_library">Library %1$s</string>
+    <string name="settings_driver_crashed">%1$s Play asks which driver to use until a start with it goes well</string>
     <string name="settings_driver_none">No driver package. Put an AdrenoTools package (meta.json and its library) in %1$s to choose it here</string>
     <string name="settings_driver_unreadable">Driver package can\'t be read</string>
     <string name="settings_driver_unreadable_description">Check meta.json and its library in %1$s. The system driver is used meanwhile</string>

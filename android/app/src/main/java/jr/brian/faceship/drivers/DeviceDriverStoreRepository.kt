@@ -1,0 +1,106 @@
+package jr.brian.faceship.drivers
+
+import android.content.Context
+import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.File
+import java.io.IOException
+import javax.inject.Inject
+import javax.inject.Singleton
+import jr.brian.faceship.settings.SettingsRepository
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
+
+/** The store in `noBackupFilesDir`; the choice is saved through [settings] (settings.xml). */
+@Singleton
+class DeviceDriverStoreRepository internal constructor(
+    private val dirs: DriverStoreDirs,
+    private val legacyDir: () -> File?,
+    private val oldCopy: File?,
+    private val settings: SettingsRepository,
+    private val exits: GameExitSource,
+    private val io: CoroutineDispatcher,
+    private val clock: () -> Long,
+) : DriverStoreRepository {
+
+    @Inject
+    constructor(@ApplicationContext context: Context, settings: SettingsRepository, exits: GameExitSource) : this(
+        dirs = DriverStoreDirs.of(context),
+        legacyDir = { context.getExternalFilesDir(null)?.let { File(it, LEGACY_DIR) } },
+        oldCopy = File(context.filesDir, LEGACY_DIR),
+        settings = settings,
+        exits = exits,
+        io = Dispatchers.IO,
+        clock = System::currentTimeMillis,
+    )
+
+    override suspend fun state(): Result<DriverStoreState> = withContext(io) {
+        runCatching {
+            migrate()
+            resolveLastStart()
+            val drivers = DriverStore.list(dirs)
+            val key = activeKey()
+            val active = when (key) {
+                SYSTEM_DRIVER -> ActiveDriver.System
+                else -> drivers.firstOrNull { it.id == key }?.let { ActiveDriver.Custom(it) } ?: ActiveDriver.Missing(key)
+            }
+            DriverStoreState(drivers = drivers, active = active, crash = DriverLaunch.crash(dirs))
+        }
+    }
+
+    override suspend fun importFolder(folder: File): Result<StoredDriver> = withContext(io) {
+        runCatching { DriverStore.import(dirs, folder, clock()) }
+    }
+
+    override suspend fun select(key: String): Result<Unit> = withContext(io) {
+        runCatching {
+            require(key == SYSTEM_DRIVER || DriverStore.find(dirs, key) != null) { "no such driver: $key" }
+            DriverLaunch.clearRecords(dirs)
+            settings.setActiveDriver(key).getOrThrow()
+        }
+    }
+
+    override suspend fun remove(id: String): Result<Unit> = withContext(io) {
+        runCatching {
+            if (activeKey() == id) settings.setActiveDriver(SYSTEM_DRIVER).getOrThrow()
+            if (DriverLaunch.crash(dirs)?.driverId == id) DriverLaunch.clearRecords(dirs)
+            DriverStore.remove(dirs, id)
+            Unit
+        }
+    }
+
+    override suspend fun useFolderPackage(): Result<StoredDriver> = withContext(io) {
+        runCatching {
+            val folder = legacyDir() ?: throw IOException("no external files folder")
+            val driver = DriverStore.import(dirs, folder, clock())
+            select(driver.id).getOrThrow()
+            driver
+        }
+    }
+
+    private suspend fun activeKey(): String {
+        val saved = settings.settings.first().driver
+        return DriverMigration.activeKey(saved.chosen, saved.legacyChoice, DriverMigration.migratedId(dirs))
+    }
+
+    private fun resolveLastStart() {
+        try {
+            DriverLaunch.resolve(dirs, exits.exits(), exits.gameProcess)
+        } catch (e: IOException) {
+            // The trial stays; the next look settles it.
+        }
+    }
+
+    private fun migrate() {
+        try {
+            DriverMigration.migrate(dirs, legacyDir(), oldCopy, clock())
+        } catch (e: IOException) {
+            // Doesn't hide the store; tried again on the next look.
+        }
+    }
+
+    private companion object {
+        const val LEGACY_DIR = "driver"
+    }
+}

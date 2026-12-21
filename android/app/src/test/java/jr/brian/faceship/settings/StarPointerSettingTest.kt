@@ -1,5 +1,6 @@
 package jr.brian.faceship.settings
 
+import jr.brian.faceship.drivers.FakeDriverStoreRepository
 import jr.brian.faceship.themeart.FakeThemeArtRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -21,7 +22,7 @@ class StarPointerSettingTest {
     private val prefs = FakeSharedPreferences()
 
     private fun viewModel() =
-        SettingsViewModel(PrefsSettingsRepository(lazyOf(prefs), dispatcher), FakeGameDataRepository(), FakeThemeArtRepository())
+        SettingsViewModel(PrefsSettingsRepository(lazyOf(prefs), dispatcher), FakeGameDataRepository(), FakeThemeArtRepository(), FakeDriverStoreRepository())
 
     @Before
     fun setUp() = Dispatchers.setMain(dispatcher)

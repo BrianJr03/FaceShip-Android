@@ -15,4 +15,15 @@
     <string name="crash_report_cut">The report is long, so only its start is shown here.</string>
     <string name="crash_report_failed">Couldn\'t read the crash report: %1$s</string>
     <string name="crash_report_close">Close</string>
+
+    <string name="driver_crash_title">The game crashed with %1$s</string>
+    <string name="driver_crash_reason_crash">Last time it crashed soon after it started.</string>
+    <string name="driver_crash_reason_native">Last time it crashed in native code soon after it started.</string>
+    <string name="driver_crash_reason_anr">Last time it stopped responding soon after it started.</string>
+    <string name="driver_crash_reason_init">Last time it couldn\'t start.</string>
+    <string name="driver_crash_reason_signal">Soon after it started last time, it was stopped by signal %1$d.</string>
+    <string name="driver_crash_reason_exit">Soon after it started last time, it quit with error code %1$d.</string>
+    <string name="driver_crash_message">Try the system driver for this run, or give %1$s another go. Your choice in Settings stays as it is.</string>
+    <string name="driver_crash_use_system">Use the system driver this time</string>
+    <string name="driver_crash_keep">Keep %1$s</string>
 </resources>

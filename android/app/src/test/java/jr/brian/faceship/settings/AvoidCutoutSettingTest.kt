@@ -1,5 +1,6 @@
 package jr.brian.faceship.settings
 
+import jr.brian.faceship.drivers.FakeDriverStoreRepository
 import jr.brian.faceship.themeart.FakeThemeArtRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -24,7 +25,7 @@ class AvoidCutoutSettingTest {
 
     private fun repository() = PrefsSettingsRepository(lazyOf(prefs), dispatcher)
 
-    private fun viewModel() = SettingsViewModel(repository(), gameData, FakeThemeArtRepository())
+    private fun viewModel() = SettingsViewModel(repository(), gameData, FakeThemeArtRepository(), FakeDriverStoreRepository())
 
     @Before
     fun setUp() = Dispatchers.setMain(dispatcher)

@@ -1,5 +1,6 @@
 package jr.brian.faceship.settings
 
+import jr.brian.faceship.drivers.FakeDriverStoreRepository
 import jr.brian.faceship.themeart.FakeThemeArtRepository
 import jr.brian.faceship.themeart.ThemeArt
 import jr.brian.faceship.themeart.ThemeArtFailure
@@ -29,7 +30,7 @@ class GalaxyThemeArtTest {
     private val art = ThemeArt(logo = "logo.png", backdrop = "backdrop.png")
 
     private fun viewModel(themeArt: FakeThemeArtRepository) =
-        SettingsViewModel(PrefsSettingsRepository(lazyOf(prefs), dispatcher), gameData, themeArt)
+        SettingsViewModel(PrefsSettingsRepository(lazyOf(prefs), dispatcher), gameData, themeArt, FakeDriverStoreRepository())
 
     @Before
     fun setUp() = Dispatchers.setMain(dispatcher)

@@ -4,9 +4,7 @@ import android.text.format.Formatter
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -17,9 +15,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import jr.brian.faceship.R
 import jr.brian.faceship.ui.components.FsCard
@@ -102,74 +98,6 @@ internal fun ScreensSection(
                 description = stringResource(R.string.settings_avoid_cutout_description),
                 checked = state.avoidCutout,
                 onCheckedChange = { onIntent(SettingsIntent.SetAvoidCutout(it)) },
-            )
-        }
-    }
-}
-
-/** The system driver, and the package in `driver/` to choose instead when there is one. */
-@Composable
-internal fun DriverSection(files: GameDataStatus, choice: DriverChoice, onIntent: (SettingsIntent) -> Unit) {
-    SettingsSection(title = stringResource(R.string.settings_section_driver)) {
-        when (val driver = files.driver) {
-            is DriverPackageStatus.Installed -> {
-                DriverRow(
-                    title = stringResource(R.string.settings_driver_system),
-                    description = stringResource(R.string.settings_driver_system_description),
-                    inUse = choice == DriverChoice.System,
-                    onClick = { onIntent(SettingsIntent.SetDriver(DriverChoice.System)) },
-                )
-                DriverRow(
-                    title = driver.name.ifBlank { stringResource(R.string.settings_driver_package_fallback) },
-                    description = packageDescription(driver, files.driverPath),
-                    inUse = choice == DriverChoice.Package,
-                    onClick = { onIntent(SettingsIntent.SetDriver(DriverChoice.Package)) },
-                )
-            }
-            DriverPackageStatus.None -> FsFocusRow(onClick = { onIntent(SettingsIntent.Refresh) }) {
-                FsRowText(
-                    title = stringResource(R.string.settings_driver_system),
-                    description = stringResource(R.string.settings_driver_none, files.driverPath),
-                )
-            }
-            DriverPackageStatus.Unreadable -> FsFocusRow(onClick = { onIntent(SettingsIntent.Refresh) }) {
-                FsRowText(
-                    title = stringResource(R.string.settings_driver_unreadable),
-                    description = stringResource(R.string.settings_driver_unreadable_description, files.driverPath),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun packageDescription(driver: DriverPackageStatus.Installed, path: String): String {
-    val driverVersion = driver.driverVersion
-    val packageVersion = driver.packageVersion
-    return when {
-        driverVersion != null && packageVersion != null ->
-            stringResource(R.string.settings_driver_versions, driverVersion, packageVersion)
-        driverVersion != null -> stringResource(R.string.settings_driver_version, driverVersion)
-        else -> stringResource(R.string.settings_driver_package_location, path)
-    }
-}
-
-/** One driver to choose: the whole row is the target, "In use" marks the chosen one. */
-@Composable
-private fun DriverRow(title: String, description: String, inUse: Boolean, onClick: () -> Unit) {
-    FsFocusRow(
-        onClick = onClick,
-        selected = inUse,
-        role = Role.RadioButton,
-        modifier = Modifier.semantics { selected = inUse },
-    ) {
-        FsRowText(title = title, description = description, modifier = Modifier.weight(1f))
-        if (inUse) {
-            Spacer(Modifier.width(FsTheme.spacing.lg))
-            Text(
-                text = stringResource(R.string.settings_in_use),
-                style = FsTheme.typography.label,
-                color = FsTheme.colors.accent,
             )
         }
     }

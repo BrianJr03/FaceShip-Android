@@ -69,11 +69,11 @@ class PrefsSettingsRepository internal constructor(
         }
     }
 
-    override suspend fun setDriver(choice: DriverChoice): Result<Unit> = withContext(io) {
+    override suspend fun setActiveDriver(key: String): Result<Unit> = withContext(io) {
         runCatching {
             val store = prefs.value
-            store.edit(commit = true) { putString(KEY_DRIVER, choice.key) }
-            check(store.read().driver == choice) { "settings not saved" }
+            store.edit(commit = true) { putString(KEY_ACTIVE_DRIVER, key) }
+            check(store.read().driver.chosen == key) { "settings not saved" }
         }
     }
 
@@ -139,7 +139,7 @@ class PrefsSettingsRepository internal constructor(
             animateStars = getBoolean(KEY_ANIMATE_STARS, defaults.animateStars),
             shipPosition = readShipPosition(),
             shipSize = ShipSize.fromKey(getString(KEY_SHIP_SIZE, null)),
-            driver = DriverChoice.fromKey(getString(KEY_DRIVER, null)),
+            driver = DriverSetting(chosen = getString(KEY_ACTIVE_DRIVER, null), legacyChoice = getString(KEY_DRIVER, null)),
             useSecondScreen = getBoolean(KEY_USE_SECOND_SCREEN, defaults.useSecondScreen),
             theme = ThemeChoice.fromKey(getString(KEY_THEME, null)),
             discoverRiivolutionOnly = getBoolean(KEY_DISCOVER_RIIVOLUTION_ONLY, defaults.discoverRiivolutionOnly),
@@ -161,7 +161,9 @@ class PrefsSettingsRepository internal constructor(
          * screen, camera cutout) and [ThemeSetting] (theme, game art and Star Pointer).
          */
         const val PREFS = "settings"
+        /** Before the driver store: `system` or `package`. Read only, by the migration. */
         const val KEY_DRIVER = "driver"
+        const val KEY_ACTIVE_DRIVER = "active_driver"
         const val KEY_USE_SECOND_SCREEN = "use_second_screen"
         const val KEY_ANIMATE_STARS = "animate_stars"
         const val KEY_THEME = "theme"

@@ -4,7 +4,9 @@
      cutout") and saved loadouts. Include rules leave out everything else:
      safe_mode crash detection, files, databases and the game's data on external storage. Art drawn
      from the game files (theme-art) lives in noBackupFilesDir, which no backup takes, and must
-     never be included here. Keep in step with full_backup_content.xml. -->
+     never be included here. Vulkan drivers (drivers, driver-state) live there too and are never
+     backed up; a restored active driver that isn't in the store reads as the system's.
+     Keep in step with full_backup_content.xml. -->
 <data-extraction-rules>
     <cloud-backup>
         <include domain="sharedpref" path="settings.xml" />

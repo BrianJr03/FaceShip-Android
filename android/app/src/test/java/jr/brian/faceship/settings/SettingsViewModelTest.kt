@@ -1,5 +1,12 @@
 package jr.brian.faceship.settings
 
+import jr.brian.faceship.drivers.ActiveDriver
+import jr.brian.faceship.drivers.DriverStartupCrash
+import jr.brian.faceship.drivers.DriverStoreState
+import jr.brian.faceship.drivers.FakeDriverStoreRepository
+import jr.brian.faceship.drivers.SYSTEM_DRIVER
+import jr.brian.faceship.drivers.StartupCrashKind
+import jr.brian.faceship.drivers.StoredDriver
 import jr.brian.faceship.themeart.FakeThemeArtRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -24,8 +31,9 @@ class SettingsViewModelTest {
     private val gameData = FakeGameDataRepository()
 
     private val themeArt = FakeThemeArtRepository()
+    private val drivers = FakeDriverStoreRepository()
 
-    private fun viewModel() = SettingsViewModel(PrefsSettingsRepository(lazyOf(prefs), dispatcher), gameData, themeArt)
+    private fun viewModel() = SettingsViewModel(PrefsSettingsRepository(lazyOf(prefs), dispatcher), gameData, themeArt, drivers)
 
     @Before
     fun setUp() = Dispatchers.setMain(dispatcher)
@@ -122,13 +130,31 @@ class SettingsViewModelTest {
     }
 
     @Test
-    fun `the driver choice is saved for the game`() = runTest(dispatcher) {
+    fun `choosing a driver selects it in the store and shows it in use`() = runTest(dispatcher) {
+        drivers.state = DriverStoreState(drivers = listOf(TURNIP), active = ActiveDriver.Custom(TURNIP), crash = DriverStartupCrash(TURNIP.id, 1L, StartupCrashKind.NativeCrash))
         val vm = viewModel()
-        assertEquals(DriverChoice.Package, vm.state.value.driver)
+        assertEquals(TURNIP, vm.state.value.drivers?.crashedWith)
+        // A crash doesn't set the chosen driver aside: it stays in use and Play asks.
+        assertEquals(TURNIP, vm.state.value.drivers?.inUse)
 
-        vm.onIntent(SettingsIntent.SetDriver(DriverChoice.System))
-        assertEquals(DriverChoice.System, vm.state.value.driver)
-        assertEquals("system", prefs.getString("driver", null))
+        vm.onIntent(SettingsIntent.SelectDriver(TURNIP.id))
+        assertEquals(TURNIP, vm.state.value.drivers?.inUse)
+        assertNull(vm.state.value.drivers?.crash)
+        assertNull(vm.state.value.drivers?.crashedWith)
+
+        vm.onIntent(SettingsIntent.SelectDriver(SYSTEM_DRIVER))
+        assertEquals(listOf(TURNIP.id, SYSTEM_DRIVER), drivers.selected)
+        assertNull(vm.state.value.drivers?.inUse)
+    }
+
+    @Test
+    fun `using the folder package imports and selects it`() = runTest(dispatcher) {
+        drivers.folderPackage = TURNIP
+        val vm = viewModel()
+        assertNull(vm.state.value.drivers?.inUse)
+
+        vm.onIntent(SettingsIntent.UseDriverFolderPackage)
+        assertEquals(TURNIP, vm.state.value.drivers?.inUse)
     }
 
     @Test
@@ -248,7 +274,7 @@ class SettingsViewModelTest {
     fun `other settings do not move focus to the second screen switch`() = runTest(dispatcher) {
         val vm = viewModel()
         vm.onIntent(SettingsIntent.SetAnimateStars(false))
-        vm.onIntent(SettingsIntent.SetDriver(DriverChoice.Package))
+        vm.onIntent(SettingsIntent.SelectDriver(SYSTEM_DRIVER))
         vm.onIntent(SettingsIntent.SecondScreenPresent(true))
         vm.onIntent(SettingsIntent.Refresh)
 
@@ -299,5 +325,17 @@ class SettingsViewModelTest {
 
         vm.onIntent(SettingsIntent.ScreenSwitchRefocusDone)
         assertEquals(FakeGameDataRepository.REPORT, vm.state.value.confirmDelete)
+    }
+
+    private companion object {
+        val TURNIP = StoredDriver(
+            id = "mesa-turnip",
+            name = "Mesa Turnip",
+            libraryName = "libvulkan_freedreno.so",
+            driverVersion = null,
+            packageVersion = null,
+            sha256 = "00",
+            importedAtMillis = 1L,
+        )
     }
 }

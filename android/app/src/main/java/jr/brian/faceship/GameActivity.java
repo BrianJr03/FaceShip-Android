@@ -9,32 +9,27 @@ import android.os.Process;
 import android.util.Log;
 
 import java.io.File;
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
-import jr.brian.faceship.driver.DriverLibraryFiles;
+import jr.brian.faceship.drivers.DriverLaunch;
+import jr.brian.faceship.drivers.LaunchDriver;
 import jr.brian.faceship.game.FileOwnership;
 import jr.brian.faceship.game.GameLibrary;
 import jr.brian.faceship.game.GameLibraryStatus;
 import jr.brian.faceship.ingame.InGameScreenController;
-import jr.brian.faceship.settings.GameDriverSetting;
 import jr.brian.faceship.settings.ScreenSetting;
 import jr.brian.faceship.ui.system.Cutout;
 import jr.brian.faceship.ui.system.Immersive;
 
-import org.json.JSONException;
-import org.json.JSONObject;
 import org.libsdl.app.SDLActivity;
 
 /**
  * The game, run by SDL. Its files live in the app's external files folder
  * (Android/data/jr.brian.faceship/files): extracted/ for the game, nand/ for saves, hd/pack for
- * the HD textures, driver/ for a Vulkan driver of the player's own (an AdrenoTools package:
- * meta.json and the library), and game.log for what the game prints. The game itself (libmain.so)
+ * the HD textures, and game.log for what the game prints. A Vulkan driver of the player's own
+ * comes from the app-private driver store ({@link DriverLaunch}). The game itself (libmain.so)
  * is the player's copy from {@link GameLibrary}, or the one a local build bundles; without a
  * usable one this finishes at once and sends the home screen to its setup checklist, never to
  * SDL's error dialog.
@@ -43,14 +38,16 @@ public class GameActivity extends SDLActivity {
     private static final String TAG = "FaceShip";
     private static final String GAME_FILES = "extracted";
     private static final String SAVES = "nand";
-    private static final String DRIVER = "driver";
-    private static final String DRIVER_META = "meta.json";
-    private static final String DRIVER_LIBRARY_KEY = "libraryName";
+    /** The cache folder libadrenotools keeps its own files in. */
+    private static final String DRIVER_TMP = "driver";
     /** Extra game options for a development run: am start ... --es args "--vk-validation". */
     private static final String EXTRA_ARGS = "args";
-    /** am start ... --es driver system: the system's Vulkan driver even where driver/ has one. */
+    /** am start ... --es driver system|package|<store id>: this run's Vulkan driver, past the player's choice. */
     private static final String EXTRA_DRIVER = "driver";
-    private static final String SYSTEM_DRIVER = "system";
+    /** Set by the home screen when the player picks the system driver for this run after a crash. */
+    public static final String EXTRA_SYSTEM_DRIVER_ONCE = "system_driver_once";
+    /** How long the game stays on screen with a store driver before that start counts as good. */
+    private static final long STARTUP_GRACE_MS = 20000;
     private static final String ENV_FLAG = "--android-env";
     /** Set by the home screen's "Play without mods": this run only, the saved list unchanged. */
     public static final String EXTRA_NO_MODS = "no_mods";
@@ -67,6 +64,9 @@ public class GameActivity extends SDLActivity {
     private InGameScreenController bottomScreen;
     /** Null when there is no usable game library: SDL then loads alone and this finishes. */
     private File gameLibrary;
+    /** A store driver was handed to the game and its start isn't confirmed yet (set on SDL's thread). */
+    private volatile boolean driverOnTrial;
+    private boolean started;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -99,6 +99,8 @@ public class GameActivity extends SDLActivity {
     @Override
     protected void onStart() {
         super.onStart();
+        started = true;
+        scheduleStartupCheck();
         if (bottomScreen != null) {
             bottomScreen.start();
         }
@@ -134,6 +136,8 @@ public class GameActivity extends SDLActivity {
 
     @Override
     protected void onStop() {
+        started = false;
+        mainHandler.removeCallbacks(confirmStartup);
         if (bottomScreen != null) {
             bottomScreen.stop();
         }
@@ -225,14 +229,7 @@ public class GameActivity extends SDLActivity {
             "--android-home", home.getAbsolutePath(),
             "--disc", new File(home, GAME_FILES).getAbsolutePath(),
             "--nand", new File(home, SAVES).getAbsolutePath()));
-        String driverChoice = getIntent() == null ? null : getIntent().getStringExtra(EXTRA_DRIVER);
-        // A development run's driver extra wins over the Settings choice.
-        boolean systemDriver = driverChoice == null
-            ? GameDriverSetting.useSystemDriver(this)
-            : SYSTEM_DRIVER.equals(driverChoice);
-        if (!systemDriver) {
-            args.addAll(driverArguments(new File(home, DRIVER)));
-        }
+        args.addAll(driverArguments());
         if (getIntent() != null && getIntent().getBooleanExtra(EXTRA_NO_MODS, false)) {
             args.add(NO_MODS_FLAG);
         }
@@ -244,39 +241,48 @@ public class GameActivity extends SDLActivity {
     }
 
     /**
-     * The game's options for the driver package in {@code source}, copied into the app's private
-     * folder first (a library cannot be loaded from shared storage). None where there is none.
+     * The game's options for the active store driver, already in app-private storage (a library
+     * can't be loaded from shared storage). None for the system's driver. A development run's
+     * driver extra (system, package or a store id) wins over the Settings choice.
      */
-    private List<String> driverArguments(File source) {
+    private List<String> driverArguments() {
         List<String> none = new ArrayList<>();
-        File meta = new File(source, DRIVER_META);
-        if (!meta.isFile()) {
+        File tmp = new File(getCacheDir(), DRIVER_TMP);
+        if (!tmp.isDirectory() && !tmp.mkdirs()) {
+            Log.w(TAG, "no folder for the driver's own files: the system driver is used");
             return none;
         }
-        if (meta.length() > DriverLibraryFiles.META_MAX_BYTES) {
-            Log.w(TAG, "driver package not used: meta.json is too large");
+        String devExtra = getIntent() == null ? null : getIntent().getStringExtra(EXTRA_DRIVER);
+        boolean systemOnce = getIntent() != null && getIntent().getBooleanExtra(EXTRA_SYSTEM_DRIVER_ONCE, false);
+        LaunchDriver driver = DriverLaunch.prepare(this, devExtra, systemOnce);
+        if (driver == null) {
             return none;
         }
-        try {
-            String name = new JSONObject(new String(Files.readAllBytes(meta.toPath()), StandardCharsets.UTF_8))
-                .getString(DRIVER_LIBRARY_KEY);
-            File privateDir = new File(getFilesDir(), DRIVER);
-            if (DriverLibraryFiles.install(source, name, privateDir) == null) {
-                Log.w(TAG, "driver package not used: unsafe or missing library " + JSONObject.quote(name));
-                return none;
-            }
-            File tmp = new File(getCacheDir(), DRIVER);
-            if (!tmp.isDirectory() && !tmp.mkdirs()) {
-                return none;
-            }
-            return Arrays.asList(
-                ENV_FLAG, "SB4_ADRENOTOOLS_DRIVER=" + privateDir.getAbsolutePath() + "/",
-                ENV_FLAG, "SB4_ADRENOTOOLS_NAME=" + name,
-                ENV_FLAG, "SB4_ADRENOTOOLS_TMP=" + tmp.getAbsolutePath() + "/",
-                ENV_FLAG, "SB4_NATIVE_LIB_DIR=" + getApplicationInfo().nativeLibraryDir + "/");
-        } catch (IOException | JSONException e) {
-            Log.w(TAG, "driver package not used", e);
-            return none;
+        Log.i(TAG, "Vulkan driver from the store: " + driver.getId());
+        driverOnTrial = true;
+        mainHandler.post(this::scheduleStartupCheck);
+        return Arrays.asList(
+            ENV_FLAG, "SB4_ADRENOTOOLS_DRIVER=" + driver.getDir().getAbsolutePath() + "/",
+            ENV_FLAG, "SB4_ADRENOTOOLS_NAME=" + driver.getLibraryName(),
+            ENV_FLAG, "SB4_ADRENOTOOLS_TMP=" + tmp.getAbsolutePath() + "/",
+            ENV_FLAG, "SB4_NATIVE_LIB_DIR=" + getApplicationInfo().nativeLibraryDir + "/");
+    }
+
+    /**
+     * A start with a store driver counts as good once the game has stayed on screen for
+     * {@link #STARTUP_GRACE_MS}; a crash before then makes the next Play ask about the driver.
+     */
+    private void scheduleStartupCheck() {
+        mainHandler.removeCallbacks(confirmStartup);
+        if (driverOnTrial && started) {
+            mainHandler.postDelayed(confirmStartup, STARTUP_GRACE_MS);
         }
     }
+
+    private final Runnable confirmStartup = () -> {
+        if (driverOnTrial && mSDLThread != null && mSDLThread.isAlive()) {
+            driverOnTrial = false;
+            DriverLaunch.confirmStartup(this);
+        }
+    };
 }

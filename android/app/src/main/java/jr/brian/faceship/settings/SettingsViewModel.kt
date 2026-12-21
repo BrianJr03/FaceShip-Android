@@ -7,6 +7,8 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import jr.brian.faceship.R
+import jr.brian.faceship.drivers.DriverStoreRepository
+import jr.brian.faceship.drivers.DriverStoreState
 import jr.brian.faceship.themeart.ThemeArtRepository
 import jr.brian.faceship.themeart.ThemeArtState
 import kotlinx.coroutines.Job
@@ -35,7 +37,8 @@ data class SettingsUiState(
     val animateStars: Boolean = AppSettings().animateStars,
     val shipPosition: ShipPosition? = AppSettings().shipPosition,
     val shipSize: ShipSize = AppSettings().shipSize,
-    val driver: DriverChoice = AppSettings().driver,
+    /** The driver store and the choice in force; null until first looked at. */
+    val drivers: DriverStoreState? = null,
     val useSecondScreen: Boolean = AppSettings().useSecondScreen,
     val theme: ThemeChoice = AppSettings().theme,
     /** The device has a second display right now; "Use the second screen" shows only then. */
@@ -105,7 +108,11 @@ sealed interface SettingsIntent {
     /** Looks at the game's files again (the player may have copied some in). */
     data object Refresh : SettingsIntent
 
-    data class SetDriver(val choice: DriverChoice) : SettingsIntent
+    /** `system` or a store id; also clears the startup crash record. */
+    data class SelectDriver(val key: String) : SettingsIntent
+
+    /** Imports the package in the external `driver/` folder into the store and selects it. */
+    data object UseDriverFolderPackage : SettingsIntent
 
     data class SetUseSecondScreen(val on: Boolean) : SettingsIntent
 
@@ -168,6 +175,7 @@ private data class FilesState(
     val refocusScreenSwitch: Boolean = false,
     val confirmClearArt: Long? = null,
     val themeArtReadyCount: Int = 0,
+    val drivers: DriverStoreState? = null,
 )
 
 /**
@@ -179,6 +187,7 @@ class SettingsViewModel @Inject constructor(
     private val repository: SettingsRepository,
     private val gameData: GameDataRepository,
     private val themeArt: ThemeArtRepository,
+    private val driverStore: DriverStoreRepository,
 ) : ViewModel() {
 
     private val filesState = MutableStateFlow(FilesState())
@@ -204,7 +213,7 @@ class SettingsViewModel @Inject constructor(
             animateStars = settings.animateStars,
             shipPosition = settings.shipPosition,
             shipSize = settings.shipSize,
-            driver = settings.driver,
+            drivers = files.drivers,
             useSecondScreen = settings.useSecondScreen,
             theme = settings.theme,
             hasSecondScreen = files.hasSecondScreen,
@@ -242,7 +251,8 @@ class SettingsViewModel @Inject constructor(
             SettingsIntent.ResetShipPosition -> viewModelScope.launch { repository.setShipPosition(null) }
             is SettingsIntent.SetShipSize -> viewModelScope.launch { repository.setShipSize(intent.size) }
             SettingsIntent.Refresh -> refresh()
-            is SettingsIntent.SetDriver -> viewModelScope.launch { repository.setDriver(intent.choice) }
+            is SettingsIntent.SelectDriver -> viewModelScope.launch { driverStore.select(intent.key).onSuccess { loadDrivers() } }
+            SettingsIntent.UseDriverFolderPackage -> viewModelScope.launch { driverStore.useFolderPackage().onSuccess { loadDrivers() } }
             is SettingsIntent.SetTheme -> when {
                 !canChoose(intent.choice) -> Unit
                 intent.choice == ThemeChoice.Galaxy -> viewModelScope.launch { pickGalaxy() }
@@ -344,6 +354,12 @@ class SettingsViewModel @Inject constructor(
             onSuccess = { files -> filesState.update { it.copy(files = files, failed = false) } },
             onFailure = { filesState.update { it.copy(failed = true) } },
         )
+        loadDrivers()
+    }
+
+    /** A failed look keeps what was shown; the next refresh tries again. */
+    private suspend fun loadDrivers() {
+        driverStore.state().onSuccess { drivers -> filesState.update { it.copy(drivers = drivers) } }
     }
 
     private fun share(name: String) {

@@ -137,18 +137,18 @@ class PrefsSettingsRepositoryTest {
     }
 
     @Test
-    fun `the driver package is used until the system driver is chosen`() = runTest(dispatcher) {
-        assertEquals(DriverChoice.Package, repository().settings.first().driver)
+    fun `no driver is chosen until one is saved`() = runTest(dispatcher) {
+        assertEquals(DriverSetting(), repository().settings.first().driver)
 
-        assertTrue(repository().setDriver(DriverChoice.System).isSuccess)
-        assertEquals(DriverChoice.System, repository().settings.first().driver)
+        assertTrue(repository().setActiveDriver("mesa-turnip").isSuccess)
+        assertEquals(DriverSetting(chosen = "mesa-turnip"), repository().settings.first().driver)
     }
 
     @Test
-    fun `an unknown stored driver reads as the package`() = runTest(dispatcher) {
-        prefs.edit().putString("driver", "vendor").commit()
+    fun `the choice from before the driver store is read beside the new one`() = runTest(dispatcher) {
+        prefs.edit().putString("driver", "system").commit()
 
-        assertEquals(DriverChoice.Package, repository().settings.first().driver)
+        assertEquals(DriverSetting(legacyChoice = "system"), repository().settings.first().driver)
     }
 
     @Test

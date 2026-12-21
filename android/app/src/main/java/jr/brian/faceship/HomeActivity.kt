@@ -49,6 +49,9 @@ import jr.brian.faceship.dual.BottomScreenPresentation
 import jr.brian.faceship.game.BundleImported
 import jr.brian.faceship.home.DiscExtractEffects
 import jr.brian.faceship.home.DiscExtractViewModel
+import jr.brian.faceship.home.DriverPromptEffects
+import jr.brian.faceship.home.DriverPromptIntent
+import jr.brian.faceship.home.DriverPromptViewModel
 import jr.brian.faceship.home.GameBundleEffects
 import jr.brian.faceship.home.GameBundleViewModel
 import jr.brian.faceship.home.GameLibraryEffects
@@ -100,6 +103,7 @@ class HomeActivity : ComponentActivity() {
     private val library: GameLibraryViewModel by viewModels()
     private val disc: DiscExtractViewModel by viewModels()
     private val bundle: GameBundleViewModel by viewModels()
+    private val driverPrompt: DriverPromptViewModel by viewModels()
 
     // Only made once Discover first shows: Browse loads GameBanana's list as it starts.
     private val browse: BrowseViewModel by viewModels()
@@ -317,11 +321,12 @@ class HomeActivity : ComponentActivity() {
         HomeEffects(
             viewModel = mods,
             safeMode = safeMode,
-            onPlay = ::startGame,
+            onPlay = { noMods -> driverPrompt.onIntent(DriverPromptIntent.Play(noMods)) },
             onImported = toLoadout,
             onOpenSetup = ::openSetup,
             refreshKey = deckState.tab,
         )
+        DriverPromptEffects(viewModel = driverPrompt, onStartGame = ::startGame)
         GameLibraryEffects(library = library, onChanged = { mods.onIntent(ModsIntent.Refresh) })
         DiscExtractEffects(disc = disc, onExtracted = { mods.onIntent(ModsIntent.Refresh) })
         GameBundleEffects(bundle = bundle, onChanged = ::onBundleChanged)
@@ -397,10 +402,14 @@ class HomeActivity : ComponentActivity() {
         )
     }
 
-    /** With [noMods], this run only skips the mods (safe mode after a crash). */
-    private fun startGame(noMods: Boolean = false) {
+    /**
+     * With [noMods], this run only skips the mods (safe mode after a crash); with
+     * [systemDriverOnce], it uses the system's Vulkan driver (the player's answer after a driver crash).
+     */
+    private fun startGame(noMods: Boolean = false, systemDriverOnce: Boolean = false) {
         val game = Intent(this, GameActivity::class.java)
         if (noMods) game.putExtra(GameActivity.EXTRA_NO_MODS, true)
+        if (systemDriverOnce) game.putExtra(GameActivity.EXTRA_SYSTEM_DRIVER_ONCE, true)
         if (forcedSingleScreen()) game.putExtra(GameActivity.EXTRA_SINGLE_SCREEN, true)
         if (BuildConfig.DEV_EXTRAS) {
             DEV_STRING_EXTRAS.forEach { key ->

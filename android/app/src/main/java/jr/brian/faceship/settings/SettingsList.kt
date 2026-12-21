@@ -18,6 +18,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.res.stringResource
 import jr.brian.faceship.R
+import jr.brian.faceship.drivers.ActiveDriver
+import jr.brian.faceship.drivers.DriverStartupCrash
+import jr.brian.faceship.drivers.DriverStoreState
+import jr.brian.faceship.drivers.StartupCrashKind
+import jr.brian.faceship.drivers.StoredDriver
 import jr.brian.faceship.ui.components.FsFocusRow
 import jr.brian.faceship.ui.components.FsRowText
 import jr.brian.faceship.ui.components.FsSwitchRow
@@ -71,7 +76,7 @@ fun SettingsList(
             )
         }
         state.files?.let { files ->
-            DriverSection(files = files, choice = state.driver, onIntent = onIntent)
+            state.drivers?.let { drivers -> DriverSection(files = files, drivers = drivers, onIntent = onIntent) }
             HdPackSection(pack = files.hdPack, onIntent = onIntent)
             CrashReportsSection(
                 reports = files.crashReports,
@@ -130,6 +135,23 @@ private fun previewFiles(installed: Boolean) = GameDataStatus(
     },
 )
 
+private val previewDriver = StoredDriver(
+    id = "mesa-turnip-25-1-0",
+    name = PREVIEW_DRIVER,
+    libraryName = "libvulkan_freedreno.so",
+    driverVersion = PREVIEW_DRIVER_VERSION,
+    packageVersion = PREVIEW_PACKAGE_VERSION,
+    sha256 = "",
+    importedAtMillis = PREVIEW_MILLIS,
+)
+
+/** The store's driver chosen, its last start crashed when [crashed]. */
+private fun previewDrivers(crashed: Boolean) = DriverStoreState(
+    drivers = listOf(previewDriver),
+    active = ActiveDriver.Custom(previewDriver),
+    crash = if (crashed) DriverStartupCrash(previewDriver.id, PREVIEW_MILLIS, StartupCrashKind.NativeCrash) else null,
+)
+
 @FsPreviews
 @Composable
 private fun SettingsListPreview() {
@@ -140,6 +162,7 @@ private fun SettingsListPreview() {
                 hasSecondScreen = true,
                 hasCutout = true,
                 files = previewFiles(installed = true),
+                drivers = previewDrivers(crashed = true),
                 confirmDelete = PREVIEW_REPORT_OLDER,
             ),
             onIntent = {},
@@ -160,6 +183,7 @@ private fun SettingsListEmptyPreview() {
                 hasCutout = true,
                 avoidCutout = false,
                 files = previewFiles(installed = false),
+                drivers = DriverStoreState(),
                 notice = SettingsNotice.DeleteFailed,
             ),
             onIntent = {},

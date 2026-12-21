@@ -7,9 +7,13 @@ All notable changes to FaceShip Android (the Android app in `android/`) are list
 ### Added
 - FaceShip has its own launcher icon: a ringed planet with a small moon, drawn for the app (nothing in it comes from the game). It adapts to your launcher's icon shape and, on Android 13 and later, follows themed icons. Before, downloaded builds showed Android's blank default icon.
 - Avoid camera cutout in Settings, on phones whose screen has a camera hole or notch (the AYN Thor has none, so nothing changes there). On by default: the game draws beside the camera with a black band there instead of under it, and the menus keep their buttons and text clear of it. Off draws everything to the screen's edge, under the camera. The menus follow at once; the game on its next start.
+- If the game crashes in its first 20 seconds with a custom Vulkan driver, the next Play asks first: use the system driver this time, or keep the custom driver. Your choice in Settings stays as it is, and Settings says why it asks until a start with that driver goes well. Backing out, swiping the game away or force stopping it never counts as a crash.
+
+### Changed
+- Vulkan drivers are now kept inside the app, ready for more than one. A Turnip package already in the `driver` folder moves in on its own and stays in use, so nothing changes for you, and the game no longer copies it from shared storage at every start.
 
 ### Fixed
-- A Vulkan driver package whose meta.json names its library with a folder in it (like `../` or a full path) is now refused and the system driver is used instead, so a bad package can't write over the app's own files. A driver swapped for another of the same size is now picked up on the next launch, and a driver that was only partly copied is never loaded.
+- A Vulkan driver package whose meta.json names its library with a folder in it (like `../` or a full path) is now refused and the system driver is used instead, so a bad package can't write over the app's own files. A driver that was only partly copied is never loaded.
 - The app no longer closes on start on a phone held upright (for example a foldable's cover screen): the deck rail now fits in half the screen.
 
 ## [0.1.1] - 2026-12-21

@@ -20,17 +20,13 @@ data class ShipPosition(val x: Float, val y: Float) {
     }
 }
 
-/** Which Vulkan driver the game loads; [key] is what the preferences store. */
-enum class DriverChoice(val key: String) {
-    /** The AdrenoTools package in `driver/` when there is one, else the system's. */
-    Package("package"),
-    System("system"),
-    ;
-
-    companion object {
-        fun fromKey(key: String?): DriverChoice = entries.firstOrNull { it.key == key } ?: Package
-    }
-}
+/**
+ * The saved Vulkan driver choice: [chosen] is `system` or a driver store id, null until one is
+ * chosen; [legacyChoice] is what Settings stored before the store (`system` or `package`).
+ * DriverMigration.activeKey turns them into the key in force.
+ */
+@Immutable
+data class DriverSetting(val chosen: String? = null, val legacyChoice: String? = null)
 
 /** How big the ship (or planet) draws on the top screen; [key] is what the preferences store. */
 enum class ShipSize(val key: String, @param:StringRes val labelRes: Int) {
@@ -51,7 +47,7 @@ data class AppSettings(
     /** Null: the ship's own corner. */
     val shipPosition: ShipPosition? = null,
     val shipSize: ShipSize = ShipSize.Large,
-    val driver: DriverChoice = DriverChoice.Package,
+    val driver: DriverSetting = DriverSetting(),
     /** False keeps the bottom screen off on a dual-screen device: one-screen layouts at home and in game. */
     val useSecondScreen: Boolean = true,
     val theme: ThemeChoice = ThemeChoice.Observatory,
@@ -78,7 +74,8 @@ interface SettingsRepository {
 
     suspend fun setShipSize(size: ShipSize): Result<Unit>
 
-    suspend fun setDriver(choice: DriverChoice): Result<Unit>
+    /** Saves `system` or a driver store id as the driver the game loads. */
+    suspend fun setActiveDriver(key: String): Result<Unit>
 
     suspend fun setUseSecondScreen(on: Boolean): Result<Unit>
 

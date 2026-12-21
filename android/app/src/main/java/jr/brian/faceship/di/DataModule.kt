@@ -5,6 +5,10 @@ import dagger.Module
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 import jr.brian.faceship.disc.DeviceDiscRepository
+import jr.brian.faceship.drivers.DeviceDriverStoreRepository
+import jr.brian.faceship.drivers.DeviceGameExitSource
+import jr.brian.faceship.drivers.DriverStoreRepository
+import jr.brian.faceship.drivers.GameExitSource
 import jr.brian.faceship.disc.DiscRepository
 import jr.brian.faceship.game.DeviceGameBundleInstaller
 import jr.brian.faceship.game.DeviceGameLibraryInstaller
@@ -53,4 +57,10 @@ abstract class DataModule {
 
     @Binds
     abstract fun gameBundleInstaller(impl: DeviceGameBundleInstaller): GameBundleInstaller
+
+    @Binds
+    abstract fun driverStoreRepository(impl: DeviceDriverStoreRepository): DriverStoreRepository
+
+    @Binds
+    abstract fun gameExitSource(impl: DeviceGameExitSource): GameExitSource
 }
