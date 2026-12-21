@@ -5,6 +5,7 @@ import jr.brian.faceship.mods.GbFileContents
 import jr.brian.faceship.mods.GbMod
 import jr.brian.faceship.mods.GbModDetails
 import jr.brian.faceship.mods.InstalledMods
+import jr.brian.faceship.mods.mainFiles
 
 /** Where the install of file [fileId] is; [Idle] before the first one. */
 sealed interface InstallStatus {
@@ -86,17 +87,17 @@ data class ModDetailsUiState(
         }
 
     /**
-     * The first installable file not known to be something else than a Riivolution mod; Loading
-     * while one before it is still being checked (for a moment only: see [checking]).
+     * The installable file highest in [mainFiles] not known to be something else than a Riivolution
+     * mod; Loading while one before it is still being checked (for a moment only: see [checking]).
      */
     private fun pageCard(target: GbMod, page: GbModDetails): DeckCard {
-        val installable = page.files.filter { it.installable }
-        if (installable.isEmpty()) return DeckCard.Blocked(page, page.files.firstOrNull())
-        for (file in installable) {
+        val main = page.mainFiles()
+        if (main.none { it.installable }) return DeckCard.Blocked(page, main.firstOrNull())
+        for (file in main) {
             if (file.id in checking) return DeckCard.Loading(target)
             if (!notRiivolution(file.id)) return DeckCard.Ready(page, file, update = installed.has(page.id, page.name))
         }
-        return DeckCard.NotRiivolution(page, installable.first())
+        return DeckCard.NotRiivolution(page, main.first())
     }
 
     /**
@@ -130,13 +131,13 @@ sealed interface DeckCard {
     data class Loading(val mod: GbMod) : DeckCard
     data class Problem(val mod: GbMod, val problem: BrowseProblem) : DeckCard
 
-    /** [file] is the first one that installs here; with [update], over the mod installed already. */
+    /** [file] is the main one that installs here; with [update], over the mod installed already. */
     data class Ready(val details: GbModDetails, val file: GbFile, val update: Boolean = false) : DeckCard
 
-    /** No file installs here: [file] is the first one (its blocker says why), null when none. */
+    /** No file installs here: [file] is the main one (its blocker says why), null when none. */
     data class Blocked(val details: GbModDetails, val file: GbFile?) : DeckCard
 
-    /** GameBanana's list of [file] (the first that would install) shows no Riivolution mod in it. */
+    /** GameBanana's list of [file] (the main one that would install) shows no Riivolution mod in it. */
     data class NotRiivolution(val details: GbModDetails, val file: GbFile) : DeckCard
 }
 
@@ -152,7 +153,7 @@ sealed interface ModDetailsIntent {
     /** A card took gamepad focus on the top screen: the deck loads its page after a moment. */
     data class Focus(val mod: GbMod) : ModDetailsIntent
 
-    /** The deck's Install: the first file that installs of [ModDetailsUiState.deckCard]. */
+    /** The deck's Install: the main file that installs of [ModDetailsUiState.deckCard]. */
     data object InstallDeckCard : ModDetailsIntent
 
     /** An answer to the offer was picked: it goes away. */

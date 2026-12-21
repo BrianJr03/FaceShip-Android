@@ -13,6 +13,7 @@ import jr.brian.faceship.mods.GbMod
 import jr.brian.faceship.mods.GbModDetails
 import jr.brian.faceship.mods.InstalledMods
 import jr.brian.faceship.mods.ModRepository
+import jr.brian.faceship.mods.mainFiles
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -127,12 +128,13 @@ class ModDetailsViewModel @Inject constructor(
     }
 
     /**
-     * Asks GameBanana what the page's installable files hold (the first few), each once a session.
-     * The deck waits [LIST_WAIT_MS] at most for an answer; a later one still blocks Install. A
-     * failed ask counts as unknown: Install shows and the archive is checked after the download.
+     * Asks GameBanana what the page's installable files hold (the top few of [mainFiles]), each once
+     * a session. The deck waits [LIST_WAIT_MS] at most for an answer; a later one still blocks
+     * Install. A failed ask counts as unknown: Install shows and the archive is checked after the
+     * download.
      */
     private fun checkFiles(details: GbModDetails) {
-        val ids = details.files.filter { it.installable }.take(FILES_CHECKED).map { it.id }
+        val ids = details.mainFiles().filter { it.installable }.take(FILES_CHECKED).map { it.id }
         val known = ids.filter { it in contents }.associateWith { contents.getValue(it) }
         val ask = ids.filter { it !in contents && it !in asking }
         asking += ask

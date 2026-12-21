@@ -67,13 +67,16 @@ class FakeGameBananaRepository(
     /** Each mod gets one zip of its own, [fileOf] its id, instead of the shared [ZIP_ID]. */
     var filePerMod = false
 
+    /** Every page's files in place of the rar and zip, when set. */
+    var files: List<GbFile>? = null
+
     val detailsAsked = mutableListOf<Long>()
 
     override suspend fun details(modId: Long): Result<GbModDetails> {
         detailsCalls++
         detailsAsked += modId
         if (failDetails) return Result.failure(ModBridgeException("no page"))
-        val details = detailsOf(modId).copy(screenshots = screenshots)
+        val details = detailsOf(modId).copy(screenshots = screenshots).let { page -> files?.let { page.copy(files = it) } ?: page }
         if (filePerMod) return Result.success(details.copy(files = listOf(file(fileOf(modId), GbArchiveFormat.ZIP, null))))
         return Result.success(if (modId in blockedMods) details.copy(files = details.files.take(1)) else details)
     }

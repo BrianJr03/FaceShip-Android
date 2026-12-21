@@ -41,6 +41,7 @@ import jr.brian.faceship.mods.GbArchiveFormat
 import jr.brian.faceship.mods.GbFileBlocker
 import jr.brian.faceship.mods.GbModDetails
 import jr.brian.faceship.mods.GbScreenshot
+import jr.brian.faceship.mods.mainFiles
 import jr.brian.faceship.ui.components.NebulaBackground
 import jr.brian.faceship.ui.focus.bringIntoViewOnFocus
 import jr.brian.faceship.ui.focus.clipBelowStatusBar
@@ -65,7 +66,7 @@ private const val KEY_ABOUT = "about"
 private const val KEY_FILE_PREFIX = "file:"
 
 /**
- * A mod's page: files first (focus lands on the first one that installs), then screenshots and
+ * A mod's page: files first (focus lands on the main one that installs), then screenshots and
  * the description. A finished install hands over to [ReadyToPlayScreen].
  */
 @Composable
@@ -77,7 +78,7 @@ fun ModDetailsScreen(
     val listState = rememberLazyListState()
     val firstInstall = remember { FocusRequester() }
     val details = state.details
-    val firstInstallable = details?.files?.firstOrNull { state.installsHere(it) }?.id
+    val firstInstallable = details?.mainFiles()?.firstOrNull { state.installsHere(it) }?.id
     // Focus waits out the short file list check, so it never lands on an Install about to go.
     val checked = details?.files.orEmpty().none { it.id in state.checking }
     LaunchedEffect(details?.id, firstInstallable, checked) {

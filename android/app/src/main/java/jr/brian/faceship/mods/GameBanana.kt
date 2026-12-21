@@ -77,6 +77,16 @@ data class GbFile(
     val blocker: GbFileBlocker?,
 )
 
+/**
+ * [files] main file first: most downloaded, then largest, then GameBanana's order. GameBanana's
+ * first file is often an old or cancelled build.
+ */
+fun mainFirst(files: List<GbFile>): List<GbFile> =
+    files.sortedWith(compareByDescending<GbFile> { it.downloads }.thenByDescending { it.sizeBytes })
+
+/** The files that install here (all of them when none does), main file first: see [mainFirst]. */
+fun GbModDetails.mainFiles(): List<GbFile> = mainFirst(files.filter { it.installable }.ifEmpty { files })
+
 data class GbModDetails(
     val id: Long,
     val name: String,

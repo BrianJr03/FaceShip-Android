@@ -51,6 +51,18 @@ class RiivolutionCheckTest {
     }
 
     @Test
+    fun `the main file is the most downloaded, not the first listed`() = runTest {
+        val old = GbFile(1, "old.rar", 88, "", GbArchiveFormat.RAR, "", 687, installable = true, blocker = null)
+        val full = old.copy(id = 2, name = "full.zip", sizeBytes = 439, format = GbArchiveFormat.ZIP, downloads = 2257)
+        repository.filePerMod = false
+        repository.files = listOf(old, full)
+        repository.contents[full.id] = GbFileContents.Riivolution
+
+        assertEquals(GbFileContents.Riivolution, RiivolutionCheck(repository).check(1).getOrThrow())
+        assertEquals(listOf(full.id), repository.contentsAsked)
+    }
+
+    @Test
     fun `answers are kept for the session and failures are not`() = runTest {
         repository.failContents += fileOf(2)
         val check = RiivolutionCheck(repository)

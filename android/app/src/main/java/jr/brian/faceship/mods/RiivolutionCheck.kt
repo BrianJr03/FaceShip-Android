@@ -8,8 +8,8 @@ import kotlinx.coroutines.sync.withPermit
 
 /**
  * Whether a GameBanana mod is a Riivolution mod, for Discover's Riivolution only filter. GameBanana's
- * lists give no file ids, so each mod costs its page, then the list of its main file (the first
- * that installs here, as the deck's Install picks it; the first file when none does). The next one
+ * lists give no file ids, so each mod costs its page, then the list of its main file (the top of
+ * [mainFiles], as the deck's Install picks it). The next one
  * is read only when that one is no Riivolution mod, up to [FILES_CHECKED]. Answers are kept for the
  * session, failures are not; at most [maxRequests] asks to GameBanana run at once, across callers.
  */
@@ -36,7 +36,7 @@ class RiivolutionCheck internal constructor(
     suspend fun check(modId: Long): Result<GbFileContents> {
         mods[modId]?.let { return Result.success(it) }
         val details = permits.withPermit { repository.details(modId) }.getOrElse { return Result.failure(it) }
-        val candidates = details.files.filter { it.installable }.ifEmpty { details.files }.take(FILES_CHECKED)
+        val candidates = details.mainFiles().take(FILES_CHECKED)
         var answer = if (candidates.isEmpty()) GbFileContents.Unknown else GbFileContents.NotRiivolution
         for (file in candidates) {
             val contents = files[file.id]
