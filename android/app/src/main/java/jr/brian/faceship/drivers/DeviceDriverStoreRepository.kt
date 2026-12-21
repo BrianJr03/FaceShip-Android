@@ -20,17 +20,24 @@ class DeviceDriverStoreRepository internal constructor(
     private val oldCopy: File?,
     private val settings: SettingsRepository,
     private val exits: GameExitSource,
+    private val gpu: GpuProbe,
     private val io: CoroutineDispatcher,
     private val clock: () -> Long,
 ) : DriverStoreRepository {
 
     @Inject
-    constructor(@ApplicationContext context: Context, settings: SettingsRepository, exits: GameExitSource) : this(
+    constructor(
+        @ApplicationContext context: Context,
+        settings: SettingsRepository,
+        exits: GameExitSource,
+        gpu: GpuProbe,
+    ) : this(
         dirs = DriverStoreDirs.of(context),
         legacyDir = { context.getExternalFilesDir(null)?.let { File(it, LEGACY_DIR) } },
         oldCopy = File(context.filesDir, LEGACY_DIR),
         settings = settings,
         exits = exits,
+        gpu = gpu,
         io = Dispatchers.IO,
         clock = System::currentTimeMillis,
     )
@@ -50,6 +57,7 @@ class DeviceDriverStoreRepository internal constructor(
                 active = active,
                 crash = DriverLaunch.crash(dirs),
                 startPending = DriverLaunch.startPending(dirs),
+                systemGpu = gpu.systemGpu(),
             )
         }
     }

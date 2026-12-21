@@ -26,6 +26,7 @@ class DeviceDriverStoreRepositoryTest {
     private val dirs by lazy { DriverStoreDirs(File(temp.root, "drivers"), File(temp.root, "state")) }
     private val legacy by lazy { File(temp.root, "external/driver") }
     private val exits = FakeGameExitSource()
+    private var gpu = GpuProbe { null }
 
     private fun repository() = DeviceDriverStoreRepository(
         dirs = dirs,
@@ -33,6 +34,7 @@ class DeviceDriverStoreRepositoryTest {
         oldCopy = File(temp.root, "files/driver"),
         settings = PrefsSettingsRepository(lazyOf(prefs), dispatcher),
         exits = exits,
+        gpu = gpu,
         io = dispatcher,
         clock = { 5L },
     )
@@ -58,6 +60,14 @@ class DeviceDriverStoreRepositoryTest {
 
         assertEquals(ActiveDriver.System, state.active)
         assertEquals(1, state.drivers.size)
+    }
+
+    @Test
+    fun `the state names the system GPU driver`() = runTest(dispatcher) {
+        val thor = SystemGpu(vendor = "Qualcomm", renderer = "Adreno (TM) 740")
+        gpu = GpuProbe { thor }
+
+        assertEquals(thor, repository().state().getOrThrow().systemGpu)
     }
 
     @Test

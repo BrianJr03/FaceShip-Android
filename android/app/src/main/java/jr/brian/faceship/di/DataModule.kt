@@ -8,7 +8,9 @@ import jr.brian.faceship.disc.DeviceDiscRepository
 import jr.brian.faceship.drivers.DeviceDriverStoreRepository
 import jr.brian.faceship.drivers.DeviceGameExitSource
 import jr.brian.faceship.drivers.DriverStoreRepository
+import jr.brian.faceship.drivers.EglGpuProbe
 import jr.brian.faceship.drivers.GameExitSource
+import jr.brian.faceship.drivers.GpuProbe
 import jr.brian.faceship.disc.DiscRepository
 import jr.brian.faceship.game.DeviceGameBundleInstaller
 import jr.brian.faceship.game.DeviceGameLibraryInstaller
@@ -63,4 +65,7 @@ abstract class DataModule {
 
     @Binds
     abstract fun gameExitSource(impl: DeviceGameExitSource): GameExitSource
+
+    @Binds
+    abstract fun gpuProbe(impl: EglGpuProbe): GpuProbe
 }

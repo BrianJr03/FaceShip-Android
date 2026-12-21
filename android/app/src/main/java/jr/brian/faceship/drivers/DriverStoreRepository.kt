@@ -22,6 +22,8 @@ data class DriverStoreState(
     val crash: DriverStartupCrash? = null,
     /** The last start with a store driver isn't settled yet; a look a moment later may find it crashed. */
     val startPending: Boolean = false,
+    /** The device's own driver, when it could be asked. */
+    val systemGpu: SystemGpu? = null,
 ) {
     /** The driver the next Play loads (unless the player picks the system's for one run); null for the system's. */
     val inUse: StoredDriver?

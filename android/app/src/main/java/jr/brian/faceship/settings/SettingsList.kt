@@ -24,6 +24,7 @@ import jr.brian.faceship.drivers.DriverStartupCrash
 import jr.brian.faceship.drivers.DriverStoreState
 import jr.brian.faceship.drivers.StartupCrashKind
 import jr.brian.faceship.drivers.StoredDriver
+import jr.brian.faceship.drivers.SystemGpu
 import jr.brian.faceship.ui.components.FsFocusRow
 import jr.brian.faceship.ui.components.FsRowText
 import jr.brian.faceship.ui.components.FsSwitchRow
@@ -165,6 +166,7 @@ private fun previewDrivers(crashed: Boolean) = DriverStoreState(
     drivers = listOf(previewDriver),
     active = ActiveDriver.Custom(previewDriver),
     crash = if (crashed) DriverStartupCrash(previewDriver.id, PREVIEW_MILLIS, StartupCrashKind.NativeCrash) else null,
+    systemGpu = SystemGpu(vendor = "Qualcomm", renderer = "Adreno (TM) 740"),
 )
 
 @FsPreviews

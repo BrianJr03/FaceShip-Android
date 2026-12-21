@@ -15,6 +15,7 @@ import jr.brian.faceship.drivers.DriverStartupCrash
 import jr.brian.faceship.drivers.DriverStoreState
 import jr.brian.faceship.drivers.SYSTEM_DRIVER
 import jr.brian.faceship.drivers.StoredDriver
+import jr.brian.faceship.drivers.SystemGpu
 import jr.brian.faceship.home.driverCrashReason
 import jr.brian.faceship.ui.components.FsFocusRow
 import jr.brian.faceship.ui.components.FsRowText
@@ -29,9 +30,10 @@ internal fun DriverSection(files: GameDataStatus, drivers: DriverStoreState, onI
     SettingsSection(title = stringResource(R.string.settings_section_driver)) {
         val stored = (drivers.active as? ActiveDriver.Custom)?.driver ?: drivers.drivers.firstOrNull()
         val folderPackage = files.driver as? DriverPackageStatus.Installed
+        val warning = systemDriverWarning(drivers.systemGpu)
         when {
             stored != null -> {
-                SystemDriverRow(inUse = drivers.inUse == null, onIntent = onIntent)
+                SystemDriverRow(inUse = drivers.inUse == null, warning = warning, onIntent = onIntent)
                 DriverRow(
                     title = stored.name,
                     description = storedDescription(stored, crash = drivers.crash?.takeIf { drivers.crashedWith?.id == stored.id }),
@@ -40,7 +42,7 @@ internal fun DriverSection(files: GameDataStatus, drivers: DriverStoreState, onI
                 )
             }
             folderPackage != null -> {
-                SystemDriverRow(inUse = true, onIntent = onIntent)
+                SystemDriverRow(inUse = true, warning = warning, onIntent = onIntent)
                 DriverRow(
                     title = folderPackage.name.ifBlank { stringResource(R.string.settings_driver_package_fallback) },
                     description = versionsDescription(folderPackage.driverVersion, folderPackage.packageVersion)
@@ -52,13 +54,13 @@ internal fun DriverSection(files: GameDataStatus, drivers: DriverStoreState, onI
             files.driver == DriverPackageStatus.Unreadable -> FsFocusRow(onClick = { onIntent(SettingsIntent.Refresh) }) {
                 FsRowText(
                     title = stringResource(R.string.settings_driver_unreadable),
-                    description = stringResource(R.string.settings_driver_unreadable_description, files.driverPath),
+                    description = withWarning(warning, stringResource(R.string.settings_driver_unreadable_description, files.driverPath)),
                 )
             }
             else -> FsFocusRow(onClick = { onIntent(SettingsIntent.Refresh) }) {
                 FsRowText(
                     title = stringResource(R.string.settings_driver_system),
-                    description = stringResource(R.string.settings_driver_none, files.driverPath),
+                    description = withWarning(warning, stringResource(R.string.settings_driver_none, files.driverPath)),
                 )
             }
         }
@@ -66,14 +68,23 @@ internal fun DriverSection(files: GameDataStatus, drivers: DriverStoreState, onI
 }
 
 @Composable
-private fun SystemDriverRow(inUse: Boolean, onIntent: (SettingsIntent) -> Unit) {
+private fun SystemDriverRow(inUse: Boolean, warning: String?, onIntent: (SettingsIntent) -> Unit) {
     DriverRow(
         title = stringResource(R.string.settings_driver_system),
-        description = stringResource(R.string.settings_driver_system_description),
+        description = warning ?: stringResource(R.string.settings_driver_system_description),
         inUse = inUse,
         onClick = { onIntent(SettingsIntent.SelectDriver(SYSTEM_DRIVER)) },
     )
 }
+
+/** Qualcomm's own driver on an Adreno 7xx loses the GPU in this game (T92); the choice stays the player's. */
+@Composable
+private fun systemDriverWarning(gpu: SystemGpu?): String? {
+    val model = gpu?.adrenoModel?.takeIf { gpu.losesGpuInGame } ?: return null
+    return stringResource(R.string.settings_driver_system_loses_gpu, model.toString())
+}
+
+private fun withWarning(warning: String?, text: String): String = if (warning == null) text else "$warning $text"
 
 @Composable
 private fun storedDescription(driver: StoredDriver, crash: DriverStartupCrash?): String = when {

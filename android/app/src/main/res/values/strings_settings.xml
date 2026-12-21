@@ -65,6 +65,7 @@
     <string name="settings_section_driver">Vulkan driver</string>
     <string name="settings_driver_system">System driver</string>
     <string name="settings_driver_system_description">The driver that came with the device</string>
+    <string name="settings_driver_system_loses_gpu">Qualcomm\'s driver for this Adreno %1$s loses the GPU a few seconds into the game. Use a Turnip driver instead.</string>
     <string name="settings_driver_package_fallback">AdrenoTools package</string>
     <string name="settings_driver_versions">Driver %1$s, package %2$s</string>
     <string name="settings_driver_version">Driver %1$s</string>
