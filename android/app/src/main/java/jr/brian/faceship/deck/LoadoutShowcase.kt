@@ -32,6 +32,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import jr.brian.faceship.R
 import jr.brian.faceship.home.GalaxyTryItBanner
+import jr.brian.faceship.home.GameLibraryAction
+import jr.brian.faceship.home.GameLibraryIntent
+import jr.brian.faceship.home.GameLibraryViewModel
 import jr.brian.faceship.home.MessageBanner
 import jr.brian.faceship.home.ModItem
 import jr.brian.faceship.home.ModsIntent
@@ -67,8 +70,9 @@ private const val KEY_FILMSTRIP = "filmstrip"
 private const val KEY_HINT = "hint"
 
 /**
- * The top screen's Loadout wired to [mods], [safeMode] and [settings] (the Galaxy banner shows
- * once setup is complete); HomeEffects must be composed too.
+ * The top screen's Loadout wired to [mods], [safeMode], [settings] (the Galaxy banner shows
+ * once setup is complete) and [library] (the checklist's import); HomeEffects and
+ * GameLibraryEffects must be composed too.
  */
 @Composable
 fun LoadoutShowcaseRoute(
@@ -76,9 +80,11 @@ fun LoadoutShowcaseRoute(
     safeMode: SafeModeViewModel,
     settings: SettingsViewModel,
     deckShowing: Boolean,
+    library: GameLibraryViewModel,
     modifier: Modifier = Modifier,
 ) {
     val state by mods.state.collectAsStateWithLifecycle()
+    val libraryState by library.state.collectAsStateWithLifecycle()
     val safeModeState by safeMode.state.collectAsStateWithLifecycle()
     val settingsState by settings.state.collectAsStateWithLifecycle()
     LoadoutShowcase(
@@ -90,6 +96,8 @@ fun LoadoutShowcaseRoute(
         onSafeModeIntent = safeMode::onIntent,
         galaxyBanner = !state.loading && state.setup.complete && settingsState.offersGalaxy,
         onGalaxyIntent = settings::onIntent,
+        onCheckAgain = { library.onIntent(GameLibraryIntent.Check) },
+        libraryAction = { GameLibraryAction(state = libraryState, onIntent = library::onIntent) },
     )
 }
 
@@ -100,7 +108,8 @@ fun LoadoutShowcaseRoute(
  * or game library are missing; the message banner, then the filmstrip of your mods and the button hints. X toggles the showcased mod and
  * Y picks it up to reorder ([LoadoutKeys]). Import and Discover live on the deck, on the bottom
  * screen or ([deckShowing] false) the rail beside this, so the button hints say how to reach it.
- * [galaxyBanner] offers the Galaxy theme under the message, through [onGalaxyIntent].
+ * [galaxyBanner] offers the Galaxy theme under the message, through [onGalaxyIntent]. Check again
+ * also calls [onCheckAgain]; [libraryAction] goes under the checklist's game library item.
  */
 @Composable
 fun LoadoutShowcase(
@@ -112,6 +121,8 @@ fun LoadoutShowcase(
     onSafeModeIntent: (SafeModeIntent) -> Unit = {},
     galaxyBanner: Boolean = false,
     onGalaxyIntent: (SettingsIntent) -> Unit = {},
+    onCheckAgain: () -> Unit = {},
+    libraryAction: (@Composable () -> Unit)? = null,
 ) {
     // Play, or Check again while Play is off: where focus starts and returns.
     val primary = remember { FocusRequester() }
@@ -167,8 +178,12 @@ fun LoadoutShowcase(
                     if (state.setupNeeded) {
                         SetupChecklist(
                             setup = state.setup,
-                            onCheckAgain = { onIntent(ModsIntent.Refresh) },
+                            onCheckAgain = {
+                                onIntent(ModsIntent.Refresh)
+                                onCheckAgain()
+                            },
                             checkAgainModifier = Modifier.focusRequester(primary),
+                            libraryAction = libraryAction,
                         )
                     } else if (crash != null) {
                         CrashCard(

@@ -33,8 +33,9 @@ built for a gamepad first and touch second.
   once without mods. Nothing changes until you choose.
 - **Settings.** Game files and HD pack status, the Vulkan driver (the system's or a Turnip
   package), crash reports to share or delete, the theme, animated stars, and the second screen.
-- **First launch.** If the game files are missing, a checklist shows where to copy them and
-  notices them as they arrive.
+- **First launch.** If the game files or the game library are missing, a checklist shows where
+  to copy the files (and notices them as they arrive) and imports the library you built from
+  your own disc.
 
 | Single screen | First launch | Settings |
 | --- | --- | --- |
@@ -109,6 +110,27 @@ in `android/front`.
 On the device, copy your extracted game to `Android/data/jr.brian.faceship/files/extracted`
 (and, if you built it, the HD pack to `files/hd/pack`). The app's first-launch checklist shows
 the paths.
+
+### Setup: the game library
+
+A shared APK (like the one on Releases) has no game in it, so Play also needs the game library,
+`libmain.so`, built on your computer from your own disc with `android/build-game.sh` (it lands in
+`android/app/src/main/jniLibs/arm64-v8a/`). Bring it to the device either way:
+
+- **Import game library** in the setup checklist opens the system file picker: pick `libmain.so`
+  wherever you copied it (Downloads, a USB drive).
+- Or copy it over adb, then press **Check again** (the app also looks each time it comes back to
+  the front):
+
+  ```sh
+  adb push android/app/src/main/jniLibs/arm64-v8a/libmain.so \
+    /sdcard/Android/data/jr.brian.faceship/files/import/libmain.so
+  ```
+
+The app copies it into its own private storage (never backed up), checks that it is a 64-bit
+arm64 library that exports `SDL_main`, then swaps it in; the old one stays until the new one has
+passed. A library that passes but then fails to load is marked "Can't be used" until you import
+another. **Remove game library** (press it twice) deletes your copy.
 
 ## How this fork is kept
 

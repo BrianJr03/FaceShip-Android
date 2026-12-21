@@ -26,7 +26,7 @@ import jr.brian.faceship.ui.theme.FsTheme
  * Game files or game library missing: how to copy the game files over (or, with them in place,
  * what the library is), the game files, game library, HD pack and driver package with where each
  * goes and whether it is there, and Check again (where focus starts). [libraryAction] goes under
- * the game library item (the import, T67).
+ * the game library item ([GameLibraryAction]: import and remove).
  */
 @Composable
 fun SetupChecklist(
@@ -98,12 +98,14 @@ private fun LibraryItem(library: LibrarySetup) {
     ChecklistItem(title = stringResource(R.string.setup_game_library), status = status, statusColor = color, detail = detail)
 }
 
-private val UnusableReason.detailRes: Int
+internal val UnusableReason.detailRes: Int
     get() = when (this) {
         UnusableReason.NotReadable -> R.string.setup_library_not_readable
         UnusableReason.NotElf -> R.string.setup_library_not_elf
         UnusableReason.Not64Bit -> R.string.setup_library_not_64_bit
         UnusableReason.WrongArchitecture -> R.string.setup_library_wrong_architecture
+        UnusableReason.NoSdlMain -> R.string.setup_library_no_sdl_main
+        UnusableReason.LinkFailed -> R.string.setup_library_link_failed
     }
 
 /** The status is a word, so it never relies on color alone. */

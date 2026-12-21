@@ -46,6 +46,8 @@ import jr.brian.faceship.deck.TopShowcase
 import jr.brian.faceship.deck.reduce
 import jr.brian.faceship.dual.BottomScreenController
 import jr.brian.faceship.dual.BottomScreenPresentation
+import jr.brian.faceship.home.GameLibraryEffects
+import jr.brian.faceship.home.GameLibraryViewModel
 import jr.brian.faceship.home.HomeEffects
 import jr.brian.faceship.home.ModsIntent
 import jr.brian.faceship.home.ModsViewModel
@@ -84,6 +86,7 @@ class HomeActivity : ComponentActivity() {
     private val deck: DeckViewModel by viewModels()
     private val settings: SettingsViewModel by viewModels()
     private val loadouts: LoadoutsViewModel by viewModels()
+    private val library: GameLibraryViewModel by viewModels()
 
     // Only made once Discover first shows: Browse loads GameBanana's list as it starts.
     private val browse: BrowseViewModel by viewModels()
@@ -274,6 +277,7 @@ class HomeActivity : ComponentActivity() {
             onOpenSetup = ::openSetup,
             refreshKey = deckState.tab,
         )
+        GameLibraryEffects(library = library, onChanged = { mods.onIntent(ModsIntent.Refresh) })
         if (deckShowing) {
             TabShowcase(tab = deckState.tab, onBackToLoadout = toLoadout)
         } else {
@@ -318,7 +322,13 @@ class HomeActivity : ComponentActivity() {
             tab = tab,
             onBackToLoadout = onBackToLoadout,
             loadout = {
-                LoadoutShowcaseRoute(mods = mods, safeMode = safeMode, settings = settings, deckShowing = deckShowing)
+                LoadoutShowcaseRoute(
+                    mods = mods,
+                    safeMode = safeMode,
+                    settings = settings,
+                    deckShowing = deckShowing,
+                    library = library,
+                )
             },
             discover = {
                 val modsState by mods.state.collectAsStateWithLifecycle()

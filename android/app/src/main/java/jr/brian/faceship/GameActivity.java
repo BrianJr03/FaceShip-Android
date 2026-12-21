@@ -162,6 +162,8 @@ public class GameActivity extends SDLActivity {
         } catch (UnsatisfiedLinkError e) {
             // Passed the header check but the linker refused it (damaged, missing symbols).
             Log.w(TAG, "game library failed to load", e);
+            // Until a new one is imported, so Play opens setup instead of trying it again.
+            GameLibrary.recordLinkFailure(this, gameLibrary);
             gameLibrary = null;
         }
     }

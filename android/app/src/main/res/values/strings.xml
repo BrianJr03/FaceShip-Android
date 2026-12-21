@@ -32,6 +32,23 @@
     <string name="setup_library_not_elf">This file isn\'t a game library.</string>
     <string name="setup_library_not_64_bit">This library is 32-bit. FaceShip needs a 64-bit arm64 build.</string>
     <string name="setup_library_wrong_architecture">This library is for another kind of processor. FaceShip needs an arm64 build.</string>
+    <string name="setup_library_no_sdl_main">This library has no SDL_main, so it isn\'t the game. Build it with android/build-game.sh.</string>
+    <string name="setup_library_link_failed">This library didn\'t load last time. Build it again and import the new one.</string>
+    <string name="library_how_to">Build libmain.so on your computer from your own disc with android/build-game.sh (see Setup in the README). Then import it here, or copy it to %1$s and press Check again.</string>
+    <string name="library_import">Import game library</string>
+    <string name="library_remove">Remove game library</string>
+    <string name="library_confirm_remove">Press again to remove</string>
+    <string name="library_cancel">Cancel</string>
+    <string name="library_copying">Copying the game library: %1$s of %2$s</string>
+    <string name="library_copying_unknown">Copying the game library: %1$s</string>
+    <string name="library_imported">Done: the game library is in place.</string>
+    <string name="library_removed">Removed: your game library is gone from this device.</string>
+    <string name="library_canceled">Canceled: the game library was left as it was.</string>
+    <string name="library_remove_failed">Not removed: the game library couldn\'t be deleted.</string>
+    <string name="library_failed">Not imported. %1$s</string>
+    <string name="library_cant_read">The file couldn\'t be read.</string>
+    <string name="library_too_large">The file is over 512 MB, far bigger than a game library.</string>
+    <string name="library_cant_save">It couldn\'t be saved. Check that there is free space.</string>
 
     <string name="mods_on_title">On</string>
     <string name="mods_on_hint">Mods load top to bottom. Where two change the same file, the higher one wins.</string>
