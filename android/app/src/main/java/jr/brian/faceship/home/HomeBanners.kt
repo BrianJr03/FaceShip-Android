@@ -23,7 +23,6 @@ import jr.brian.faceship.ui.focus.bringIntoViewOnFocus
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
 
-private const val GAME_FILES_DIR = "files/extracted"
 private const val MODS_DIR = "files/sb4-recomp/mods"
 
 /** Where the player puts [dir] of the app's files, as a file manager shows it. */
@@ -32,29 +31,6 @@ fun appFolder(dir: String): String = "Android/data/${LocalContext.current.packag
 
 @Composable
 fun modsFolder(): String = appFolder(MODS_DIR)
-
-/** Game files missing: what to copy and where, and a way to check again once copied. */
-@Composable
-fun SetupBanner(
-    onCheckAgain: () -> Unit,
-    modifier: Modifier = Modifier,
-    checkAgainModifier: Modifier = Modifier,
-) {
-    StatusBanner(
-        tone = StatusTone.Warning,
-        title = stringResource(R.string.home_setup_title),
-        message = stringResource(R.string.home_setup_message, appFolder(GAME_FILES_DIR)),
-        modifier = modifier,
-        action = {
-            FsButton(
-                text = stringResource(R.string.home_setup_check),
-                onClick = onCheckAgain,
-                style = FsButtonStyle.Secondary,
-                modifier = checkAgainModifier.bringIntoViewOnFocus(),
-            )
-        },
-    )
-}
 
 /** The current [message], whose first action takes focus when it shows. */
 @Composable
@@ -173,7 +149,6 @@ private fun HomeBannersPreview() {
                 .padding(FsTheme.spacing.xl),
             verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.md),
         ) {
-            SetupBanner(onCheckAgain = {})
             MessageBanner(message = HomeMessage.Installed(listOf(stringResource(R.string.preview_mod_name))), onIntent = {})
             MessageBanner(message = HomeMessage.ImportFailed(stringResource(R.string.preview_mod_error)), onIntent = {})
         }

@@ -4,8 +4,6 @@ import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
-import jr.brian.faceship.game.DeviceGameFiles
-import jr.brian.faceship.game.GameFiles
 import jr.brian.faceship.mods.FrontGameBananaBridge
 import jr.brian.faceship.mods.FrontGameBananaRepository
 import jr.brian.faceship.mods.FrontModRepository
@@ -19,9 +17,6 @@ abstract class DataModule {
 
     @Binds
     abstract fun modRepository(impl: FrontModRepository): ModRepository
-
-    @Binds
-    abstract fun gameFiles(impl: DeviceGameFiles): GameFiles
 
     @Binds
     abstract fun gameBananaBridge(impl: FrontGameBananaBridge): GameBananaBridge

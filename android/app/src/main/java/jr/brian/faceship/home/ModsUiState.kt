@@ -6,7 +6,8 @@ import androidx.compose.runtime.Immutable
 data class ModsUiState(
     /** True until the first load finishes. */
     val loading: Boolean = true,
-    val gameFilesPresent: Boolean = true,
+    /** What the setup checklist shows; Play needs its game files. */
+    val setup: GameSetup = GameSetup(),
     /** The mods that are on, in load order, then the ones that are off, by name. */
     val mods: List<ModItem> = emptyList(),
     val importing: Boolean = false,
@@ -19,6 +20,8 @@ data class ModsUiState(
     /** The mod picked up with Y to reorder; left and right move it until A or Y drops it. */
     val carrying: String? = null,
 ) {
+    val gameFilesPresent: Boolean get() = setup.gameFiles.present
+
     val canPlay: Boolean get() = !loading && gameFilesPresent
 
     /** How many mods the next Play loads. */

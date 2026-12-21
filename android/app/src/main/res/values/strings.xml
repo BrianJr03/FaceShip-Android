@@ -10,7 +10,14 @@
     <string name="action_try_again">Try again</string>
 
     <string name="home_setup_title">Game files not found</string>
-    <string name="home_setup_message">Copy the files you extracted from your own disc to %1$s on this device (so that %1$s/sys/main.dol is there), then check again.</string>
+    <string name="home_setup_message">Extract the game from your own disc with the sb4 tool on your computer. Then connect this device over USB and copy the extracted files to the folder below, so that sys/main.dol is inside it.</string>
+    <string name="setup_game_files">Game files</string>
+    <string name="setup_hd_pack">HD pack (optional)</string>
+    <string name="setup_driver">Driver package (optional)</string>
+    <string name="setup_found">Found</string>
+    <string name="setup_missing">Missing</string>
+    <string name="setup_not_added">Not added</string>
+    <string name="setup_unreadable">Can\'t read</string>
     <string name="home_setup_check">Check again</string>
 
     <string name="mods_on_title">On</string>
@@ -42,5 +49,6 @@
     <string name="bottom_mod_xmls">Riivolution files</string>
     <string name="bottom_mod_no_xmls">No Riivolution XML files found</string>
     <string name="bottom_summary_none_installed">No mods yet. Import one, or find one in Discover.</string>
-    <string name="bottom_summary_no_game">Game files not found. Follow the steps on the top screen.</string>
+    <string name="bottom_setup_copy_to">Copy the game files to</string>
+    <string name="bottom_setup_how_to">Extract them from your own disc with the sb4 tool on your computer, then copy them over USB. Check again on the top screen when they\'re copied.</string>
 </resources>

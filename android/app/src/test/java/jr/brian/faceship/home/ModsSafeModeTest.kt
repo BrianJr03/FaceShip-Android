@@ -1,5 +1,6 @@
 package jr.brian.faceship.home
 
+import jr.brian.faceship.settings.FakeGameDataRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -28,7 +29,7 @@ class ModsSafeModeTest {
     fun tearDown() = Dispatchers.resetMain()
 
     private fun TestScope.loaded(repository: FakeModRepository): ModsViewModel =
-        ModsViewModel(repository, FakeGameFiles(), store).also {
+        ModsViewModel(repository, FakeGameDataRepository(), store).also {
             it.onIntent(ModsIntent.Refresh)
             advanceUntilIdle()
         }

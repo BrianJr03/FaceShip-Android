@@ -92,7 +92,7 @@ class DeviceGameDataRepository internal constructor(
     private companion object {
         const val AUTHORITY_SUFFIX = ".files"
         const val GAME_FILES = "extracted"
-        /** Every extracted disc has it (as DeviceGameFiles checks). */
+        /** Every extracted disc has it; GameActivity passes `extracted/` as `--disc`. */
         const val GAME_MARKER = "sys/main.dol"
         const val DRIVER_DIR = "driver"
         const val DRIVER_META = "meta.json"

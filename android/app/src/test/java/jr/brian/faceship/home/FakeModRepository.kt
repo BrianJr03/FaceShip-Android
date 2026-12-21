@@ -1,7 +1,6 @@
 package jr.brian.faceship.home
 
 import java.io.File
-import jr.brian.faceship.game.GameFiles
 import jr.brian.faceship.mods.ModBridgeException
 import jr.brian.faceship.mods.ModInfo
 import jr.brian.faceship.mods.ModRepository
@@ -38,8 +37,4 @@ class FakeModRepository(
 
     override suspend fun installFromUri(uri: String, displayName: String?): Result<List<String>> =
         installResult.onSuccess { folders += it }
-}
-
-class FakeGameFiles(var present: Boolean = true) : GameFiles {
-    override suspend fun present(): Boolean = present
 }

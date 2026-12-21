@@ -1,5 +1,6 @@
 package jr.brian.faceship.home
 
+import jr.brian.faceship.settings.FakeGameDataRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -30,7 +31,7 @@ class TurnOnNewTest {
     @Test
     fun `Turn on and play appends the new mod to the load order, then starts the game`() = runTest(dispatcher) {
         val repo = FakeModRepository(listOf("a", "b"), enabled = listOf("a"))
-        val vm = ModsViewModel(repo, FakeGameFiles(), FakeSafeModeStore())
+        val vm = ModsViewModel(repo, FakeGameDataRepository(), FakeSafeModeStore())
         vm.onIntent(ModsIntent.Refresh)
         advanceUntilIdle()
         repo.folders += "new"
@@ -47,7 +48,7 @@ class TurnOnNewTest {
     @Test
     fun `Turn on saves without playing`() = runTest(dispatcher) {
         val repo = FakeModRepository(listOf("a"))
-        val vm = ModsViewModel(repo, FakeGameFiles(), FakeSafeModeStore())
+        val vm = ModsViewModel(repo, FakeGameDataRepository(), FakeSafeModeStore())
         vm.onIntent(ModsIntent.Refresh)
         advanceUntilIdle()
         repo.folders += "new"

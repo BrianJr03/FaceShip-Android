@@ -42,8 +42,9 @@ import jr.brian.faceship.home.ModsIntent
 import jr.brian.faceship.home.ModsUiState
 import jr.brian.faceship.home.ModsViewModel
 import jr.brian.faceship.home.PREVIEW_REPORT
-import jr.brian.faceship.home.SetupBanner
+import jr.brian.faceship.home.SetupChecklist
 import jr.brian.faceship.home.modsFolder
+import jr.brian.faceship.home.previewSetup
 import jr.brian.faceship.safemode.LastCrash
 import jr.brian.faceship.safemode.SafeModeIntent
 import jr.brian.faceship.safemode.SafeModeUiState
@@ -54,7 +55,6 @@ import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
 
 private const val KEY_HERO = "hero"
-private const val KEY_SETUP = "setup"
 private const val KEY_MESSAGE = "message"
 private const val KEY_FILMSTRIP = "filmstrip"
 private const val KEY_HINT = "hint"
@@ -85,7 +85,8 @@ fun LoadoutShowcaseRoute(
 
 /**
  * The showcased mod with Play (focused first) and Turn on/Turn off, or the [CrashCard] in its
- * place while the last run's crash is not dealt with; the setup and message banners, then the filmstrip of your mods and the button hints. X toggles the showcased mod and
+ * place while the last run's crash is not dealt with, or the [SetupChecklist] while the game files
+ * are missing; the message banner, then the filmstrip of your mods and the button hints. X toggles the showcased mod and
  * Y picks it up to reorder ([LoadoutKeys]). With no deck ([deckShowing] false, one screen) Import
  * and Discover stay here as rows, since nothing else reaches them.
  */
@@ -137,7 +138,13 @@ fun LoadoutShowcase(
         ) {
             item(key = KEY_HERO) {
                 val crash = safeMode.crash
-                if (crash != null) {
+                if (!state.loading && !state.gameFilesPresent) {
+                    SetupChecklist(
+                        setup = state.setup,
+                        onCheckAgain = { onIntent(ModsIntent.Refresh) },
+                        checkAgainModifier = Modifier.focusRequester(primary),
+                    )
+                } else if (crash != null) {
                     CrashCard(
                         suggestion = crashSuggestion(
                             lastEnabledMod = safeMode.lastEnabledMod,
@@ -154,14 +161,6 @@ fun LoadoutShowcase(
                         onIntent = onIntent,
                         playFocus = primary,
                         emptyMessage = if (state.loading) "" else stringResource(R.string.mods_empty_message, modsFolder()),
-                    )
-                }
-            }
-            if (!state.gameFilesPresent) {
-                item(key = KEY_SETUP) {
-                    SetupBanner(
-                        onCheckAgain = { onIntent(ModsIntent.Refresh) },
-                        checkAgainModifier = Modifier.focusRequester(primary),
                     )
                 }
             }
@@ -282,7 +281,7 @@ private fun LoadoutShowcaseCarryingSingleScreenPreview() {
 private fun LoadoutShowcaseSetupPreview() {
     FsTheme {
         LoadoutShowcase(
-            state = ModsUiState(loading = false, gameFilesPresent = false),
+            state = ModsUiState(loading = false, setup = previewSetup()),
             onIntent = {},
             deckShowing = true,
             onBrowse = {},

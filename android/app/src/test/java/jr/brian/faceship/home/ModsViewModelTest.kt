@@ -1,10 +1,13 @@
 package jr.brian.faceship.home
 
+import androidx.lifecycle.SavedStateHandle
 import jr.brian.faceship.mods.ModBridgeException
+import jr.brian.faceship.settings.FakeGameDataRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -33,8 +36,9 @@ class ModsViewModelTest {
 
     private fun TestScope.loaded(
         repository: FakeModRepository,
-        gameFiles: FakeGameFiles = FakeGameFiles(),
-    ): ModsViewModel = ModsViewModel(repository, gameFiles, safeMode).also {
+        gameData: FakeGameDataRepository = FakeGameDataRepository(),
+        saved: SavedStateHandle = SavedStateHandle(),
+    ): ModsViewModel = ModsViewModel(repository, gameData, safeMode, saved).also {
         it.onIntent(ModsIntent.Refresh)
         advanceUntilIdle()
     }
@@ -168,17 +172,57 @@ class ModsViewModelTest {
     }
 
     @Test
-    fun `missing game files block Play`() = runTest(dispatcher) {
-        val gameFiles = FakeGameFiles(present = false)
-        val vm = loaded(FakeModRepository(), gameFiles)
+    fun `missing game files block Play until a check finds them`() = runTest(dispatcher) {
+        val gameData = FakeGameDataRepository(status = withGameFiles(present = false))
+        val vm = loaded(FakeModRepository(), gameData)
 
         assertFalse(vm.state.value.gameFilesPresent)
         assertFalse(vm.state.value.canPlay)
+        assertEquals("Android/data/x/files/extracted", vm.state.value.setup.gameFiles.path)
 
-        gameFiles.present = true
+        gameData.status = withGameFiles(present = true)
         vm.onIntent(ModsIntent.Refresh)
         advanceUntilIdle()
         assertTrue(vm.state.value.canPlay)
+    }
+
+    @Test
+    fun `Play does nothing while the game files are missing`() = runTest(dispatcher) {
+        val vm = loaded(FakeModRepository(), FakeGameDataRepository(status = withGameFiles(present = false)))
+
+        val effects = mutableListOf<ModsEffect>()
+        backgroundScope.launch { vm.effects.collect { effects += it } }
+        vm.onIntent(ModsIntent.Play)
+        advanceUntilIdle()
+
+        assertTrue(effects.isEmpty())
+    }
+
+    @Test
+    fun `the dev extra hides game files that are there`() = runTest(dispatcher) {
+        val saved = SavedStateHandle(mapOf(ModsViewModel.EXTRA_FAKE_NO_GAME_FILES to true))
+        val vm = loaded(FakeModRepository(), saved = saved)
+
+        assertFalse(vm.state.value.gameFilesPresent)
+        assertFalse(vm.state.value.canPlay)
+    }
+
+    @Test
+    fun `an unreadable game folder counts as missing`() = runTest(dispatcher) {
+        val gameData = FakeGameDataRepository()
+        val vm = loaded(FakeModRepository(), gameData)
+        assertTrue(vm.state.value.canPlay)
+
+        gameData.failStatus = true
+        vm.onIntent(ModsIntent.Refresh)
+        advanceUntilIdle()
+
+        assertFalse(vm.state.value.canPlay)
+        assertEquals("Android/data/x/files/extracted", vm.state.value.setup.gameFiles.path)
+    }
+
+    private fun withGameFiles(present: Boolean) = FakeGameDataRepository.status().let {
+        it.copy(gameFiles = it.gameFiles.copy(present = present))
     }
 
     @Test

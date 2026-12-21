@@ -90,11 +90,11 @@ fun DeckLoadout(
             verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.xs),
             modifier = Modifier.fillMaxWidth(),
         ) {
+            if (!state.loading && !state.gameFilesPresent) {
+                item(key = KEY_NO_GAME) { DeckSetupNote(path = state.setup.gameFiles.path) }
+            }
             if (!state.loading && !loadouts.loading) {
                 loadoutPicker(loadouts = loadouts, mods = state, onIntent = onLoadoutsIntent, onModsIntent = onIntent)
-            }
-            if (!state.loading && !state.gameFilesPresent) {
-                item(key = KEY_NO_GAME) { DeckNote(stringResource(R.string.bottom_summary_no_game)) }
             }
             if (!state.loading && state.mods.isEmpty()) {
                 item(key = KEY_EMPTY) { DeckNote(stringResource(R.string.bottom_summary_none_installed)) }

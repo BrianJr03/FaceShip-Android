@@ -1,12 +1,14 @@
 package jr.brian.faceship.home
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
-import jr.brian.faceship.game.GameFiles
+import jr.brian.faceship.BuildConfig
 import jr.brian.faceship.mods.ModRepository
 import jr.brian.faceship.safemode.SafeModeStore
+import jr.brian.faceship.settings.GameDataRepository
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,9 +28,12 @@ import kotlinx.coroutines.sync.withLock
 @HiltViewModel
 class ModsViewModel @Inject constructor(
     private val repository: ModRepository,
-    private val gameFiles: GameFiles,
+    private val gameData: GameDataRepository,
     private val safeMode: SafeModeStore,
+    saved: SavedStateHandle = SavedStateHandle(),
 ) : ViewModel() {
+
+    private val fakeNoGameFiles = BuildConfig.DEV_EXTRAS && saved.get<Boolean>(EXTRA_FAKE_NO_GAME_FILES) == true
 
     private val _state = MutableStateFlow(ModsUiState())
     val state: StateFlow<ModsUiState> = _state.asStateFlow()
@@ -80,12 +85,12 @@ class ModsViewModel @Inject constructor(
     private fun refresh() {
         viewModelScope.launch {
             disk.withLock {
-                val present = gameFiles.present()
+                val status = gameData.status()
                 val failure = load()
                 _state.update { state ->
                     state.copy(
                         loading = false,
-                        gameFilesPresent = present,
+                        setup = gameSetup(status, fakeNoGameFiles, state.setup),
                         mods = items(),
                         carrying = carried,
                         message = when {
@@ -271,4 +276,9 @@ class ModsViewModel @Inject constructor(
     }
 
     private fun Throwable.reason(): String = message?.takeIf { it.isNotBlank() } ?: javaClass.simpleName
+
+    companion object {
+        /** adb, with the game files in place: am start -S -n jr.brian.faceship/.HomeActivity --ez fake_no_game_files true */
+        const val EXTRA_FAKE_NO_GAME_FILES = "fake_no_game_files"
+    }
 }

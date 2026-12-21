@@ -3,6 +3,7 @@ package jr.brian.faceship.home
 import android.view.KeyEvent
 import jr.brian.faceship.deck.LoadoutKeyResult
 import jr.brian.faceship.deck.LoadoutKeys
+import jr.brian.faceship.settings.FakeGameDataRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -31,7 +32,7 @@ class LoadoutControlsTest {
     fun tearDown() = Dispatchers.resetMain()
 
     private fun TestScope.loaded(repository: FakeModRepository): ModsViewModel =
-        ModsViewModel(repository, FakeGameFiles(), FakeSafeModeStore()).also {
+        ModsViewModel(repository, FakeGameDataRepository(), FakeSafeModeStore()).also {
             it.onIntent(ModsIntent.Refresh)
             advanceUntilIdle()
         }

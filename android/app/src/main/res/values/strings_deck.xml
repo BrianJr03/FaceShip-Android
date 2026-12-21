@@ -8,6 +8,7 @@
     <string name="deck_hint_next">R1</string>
     <string name="deck_hint_previous_description">L1 for the previous tab</string>
     <string name="deck_hint_next_description">R1 for the next tab</string>
+    <string name="deck_play_no_game">Game files missing</string>
     <string name="deck_play_no_mods">Play (no mods)</string>
     <plurals name="deck_play_mods">
         <item quantity="one">Play (%1$d mod)</item>
