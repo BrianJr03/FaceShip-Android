@@ -1097,9 +1097,9 @@ mod fault {
 
     /// The address a fault touched.
     unsafe fn fault_address(info: *mut libc::siginfo_t) -> usize {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         return unsafe { (*info).si_addr() } as usize;
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
         return unsafe { (*info).si_addr } as usize;
     }
 
@@ -1107,7 +1107,7 @@ mod fault {
     /// zero or less. It is passed on unreported.
     fn sent(info: *mut libc::siginfo_t) -> bool {
         // SAFETY: the system hands the handler a valid record for the signal.
-        cfg!(target_os = "linux") && unsafe { (*info).si_code } <= 0
+        cfg!(any(target_os = "linux", target_os = "android")) && unsafe { (*info).si_code } <= 0
     }
 
     /// Hands the fault over to be reported, then lets the system end the program as it would.
