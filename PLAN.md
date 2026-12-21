@@ -2320,6 +2320,21 @@ What it came to in Starship Mario (one run of 20 s each):
 | Main, FSR 4 | 60 | 16.7 and 18.7 |
 | Now, FSR 4 | 160 | 5.7 and 12.9 |
 
+### Eighteenth pass, the pictures: 25 places beside the fast build's
+
+The same frames of 25 places from the build of 17 December and from main, side by side and looked at (FSR 3.1, SDR; six
+of them again with no path tracing and with no upscaler, four in HDR10; eight in motion). With no path tracing nothing
+had changed. Two faults came with "Path tracing shades a level's own surfaces" (c6d0ee3), which gives the scene's main
+light a part of at least `KEY_LEAST` in what the game does not light:
+
+- **A waterfall was a wall** (Cosmic Cove's pool): the sheet, turned from the sun, came out as an opaque grey-green slab at its
+  foot where it had been pale water. What flows (its draw's textures move over it) is not shaded by the main light now.
+- **A boulder all crinkles** (Yoshi Star Galaxy): on what the game does not light, half of the relief showed in the main light's part, which had been
+  small and is a third at least now, with a hard edge where the boulder's own shadow began. A fifth shows now (`Relief`).
+
+Left as they are, being how that change means to look: a level's walls turned from the light up to a fifth darker (Flower
+Highland's 144 to 116 of 255), the airship's deck and other metals glossy, lava's red on the blue louvres beside it.
+
 ### Eighteenth pass, the tracer: the layer seen through, and the tracer's code
 
 The fast build of 17 December (branch `perf`, b715d73) took 9.5 to 9.7 ms of the card for a traced
@@ -2787,7 +2802,8 @@ With no upscaler the default picture is drawn as before.
   back to Off, and the rows under it are FSR 3.1's (`Kits::stands_in`: render resolution list, no MSAA, sharpening, FSR 3 frame generation),
   never "kit not fetched". `SB4_FSR=3.1` with `upscaler = "fsr4"` makes the fall back happen on a Radeon. The counter says "FSR 4  2283x898 to 3424x1346".
   What it costs (3424x1346 window, RX 7900 XT, card to itself, `SB4_UPSCALE_TIMER`, median of the card's time for the upscaler, Big Tree Galaxy, path
-  tracing on, one run each, 20 December): Native 3.43 ms, Quality 3.26, Performance 2.96, Ultra performance 3.11, against FSR 3.1's 0.51 at Quality (2.7 ms more).
+  tracing on, one run each, 20 December): Native 3.43 ms, Quality 3.26, Performance 2.96, Ultra performance 3.11, against FSR 3.1's 0.51 at Quality (2.7 ms more);
+  HDR10 3.33, scRGB 3.33, with FSR 3 frame generation 3.37.
   It hardly follows the size drawn (1142x449 to 3424x1346 all between 3.0 and 3.5 ms), so the smaller steps save the tracer's time and
   not the upscaler's. It is
   the anti-aliasing, as FSR 3.1 is, and goes with FSR 3 frame generation. The kit's stamp text (`crates/kits`) still says

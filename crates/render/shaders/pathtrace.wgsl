@@ -2474,6 +2474,8 @@ struct Shares {
 }
 
 fn shares(s: Surface, view: vec3<f32>, r: u32) -> Shares {
+    // (Whether the textures of the surface's draw move over it: see `emits`.)
+    let flowing = (rec.flags & 2048u) != 0u;
     var direct: Direct;
     direct.diffuse = vec3<f32>(0.0);
     direct.open = vec3<f32>(0.0);
@@ -2495,6 +2497,13 @@ fn shares(s: Surface, view: vec3<f32>, r: u32) -> Shares {
         far_lights_only = scene;
         direct = direct_light(s, view);
         far_lights_only = false;
+        // What flows is not shaded as a level's wall is by the scene's main light (`KEY_LEAST`): a
+        // waterfall's sheet, turned from the sun, came out as an opaque grey-green slab at its
+        // foot, where the game draws it as pale water, and the lights that stand still cannot
+        // shade what moves in its place.
+        if (scene && flowing) {
+            direct.keyed = false;
+        }
         if (scene) {
             use_record(r);
         }
@@ -2977,9 +2986,11 @@ fn cs_direct(@builtin(global_invocation_id) id: vec3<u32>) {
     not_by = select(NO_RECORD, hit.record, (rec.flags & 128u) != 0u);
     leaving = s.face;
     main_light = vec3<f32>(0.0);
-    // (The relief of what the game does not light shows half as much in the lights' part: its
-    // light is baked into its colours, by lights that are not the scene's.)
-    relief = Relief(made_of, stuff.normal, select(0.5, 1.0, s.lit), stuff.roughness * stuff.roughness, head_on_of(stuff));
+    // (The relief of what the game does not light shows a fifth as much in the lights' part: its
+    // light is baked into its colours, by lights that are not the scene's, and the main light's
+    // part has been at least `KEY_LEAST` of it since the level's own surfaces were shaded: with
+    // half, a boulder's lit side was all crinkles with a hard edge where its shadow began.)
+    relief = Relief(made_of, stuff.normal, select(0.2, 1.0, s.lit), stuff.roughness * stuff.roughness, head_on_of(stuff));
     relieved = Relieved();
     let here = shares(s, -dir, hit.record);
     relief.wanted = false;
