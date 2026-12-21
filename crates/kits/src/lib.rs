@@ -78,6 +78,8 @@ macro_rules! ffx {
 pub const KITS: &[Kit] = &[
     Kit {
         id: "fsr",
+        // (These words are what a fetched kit's stamp says: changing them has every player who has the kit fetch it again.
+        // The kit has FSR 4.1.2 too, which these words leave out for that reason; the game and `sb4 build` say it.)
         about: "AMD FidelityFX SDK 2.4.0 (FSR 3.1 upscaling and FSR 3 frame generation, Vulkan), AMD's signed programs under its MIT licence",
         source: Source::Files(&[
             File {

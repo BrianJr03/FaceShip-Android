@@ -199,6 +199,8 @@ pub(crate) fn wide_text(text: *const u16) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    use sb4_settings::Upscaler as U;
 
     /// macOS: the kits are Windows programs, so none is loaded there, even one that is there
     /// whole; see `kit_program`. FSR is offered all the same, as the renderer's own.
@@ -256,6 +258,8 @@ mod tests {
         assert!(fsr_program(&kits).is_none());
         std::fs::write(kits.join("fsr").join(sb4_hd::KIT_STAMP), b"").unwrap();
         assert!(fsr_program(&kits).is_some());
+        // With AMD's program FSR 4 is offered beside FSR 3.1 (whether a Radeon runs it is for the window to say).
+        assert_eq!(offered(Some(&kits)), vec![U::Off, U::Fsr, U::Fsr4]);
         // FSR's frame generation only with its own program beside the loader.
         assert_eq!(frame_generation_offered(Some(&kits)), vec![sb4_settings::FrameGeneration::Off]);
         std::fs::write(kits.join("fsr").join(sb4_hd::frame_generation_program("fsr").unwrap()), b"").unwrap();
@@ -263,7 +267,7 @@ mod tests {
         std::fs::create_dir_all(kits.join("xess")).unwrap();
         std::fs::write(kits.join("xess").join(sb4_hd::KIT_STAMP), b"").unwrap();
         std::fs::write(kits.join("xess").join(xess::PROGRAM), b"").unwrap();
-        assert_eq!(offered(Some(&kits)), vec![sb4_settings::Upscaler::Off, sb4_settings::Upscaler::Fsr, sb4_settings::Upscaler::Xess]);
+        assert_eq!(offered(Some(&kits)), vec![U::Off, U::Fsr, U::Fsr4, U::Xess]);
         std::fs::create_dir_all(kits.join("dlss")).unwrap();
         std::fs::write(kits.join("dlss").join(sb4_hd::KIT_STAMP), b"").unwrap();
         std::fs::write(kits.join("dlss").join(dlss::PROGRAM), b"").unwrap();

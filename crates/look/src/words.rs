@@ -242,9 +242,9 @@ pub const WORDS: &[(&str, &str, &str)] = &[
         "La generación de fotogramas DLSS funciona con el escalador DLSS: se muestra sin ella.",
     ),
     (
-        "FSR frame generation works with the FSR or XeSS upscaler: shown without it.",
-        "La génération d'images FSR fonctionne avec la mise à l'échelle FSR ou XeSS : affiché sans.",
-        "La generación de fotogramas FSR funciona con el escalador FSR o XeSS: se muestra sin ella.",
+        "FSR frame generation works with the FSR 3.1, FSR 4 or XeSS upscaler: shown without it.",
+        "La génération d'images FSR fonctionne avec la mise à l'échelle FSR 3.1, FSR 4 ou XeSS : affiché sans.",
+        "La generación de fotogramas FSR funciona con el escalador FSR 3.1, FSR 4 o XeSS: se muestra sin ella.",
     ),
     (
         "Makes a picture between each two the game draws, so the screen shows twice as many (NVIDIA RTX 40 cards and newer). Frame interpolation is off with it, and Reflex on.",

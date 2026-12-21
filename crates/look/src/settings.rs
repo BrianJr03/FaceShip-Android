@@ -348,9 +348,15 @@ pub fn upscaler_missing_note(upscaler: Upscaler) -> &'static str {
     }
 }
 
-/// A graphics card by this name may run FSR 4: a Radeon (which ones of them, FidelityFX says once the game runs).
+/// A graphics card by this name may run FSR 4: AMD says a Radeon RX 6000 or newer (or a Radeon PRO W6000 or newer).
+/// The processors' own graphics ("AMD Radeon(TM) Graphics") and older Radeons are not among them; the card's driver
+/// has the last word, which FidelityFX gives once the game runs.
 pub fn may_run_fsr4(gpu: &str) -> bool {
-    gpu.contains("Radeon") || gpu.contains("AMD")
+    let after = |marker: &str| {
+        let lower = gpu.to_ascii_lowercase();
+        lower.find(marker).and_then(|at| lower[at + marker.len()..].chars().next()).and_then(|c| c.to_digit(10))
+    };
+    [" rx ", " pro w"].iter().any(|marker| after(marker).is_some_and(|first| first >= 6)) && gpu.to_ascii_lowercase().contains("radeon")
 }
 
 impl Kits {
@@ -391,6 +397,17 @@ impl Kits {
             Upscaler::MetalFx => self.metalfx,
         }
     }
+
+    /// FSR 4 is what is chosen and is not offered, but FSR 3.1 is: it runs in its place (the game's own passes of it
+    /// where AMD's program is not there), and the rows under the Upscaler row are those of FSR.
+    pub fn stands_in(&self, upscaler: Upscaler) -> bool {
+        upscaler == Upscaler::Fsr4 && !self.offers(upscaler) && self.offers(Upscaler::Fsr)
+    }
+
+    /// Whether the game is upscaled with `upscaler` chosen: it is offered, or another FSR stands in for it.
+    pub fn upscales(&self, upscaler: Upscaler) -> bool {
+        upscaler != Upscaler::Off && (self.offers(upscaler) || self.stands_in(upscaler))
+    }
 }
 
 /// The note under the Frame generation row: why it is not at work, or what it does.
@@ -404,14 +421,14 @@ pub fn frame_generation_note(graphics: &sb4_settings::GraphicsSettings, kits: &K
             FrameGeneration::Dlss => "Needs NVIDIA's kit (`sb4 build --dlss` fetches it) and an NVIDIA RTX card: shown without it.",
             _ => "Its kit was not fetched (`sb4 build --fsr` fetches it): shown without it.",
         }
-    } else if generation != FrameGeneration::Off && !kits.offers(graphics.upscaler) {
+    } else if generation != FrameGeneration::Off && !kits.upscales(graphics.upscaler) && graphics.upscaler != Upscaler::Off {
         "The upscaler's kit is not there, so neither is frame generation: shown without it."
     } else if graphics.upscaler == Upscaler::Off {
         "Needs an upscaler: it makes its pictures from what the upscaler is given."
     } else if !generation.works_with(graphics.upscaler) {
         match generation {
             FrameGeneration::Dlss => "DLSS frame generation works with the DLSS upscaler: shown without it.",
-            _ => "FSR frame generation works with the FSR or XeSS upscaler: shown without it.",
+            _ => "FSR frame generation works with the FSR 3.1, FSR 4 or XeSS upscaler: shown without it.",
         }
     } else if generation == FrameGeneration::Dlss {
         "Makes a picture between each two the game draws, so the screen shows twice as many (NVIDIA RTX 40 cards and newer). Frame interpolation is off with it, and Reflex on."
@@ -1746,8 +1763,7 @@ impl Pages<'_> {
         let graphics = &self.settings.graphics;
         let chosen = graphics.upscaler;
         // (FSR 4 where it cannot run is FSR 3.1, whose rows are then the ones that apply.)
-        let stands_in = chosen == Upscaler::Fsr4 && host.kits.offers(Upscaler::Fsr);
-        let upscaling = chosen != Upscaler::Off && (host.kits.offers(chosen) || stands_in);
+        let upscaling = host.kits.upscales(chosen);
         // (FSR runs everywhere, as the game's own passes where AMD's library is not there: it is
         // missing only where the card cannot run them.)
         let note = if chosen != Upscaler::Off && !host.kits.offers(chosen) {
@@ -3301,6 +3317,41 @@ mod tests {
         assert_eq!(Kits { fsr: true, ..Kits::default() }.upscaler_note(Upscaler::Fsr), Some(if cfg!(windows) { FSR_OWN_NOTE } else { FSR_OWN_NOTE_HERE }));
         // Chosen, but its kit is not there: drawn without it, so Streamline never runs.
         assert_eq!(Kits::default().upscaler_note(Upscaler::Dlss), None);
+    }
+
+    /// FSR 4's notes: what it is while it runs, that FSR 3.1 runs where the card has none, and why
+    /// it is not offered; and FSR 3.1 stands in for it only where FSR 3.1 itself is on offer.
+    #[test]
+    fn fsr4_has_its_notes_and_fsr_stands_in_for_it() {
+        let kits = Kits { fsr: true, fsr_kit: true, fsr4: true, ..Kits::default() };
+        assert_eq!(kits.upscaler_note(Upscaler::Fsr4), Some(FSR4_NOTE));
+        assert_eq!(Kits { fsr4_falls_back: true, ..kits }.upscaler_note(Upscaler::Fsr4), Some(FSR4_CARD_NOTE));
+        // Not offered (no kit, no Radeon, not Windows): its note is the missing one, shown by the page.
+        let none = Kits { fsr4: false, ..kits };
+        assert_eq!(none.upscaler_note(Upscaler::Fsr4), None);
+        assert_eq!(upscaler_missing_note(Upscaler::Fsr4), FSR4_MISSING_NOTE);
+        assert!(none.stands_in(Upscaler::Fsr4) && none.upscales(Upscaler::Fsr4));
+        assert!(!kits.stands_in(Upscaler::Fsr4) && kits.upscales(Upscaler::Fsr4));
+        // Nothing stands in where FSR 3.1 is not there either, and FSR 3.1 is never stood in for.
+        let nothing = Kits::default();
+        assert!(!nothing.stands_in(Upscaler::Fsr4) && !nothing.upscales(Upscaler::Fsr4));
+        assert!(!none.stands_in(Upscaler::Fsr) && !none.stands_in(Upscaler::Xess) && !none.upscales(Upscaler::Off));
+        assert!(!may_run_fsr4("NVIDIA GeForce RTX 5090") && !may_run_fsr4("AMD Radeon(TM) Graphics") && !may_run_fsr4("AMD Radeon RX 580"));
+        assert!(may_run_fsr4("AMD Radeon RX 7900 XT") && may_run_fsr4("AMD Radeon RX 6600") && may_run_fsr4("AMD Radeon RX 9070 XT") && may_run_fsr4("AMD Radeon PRO W7800"));
+    }
+
+    /// FSR 4 chosen where only FSR 3.1 runs: the frame generation row is FSR's, not "its kit is not there".
+    #[test]
+    fn frame_generation_goes_with_fsr4_and_with_what_stands_in_for_it() {
+        let kits = Kits { fsr: true, fsr4: true, fsr_frame_generation: true, ..Kits::default() };
+        let mut graphics = sb4_settings::GraphicsSettings { frame_generation: FrameGeneration::Fsr, upscaler: Upscaler::Fsr4, ..Default::default() };
+        assert!(frame_generation_note(&graphics, &kits).starts_with("Makes a picture"));
+        let stood_in = Kits { fsr4: false, ..kits };
+        assert!(frame_generation_note(&graphics, &stood_in).starts_with("Makes a picture"));
+        let nothing = Kits { fsr: false, fsr4: false, ..kits };
+        assert!(frame_generation_note(&graphics, &nothing).starts_with("The upscaler's kit is not there"));
+        graphics.frame_generation = FrameGeneration::Dlss;
+        assert!(frame_generation_note(&graphics, &Kits { dlss_frame_generation: true, ..kits }).starts_with("DLSS frame generation works with"));
     }
 
     /// The Frame generation row says why it is not at work, and what it does when it is.
