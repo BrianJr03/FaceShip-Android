@@ -48,13 +48,14 @@ impl Pages<'_> {
             let labels: Vec<&str> = languages.iter().map(|l| if *l == Language::Automatic { automatic.as_str() } else { l.label() }).collect();
             let played = region.language(play.language);
             let current = languages.iter().position(|l| *l == play.language).or_else(|| languages.iter().skip(1).position(|l| region.language(*l) == played).map(|i| i + 1));
-            if let Some(i) = page::choice_row(ui, cx, rows, "Game language", "language", &labels, current, true) {
-                play.language = languages[i];
+            if let Some(i) = self.choices_row(ui, cx, rows, "Game language", "language", &labels, current) {
+                self.settings.play.language = languages[i];
             }
-            let language = play.language;
+            let language = self.settings.play.language;
             host.next_start(ui, cx, rows, |r| region.language(r.play.language) != region.language(language), "The language changes the next time the game starts.");
         }
 
+        let play = &mut self.settings.play;
         rows.space(8.0);
         rows.heading(ui, cx, "Text");
         let speeds = TextSpeed::ALL;

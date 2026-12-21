@@ -2198,8 +2198,8 @@ mod tests {
                 Tab::Display => &["monitor", "resolution", "screen_mode"],
                 Tab::Graphics => &["upscaler", "render_resolution", "gpu"],
                 Tab::Audio => &["audio_device"],
-                Tab::Controls => &["prompts"],
-                Tab::Game => &[],
+                Tab::Controls => &["co_star", "prompts"],
+                Tab::Game => &["language"],
                 Tab::Vr => &["vr_theme", "vr_resolution"],
             }
         };

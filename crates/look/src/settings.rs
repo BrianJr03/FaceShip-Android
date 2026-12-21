@@ -1016,6 +1016,20 @@ impl Pages<'_> {
     /// A drop-down list: draws the closed field, opens the list on click (or A), steps through
     /// it with Left and Right, and returns the index picked.
     #[allow(clippy::too_many_arguments)]
+    /// A row of choices: side by side while there are few enough to be read there, else a list (five
+    /// languages, or five ways to be the second player, were each half as wide as their words).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn choices_row(&mut self, ui: &Ui, cx: &Cx, rows: &mut Rows, label: &str, id: &str, labels: &[&str], current: Option<usize>) -> Option<usize> {
+        const SIDE_BY_SIDE: usize = 4;
+        if labels.len() <= SIDE_BY_SIDE {
+            return page::choice_row(ui, cx, rows, label, id, labels, current, true);
+        }
+        let control = rows.labeled(ui, cx, label, true);
+        let keys = rows.keys();
+        let shown = current.and_then(|i| labels.get(i)).copied().unwrap_or_default();
+        self.dropdown(ui, cx, control, Id::new(id), shown, labels.iter().map(|l| l.to_string()).collect(), current, keys)
+    }
+
     fn dropdown(
         &mut self,
         ui: &Ui,
@@ -2227,7 +2241,7 @@ impl Pages<'_> {
         let players = CoStar::ALL;
         let labels: Vec<&str> = players.iter().map(|p| p.label()).collect();
         let current = players.iter().position(|p| *p == self.settings.input.co_star);
-        if let Some(i) = page::choice_row(ui, cx, rows, "Co-Star Luma", "co_star", &labels, current, true) {
+        if let Some(i) = self.choices_row(ui, cx, rows, "Co-Star Luma", "co_star", &labels, current) {
             self.settings.input.co_star = players[i];
         }
         let note = match self.settings.input.co_star {

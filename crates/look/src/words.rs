@@ -965,7 +965,7 @@ pub const WORDS: &[(&str, &str, &str)] = &[
         "El segundo mando de Wii, como en la consola: apunta, A inmoviliza y recoge, B dispara, una sacudida gira. Activa Mando de Wii arriba.",
     ),
     ("Wii Remote", "Wiimote", "Mando de Wii"),
-    ("Play with a real Wii Remote", "Jouer avec une vraie Wiimote", "Jugar con un mando de Wii real"),
+    ("Play with a real Wii Remote", "Jouer avec une vraie Wiimote", "Usar un mando de Wii real"),
     (
         "A Wii Remote paired with this computer plays as on the console: its buttons, its pointer by a sensor bar, its own shakes and tilts, its Nunchuk and its vibration. Pair it over Bluetooth first (hold 1 and 2 on it while the computer looks for it), then press a button on it.",
         "Une Wiimote associée à cet ordinateur se joue comme sur la console : ses boutons, son pointeur grâce à une barre de capteurs, ses propres secousses et inclinaisons, son Nunchuk et sa vibration. Associez-la d'abord en Bluetooth (maintenez 1 et 2 pendant que l'ordinateur la cherche), puis appuyez sur un de ses boutons.",
@@ -986,7 +986,7 @@ pub const WORDS: &[(&str, &str, &str)] = &[
     ("Sensor bar", "Barre de capteurs", "Barra de sensores"),
     ("Below the screen", "Sous l'écran", "Debajo de la pantalla"),
     ("Above the screen", "Au-dessus de l'écran", "Encima de la pantalla"),
-    ("Remote pointer speed", "Vitesse du pointeur de la Wiimote", "Velocidad del puntero del mando de Wii"),
+    ("Remote pointer speed", "Vitesse du pointeur de la Wiimote", "Puntero del mando de Wii"),
     ("VR controllers", "Manettes RV", "Mandos de RV"),
     ("Pointer and sticks", "Pointeur et sticks", "Puntero y sticks"),
     ("Pointer", "Pointeur", "Puntero"),

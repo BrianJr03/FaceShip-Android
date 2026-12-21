@@ -523,12 +523,15 @@ fn the_language_row_shows_the_languages_of_the_version_and_writes_nothing_over()
     // Automatic comes first, saying the language it comes to with this version.
     let automatic = format!("Automatic ({})", Region::NorthAmerica.language(Language::Automatic).label);
     assert!(texts(&mut h).contains(&automatic), "{automatic}");
-    // Europe has five: choosing German is kept.
+    // Europe has five, in a list: choosing German is kept.
     make_files_of(&h.game, Region::Europe);
     h.state.refresh_checks_now();
+    let list = Id::new("language");
+    h.frame(vec![]);
+    h.click(list);
     assert_eq!(labels(&mut h), ["English", "Français", "Español", "Deutsch", "Italiano"]);
     let german = 1 + Region::Europe.languages().iter().position(|l| *l == Language::German).unwrap();
-    h.click(Id::new("language").with(german));
+    h.click(list.with(("item", german)));
     assert_eq!(h.state.settings.play.language, Language::German);
     // North America has no German: the row shows English, and German is not written over.
     make_files_of(&h.game, Region::NorthAmerica);
