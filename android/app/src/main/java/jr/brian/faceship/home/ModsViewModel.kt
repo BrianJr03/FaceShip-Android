@@ -62,6 +62,7 @@ class ModsViewModel @Inject constructor(
             is ModsIntent.Import -> import(intent.uri)
             ModsIntent.TurnOnInstalled -> turnOnInstalled()
             is ModsIntent.TurnOnNew -> turnOnNew(intent.mods, intent.play)
+            is ModsIntent.ApplyLoadout -> applyLoadout(intent.mods)
             ModsIntent.Play -> {
                 drop()
                 play()
@@ -168,6 +169,29 @@ class ModsViewModel @Inject constructor(
             if (turnOn.isNotEmpty()) save(enabled + turnOn)
             // Queued behind the save on the same lock, so the game reads the new list.
             if (play) play()
+        }
+    }
+
+    /** Reads the folder first, so a loadout's mods deleted since it was saved are skipped. */
+    private fun applyLoadout(mods: List<String>) {
+        cancelCarry()
+        viewModelScope.launch {
+            val failure = disk.withLock { load() }
+            val missing = mods.filterNot { it in installed }.distinct()
+            _state.update { state ->
+                state.copy(
+                    mods = items(),
+                    message = when {
+                        failure != null -> HomeMessage.LoadFailed(failure.reason())
+                        missing.isNotEmpty() -> HomeMessage.LoadoutMissing(missing)
+                        state.message is HomeMessage.LoadoutMissing -> null
+                        else -> state.message
+                    },
+                )
+            }
+            if (failure != null) return@launch
+            val next = mods.filter { it in installed }.distinct()
+            if (next != enabled) save(next)
         }
     }
 

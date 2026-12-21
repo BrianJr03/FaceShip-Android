@@ -76,6 +76,14 @@ fun MessageBanner(
         is HomeMessage.ImportFailed -> ErrorBanner(stringResource(R.string.mods_import_failed, message.reason), dismiss, modifier)
         HomeMessage.ImportEmpty -> ErrorBanner(stringResource(R.string.mods_import_empty), dismiss, modifier)
         is HomeMessage.SaveFailed -> ErrorBanner(stringResource(R.string.mods_save_failed, message.reason), dismiss, modifier)
+        is HomeMessage.LoadoutMissing -> MessageBannerContent(
+            tone = StatusTone.Info,
+            title = null,
+            text = loadoutMissingText(message.mods),
+            primary = stringResource(R.string.action_ok) to dismiss,
+            secondary = null,
+            modifier = modifier,
+        )
         is HomeMessage.LoadFailed -> MessageBannerContent(
             tone = StatusTone.Error,
             title = null,
@@ -86,6 +94,15 @@ fun MessageBanner(
         )
     }
 }
+
+/** Which of a loadout's mods were skipped as no longer installed; also shown on the deck. */
+@Composable
+fun loadoutMissingText(mods: List<String>): String =
+    if (mods.size == 1) {
+        stringResource(R.string.loadout_missing_one, mods.first())
+    } else {
+        pluralStringResource(R.plurals.loadout_missing_many, mods.size, mods.size)
+    }
 
 @Composable
 private fun installedText(mods: List<String>): String =

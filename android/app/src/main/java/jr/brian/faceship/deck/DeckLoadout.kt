@@ -47,6 +47,8 @@ import jr.brian.faceship.home.ModItem
 import jr.brian.faceship.home.ModSectionHeader
 import jr.brian.faceship.home.ModsIntent
 import jr.brian.faceship.home.ModsUiState
+import jr.brian.faceship.loadouts.LoadoutsIntent
+import jr.brian.faceship.loadouts.LoadoutsUiState
 import jr.brian.faceship.ui.components.FsCard
 import jr.brian.faceship.ui.components.FsSwitch
 import jr.brian.faceship.ui.theme.FsPreviews
@@ -64,7 +66,8 @@ private const val NAME_LINES = 2
  * off ones. A tap on a row shows that mod on the top screen without moving gamepad focus; the
  * switch turns it on or off; dragging a handle reorders, saved when let go. After a crash,
  * [suggestedOff] shows struck through with a Suggested off tag: a preview only, its switch and
- * the saved list stay as they are until the player turns it off.
+ * the saved list stay as they are until the player turns it off. The saved [loadouts] picker
+ * sits above the list.
  */
 @Composable
 fun DeckLoadout(
@@ -72,6 +75,8 @@ fun DeckLoadout(
     onIntent: (ModsIntent) -> Unit,
     modifier: Modifier = Modifier,
     suggestedOff: String? = null,
+    loadouts: LoadoutsUiState = LoadoutsUiState(),
+    onLoadoutsIntent: (LoadoutsIntent) -> Unit = {},
 ) {
     val (on, off) = remember(state.mods) { state.mods.partition { it.enabled } }
     var drag by remember { mutableStateOf<DeckDrag?>(null) }
@@ -85,6 +90,9 @@ fun DeckLoadout(
             verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.xs),
             modifier = Modifier.fillMaxWidth(),
         ) {
+            if (!state.loading && !loadouts.loading) {
+                loadoutPicker(loadouts = loadouts, mods = state, onIntent = onLoadoutsIntent, onModsIntent = onIntent)
+            }
             if (!state.loading && !state.gameFilesPresent) {
                 item(key = KEY_NO_GAME) { DeckNote(stringResource(R.string.bottom_summary_no_game)) }
             }

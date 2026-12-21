@@ -41,6 +41,7 @@ fun DeckKeyboard(
     onClear: () -> Unit,
     onSearch: () -> Unit,
     modifier: Modifier = Modifier,
+    actionLabel: String = stringResource(R.string.browse_search),
 ) {
     val rows = listOf(
         stringResource(R.string.discover_keys_digits),
@@ -60,7 +61,7 @@ fun DeckKeyboard(
             DeckKey(stringResource(R.string.discover_key_clear), onClear, Modifier.weight(WIDE_KEY))
             DeckKey(stringResource(R.string.discover_key_space), { onType(' ') }, Modifier.weight(SPACE_KEY))
             DeckKey(stringResource(R.string.discover_key_delete), onDelete, Modifier.weight(WIDE_KEY))
-            DeckKey(stringResource(R.string.browse_search), onSearch, Modifier.weight(SEARCH_KEY), primary = true)
+            DeckKey(actionLabel, onSearch, Modifier.weight(SEARCH_KEY), primary = true)
         }
     }
 }

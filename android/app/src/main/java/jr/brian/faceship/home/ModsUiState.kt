@@ -66,6 +66,9 @@ sealed interface HomeMessage {
     data class SaveFailed(val reason: String) : HomeMessage
 
     data class LoadFailed(val reason: String) : HomeMessage
+
+    /** A loadout was switched to without [mods] (folder names), which are no longer installed. */
+    data class LoadoutMissing(val mods: List<String>) : HomeMessage
 }
 
 sealed interface ModsIntent {
@@ -113,6 +116,9 @@ sealed interface ModsIntent {
 
     /** B while carrying (or leaving the Loadout): puts the carried mod back where it was. */
     data object CancelCarry : ModsIntent
+
+    /** A saved loadout: turns on [mods] in this order (the installed ones) and the rest off. */
+    data class ApplyLoadout(val mods: List<String>) : ModsIntent
 
     /** Import from the bottom screen: opens the same file picker as the top screen's Import. */
     data object PickZip : ModsIntent

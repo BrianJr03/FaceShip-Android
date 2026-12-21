@@ -38,6 +38,7 @@ import jr.brian.faceship.dual.BottomScreenPresentation
 import jr.brian.faceship.home.HomeEffects
 import jr.brian.faceship.home.ModsIntent
 import jr.brian.faceship.home.ModsViewModel
+import jr.brian.faceship.loadouts.LoadoutsViewModel
 import jr.brian.faceship.safemode.SafeModeViewModel
 import jr.brian.faceship.settings.SettingsIntent
 import jr.brian.faceship.settings.SettingsViewModel
@@ -60,6 +61,7 @@ class HomeActivity : ComponentActivity() {
     private val safeMode: SafeModeViewModel by viewModels()
     private val deck: DeckViewModel by viewModels()
     private val settings: SettingsViewModel by viewModels()
+    private val loadouts: LoadoutsViewModel by viewModels()
 
     // Only made once Discover first shows: Browse loads GameBanana's list as it starts.
     private val browse: BrowseViewModel by viewModels()
@@ -95,6 +97,7 @@ class HomeActivity : ComponentActivity() {
                             mods = mods,
                             settings = settings,
                             safeMode = safeMode,
+                            loadouts = loadouts,
                             discover = { modifier ->
                                 DiscoverDeckRoute(browse = browse, details = details, onModsIntent = mods::onIntent, modifier = modifier)
                             },

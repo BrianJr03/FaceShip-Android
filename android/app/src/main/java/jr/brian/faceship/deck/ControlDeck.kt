@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,6 +32,10 @@ import jr.brian.faceship.home.ModItem
 import jr.brian.faceship.home.ModsIntent
 import jr.brian.faceship.home.ModsUiState
 import jr.brian.faceship.home.ModsViewModel
+import jr.brian.faceship.loadouts.LoadoutsEffect
+import jr.brian.faceship.loadouts.LoadoutsIntent
+import jr.brian.faceship.loadouts.LoadoutsUiState
+import jr.brian.faceship.loadouts.LoadoutsViewModel
 import jr.brian.faceship.safemode.SafeModeViewModel
 import jr.brian.faceship.safemode.suspectMod
 import jr.brian.faceship.settings.SettingsIntent
@@ -51,6 +56,7 @@ fun ControlDeckRoute(
     mods: ModsViewModel,
     settings: SettingsViewModel,
     safeMode: SafeModeViewModel,
+    loadouts: LoadoutsViewModel,
     discover: @Composable (Modifier) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -58,6 +64,14 @@ fun ControlDeckRoute(
     val modsState by mods.state.collectAsStateWithLifecycle()
     val settingsState by settings.state.collectAsStateWithLifecycle()
     val safeModeState by safeMode.state.collectAsStateWithLifecycle()
+    val loadoutsState by loadouts.state.collectAsStateWithLifecycle()
+    LaunchedEffect(loadouts, mods) {
+        loadouts.effects.collect { effect ->
+            when (effect) {
+                is LoadoutsEffect.Apply -> mods.onIntent(ModsIntent.ApplyLoadout(effect.mods))
+            }
+        }
+    }
     ControlDeck(
         tab = deckState.tab,
         mods = modsState,
@@ -68,6 +82,8 @@ fun ControlDeckRoute(
         settings = settingsState,
         onSettingsIntent = settings::onIntent,
         suggestedOff = safeModeState.crash?.let { suspectMod(safeModeState.lastEnabledMod, modsState.mods) },
+        loadouts = loadoutsState,
+        onLoadoutsIntent = loadouts::onIntent,
     )
 }
 
@@ -86,6 +102,8 @@ fun ControlDeck(
     settings: SettingsUiState = SettingsUiState(),
     onSettingsIntent: (SettingsIntent) -> Unit = {},
     suggestedOff: String? = null,
+    loadouts: LoadoutsUiState = LoadoutsUiState(),
+    onLoadoutsIntent: (LoadoutsIntent) -> Unit = {},
 ) {
     NebulaBackground(modifier = modifier.fillMaxSize()) {
         Column(
@@ -104,6 +122,8 @@ fun ControlDeck(
                 settings = settings,
                 onSettingsIntent = onSettingsIntent,
                 suggestedOff = suggestedOff,
+                loadouts = loadouts,
+                onLoadoutsIntent = onLoadoutsIntent,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
             DeckActions(mods = mods, onModsIntent = onModsIntent, modifier = Modifier.fillMaxWidth())
@@ -120,6 +140,8 @@ private fun DeckPanel(
     settings: SettingsUiState,
     onSettingsIntent: (SettingsIntent) -> Unit,
     suggestedOff: String?,
+    loadouts: LoadoutsUiState,
+    onLoadoutsIntent: (LoadoutsIntent) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     when (tab) {
@@ -127,6 +149,8 @@ private fun DeckPanel(
             state = mods,
             onIntent = onModsIntent,
             suggestedOff = suggestedOff,
+            loadouts = loadouts,
+            onLoadoutsIntent = onLoadoutsIntent,
             modifier = modifier.fillMaxHeight(),
         )
         DeckTab.Discover -> discover(modifier)
