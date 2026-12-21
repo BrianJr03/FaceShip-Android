@@ -1380,6 +1380,25 @@ const PROBE_SETTLE: u32 = 20;
 /// the game back to 36 frames a second while each try lasted).
 const PROBE_MOST: f64 = 2.5;
 
+/// Android: `SB4_PACE_PROBES=1` turns [`Pace::probes`] on, `0` off, to compare runs on a device
+/// without rebuilding (the app passes it as `--android-env SB4_PACE_PROBES=1`).
+const PACE_PROBES_ENV: &str = "SB4_PACE_PROBES";
+
+/// Whether frames between are probed for (see [`PROBE_SETTLE`]): on a Mac and on Linux; on
+/// Android only where `switch` (from [`PACE_PROBES_ENV`]) says so, off until measured there.
+fn pace_probes(switch: Option<&str>) -> bool {
+    if cfg!(target_os = "android") { probes_switch(switch).unwrap_or(false) } else { cfg!(any(target_os = "macos", target_os = "linux")) }
+}
+
+/// What [`PACE_PROBES_ENV`] says: on, off, or nothing it knows.
+fn probes_switch(switch: Option<&str>) -> Option<bool> {
+    match switch?.trim().to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" | "yes" => Some(true),
+        "0" | "off" | "false" | "no" => Some(false),
+        _ => None,
+    }
+}
+
 /// The window's messages are looked at, input first, at least this often: game frames that come
 /// as fast as they are drawn would otherwise keep it from them (and Windows, after five seconds,
 /// takes the game for hung and closes it), and from the settings menu's steps between them.
@@ -2631,7 +2650,16 @@ fn finish_create(
     // With frame generation the swapchain makes the pictures between the game's: not
     // FaceShip's own interpolation too.
     let mut pace = pace;
-    pace.probes = cfg!(any(target_os = "macos", target_os = "linux"));
+    pace.probes = pace_probes(std::env::var(PACE_PROBES_ENV).ok().as_deref());
+    #[cfg(target_os = "android")]
+    eprintln!(
+        "[render] pacing: {} Hz, cap {:?}, vsync {:?}, interpolation {}, probes {} ({PACE_PROBES_ENV})",
+        refresh_rate.map_or("unknown".to_string(), |hz| hz.to_string()),
+        settings.frame_cap,
+        settings.vsync,
+        pace.interpolate,
+        pace.probes,
+    );
     if renderer.generates_frames() {
         pace.left_to_generation = pace.interpolate;
         pace.interpolate = false;
@@ -3080,6 +3108,21 @@ mod tests {
         assert_eq!(PreviewStep::parse("inf,-5").turn_degrees, d.turn_degrees);
         assert_eq!(PreviewStep::parse("3e38,40,-3e38").turn_degrees, 3600.0);
         assert_eq!(PreviewStep::parse("3e38,40,-3e38").first_degrees, -3600.0);
+    }
+
+    #[test]
+    fn the_probes_switch_is_read_on_android_and_ignored_elsewhere() {
+        assert_eq!(probes_switch(Some("1")), Some(true));
+        assert_eq!(probes_switch(Some(" On ")), Some(true));
+        assert_eq!(probes_switch(Some("0")), Some(false));
+        assert_eq!(probes_switch(Some("off")), Some(false));
+        assert_eq!(probes_switch(Some("2")), None);
+        assert_eq!(probes_switch(None), None);
+        let desktop = cfg!(any(target_os = "macos", target_os = "linux"));
+        for switch in [None, Some("1"), Some("0"), Some("maybe")] {
+            let expected = if cfg!(target_os = "android") { switch == Some("1") } else { desktop };
+            assert_eq!(pace_probes(switch), expected, "{switch:?}");
+        }
     }
 
     /// On a Mac, frames between come back after the wait behind whatever a picture cost then (a
