@@ -85,4 +85,23 @@
     <string name="settings_crash_share_title">Share crash report</string>
     <string name="settings_crash_share_failed">Couldn\'t share that report</string>
     <string name="settings_crash_delete_failed">Couldn\'t delete that report</string>
+
+    <string name="settings_section_about">About</string>
+    <string name="settings_licenses_title">Open source licenses</string>
+    <string name="settings_licenses_description">The libraries, fonts and crates in this app, and their licenses</string>
+
+    <string name="licenses_back">Back</string>
+    <string name="licenses_app_notice">FaceShip Android is free software under the GNU General Public License, version 3 or later. It comes with no warranty. Its source code is open, and so is the FaceShip project it builds on. Nothing from the game is in this app.</string>
+    <string name="licenses_source">Source code</string>
+    <string name="licenses_upstream">Upstream project</string>
+    <string name="licenses_source_url" translatable="false">https://github.com/BrianJr03/FaceShip-Android</string>
+    <string name="licenses_upstream_url" translatable="false">https://github.com/tangerineturtle1/FaceShip</string>
+    <string name="licenses_kind_app">This app</string>
+    <string name="licenses_kind_native">Native libraries and fonts</string>
+    <string name="licenses_kind_rust">Rust crates</string>
+    <string name="licenses_kind_android">Android libraries</string>
+    <string name="licenses_entry_description">%1$s, %2$s</string>
+    <string name="licenses_loading">Loading licenses</string>
+    <string name="licenses_failed">Couldn\'t read the licenses</string>
+    <string name="licenses_text_failed">Couldn\'t read this license</string>
 </resources>

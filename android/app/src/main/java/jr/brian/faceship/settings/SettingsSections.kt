@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -183,6 +185,21 @@ internal fun HdPackSection(pack: HdPackStatus, onIntent: (SettingsIntent) -> Uni
                     description = stringResource(R.string.settings_hd_missing_description, pack.path),
                 )
             }
+        }
+    }
+}
+
+/** Open source licenses; [refocus] puts focus back on it after the licenses close. */
+@Composable
+internal fun AboutSection(onOpenLicenses: () -> Unit, refocus: Boolean) {
+    val row = remember { FocusRequester() }
+    LaunchedEffect(refocus) { if (refocus) runCatching { row.requestFocus() } }
+    SettingsSection(title = stringResource(R.string.settings_section_about)) {
+        FsFocusRow(onClick = onOpenLicenses, modifier = Modifier.focusRequester(row)) {
+            FsRowText(
+                title = stringResource(R.string.settings_licenses_title),
+                description = stringResource(R.string.settings_licenses_description),
+            )
         }
     }
 }

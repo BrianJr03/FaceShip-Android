@@ -12,5 +12,6 @@ All notable changes to FaceShip Android (the Android app in `android/`) are list
 - During play, the bottom screen shows the mods in this run, time played, Report a problem and Quit to mods. With one screen, the same panel opens from a pause button.
 - Safe after a crash: a crash card suggests the likely mod to turn off and offers to play once without mods. Nothing changes until you choose.
 - Settings: game files and HD pack status, the Vulkan driver (the system's or a Turnip package), crash reports to share or delete, the theme, animated stars, and the second screen.
+- Open source licenses in Settings (About): every library, font and Rust crate in the app with its full license text, and the app's own GPL-3.0 notice with links to its source code and the upstream FaceShip project.
 - First launch: if the game files are missing, a checklist shows where to copy them and notices them as they arrive.
 - Five themes applied to both screens at once: Observatory, Dawn, Deep space, OLED black, and Galaxy, which draws its logo, sky and Star Pointer from your own game files once they're in place.

@@ -76,7 +76,7 @@ jobs:
         run: cargo install cargo-ndk --version "$CARGO_NDK_VERSION" --locked
 
       - name: Grant execute permission for the scripts
-        run: chmod +x android/gradlew android/fetch-sdl.sh android/build-front.sh android/build-libarchive.sh android/build-adrenotools.sh
+        run: chmod +x android/gradlew android/fetch-sdl.sh android/build-front.sh android/build-libarchive.sh android/build-adrenotools.sh android/make-notices.sh
 
       - name: Fetch SDL
         run: android/fetch-sdl.sh
@@ -86,6 +86,16 @@ jobs:
 
       - name: Build libadrenotools
         run: android/build-adrenotools.sh
+
+      # The open source licenses the app shows, from the sources fetched and built above. They are
+      # committed too; a difference means a dependency changed without running make-notices.sh.
+      - name: Write the license notices
+        run: |
+          android/make-notices.sh
+          if ! git diff --quiet -- android/app/src/main/assets/licenses || [ -n "$(git ls-files --others --exclude-standard android/app/src/main/assets/licenses)" ]; then
+            echo "::warning::The license notices changed: run android/make-notices.sh and commit them"
+            git status --short android/app/src/main/assets/licenses
+          fi
 
       - name: Extract version info
         id: version

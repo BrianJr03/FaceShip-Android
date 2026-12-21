@@ -9,6 +9,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.res.stringResource
@@ -23,7 +28,7 @@ import jr.brian.faceship.ui.theme.FsTheme
  * The settings, a titled card per section. Rows take gamepad focus on the top screen and taps on
  * the deck; [firstRow] is where the top screen puts focus first and [screenSwitch] is the "Use
  * the second screen" row, which reports its focus to [onScreenSwitchFocus]. Showing it looks at
- * the game's files again.
+ * the game's files again. Open source licenses opens in its place, on this screen only.
  */
 @Composable
 fun SettingsList(
@@ -36,9 +41,23 @@ fun SettingsList(
     onScreenSwitchFocus: (Boolean) -> Unit = {},
 ) {
     LaunchedEffect(Unit) { onIntent(SettingsIntent.Refresh) }
+    val scroll = rememberScrollState()
+    var licensesOpen by rememberSaveable { mutableStateOf(false) }
+    var licensesClosed by remember { mutableStateOf(false) }
+    if (licensesOpen) {
+        LicensesPane(
+            onClose = {
+                licensesOpen = false
+                licensesClosed = true
+            },
+            modifier = modifier,
+            contentPadding = contentPadding,
+        )
+        return
+    }
     Column(
         modifier = modifier
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scroll)
             .padding(contentPadding),
         verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.xl),
     ) {
@@ -79,6 +98,7 @@ fun SettingsList(
                 )
             }
         }
+        AboutSection(onOpenLicenses = { licensesOpen = true }, refocus = licensesClosed)
     }
 }
 

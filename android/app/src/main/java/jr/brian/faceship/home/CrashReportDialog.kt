@@ -103,7 +103,7 @@ fun CrashReportContent(report: ReportView, onClose: () -> Unit, modifier: Modifi
  * then move focus on as usual.
  */
 @Composable
-private fun ScrollingReportText(text: String, modifier: Modifier = Modifier) {
+internal fun ScrollingReportText(text: String, modifier: Modifier = Modifier) {
     val scroll = rememberScrollState()
     val scope = rememberCoroutineScope()
     val motion = FsTheme.motion
