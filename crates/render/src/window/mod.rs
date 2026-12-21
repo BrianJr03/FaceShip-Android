@@ -1454,6 +1454,9 @@ fn shutdown(code: i32) -> ! {
         if let Some(host) = HOST.get() {
             host.before_exit();
         }
+        if ends_at_once(false) {
+            platform::end_now(code);
+        }
         std::process::exit(code);
     }
     sb4_perf::closing("the window is closing");
@@ -1502,10 +1505,19 @@ fn shutdown(code: i32) -> ! {
     let code = host.filter(|_| restart).map_or(code, |host| host.restart());
     // Everything is on disk, so the libraries are not told that the program ends (the graphics
     // driver's took a tenth of a second): the process is over at once.
-    if fast {
+    if ends_at_once(fast) {
         platform::end_now(code);
     }
     std::process::exit(code);
+}
+
+/// Whether the process ends without the libraries' exit handlers (`platform::end_now`): where the
+/// renderer was settled for it (`fast`), and always on Android, where after a failure (a lost
+/// device, a panic) the game's and the driver's threads still run and the handlers' static
+/// destructors freed mutexes they then locked (bionic's "pthread_mutex_lock called on a destroyed
+/// mutex", then a SIGSEGV, on Qualcomm's driver). The save is on disk before either.
+fn ends_at_once(fast: bool) -> bool {
+    fast || cfg!(target_os = "android")
 }
 
 fn fail(message: String) -> ! {
@@ -3108,6 +3120,12 @@ mod tests {
         assert_eq!(PreviewStep::parse("inf,-5").turn_degrees, d.turn_degrees);
         assert_eq!(PreviewStep::parse("3e38,40,-3e38").turn_degrees, 3600.0);
         assert_eq!(PreviewStep::parse("3e38,40,-3e38").first_degrees, -3600.0);
+    }
+
+    #[test]
+    fn exit_handlers_are_skipped_on_android_and_after_a_settled_renderer_elsewhere() {
+        assert!(ends_at_once(true));
+        assert_eq!(ends_at_once(false), cfg!(target_os = "android"));
     }
 
     #[test]

@@ -15,6 +15,7 @@ All notable changes to FaceShip Android (the Android app in `android/`) are list
 ### Fixed
 - A Vulkan driver package whose meta.json names its library with a folder in it (like `../` or a full path) is now refused and the system driver is used instead, so a bad package can't write over the app's own files. A driver that was only partly copied is never loaded.
 - The app no longer closes on start on a phone held upright (for example a foldable's cover screen): the deck rail now fits in half the screen.
+- When the GPU driver gave up during play ("the logical device has been lost"), the game crashed a second time on its way out, inside the driver. It now saves and closes cleanly, with only the first error in the crash report. Needs a new game library.
 
 ## [0.1.1] - 2026-12-21
 
