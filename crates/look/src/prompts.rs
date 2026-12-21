@@ -1176,6 +1176,9 @@ impl Art {
 
     /// A gamepad, for "on the Nunchuk".
     fn pad_itself(&self, kind: PadKind) -> Bitmap {
+        if kind == PadKind::Steam {
+            return self.steam_pad_itself();
+        }
         let (w, h) = (self.px(30.0), self.px(21.0));
         let mut out = Bitmap::new(w.ceil() as u32, h.ceil() as u32);
         let line = self.px(1.7);
@@ -1200,6 +1203,41 @@ impl Art {
         let sticks = if kind == PadKind::PlayStation { [(0.39, 0.56), (0.61, 0.56)] } else { [(0.4, 0.58), (0.6, 0.58)] };
         for (x, y) in sticks {
             out.stroke(self.ink, mark * 0.8, |p| ((p.0 - w * x).powi(2) + (p.1 - h * y).powi(2)).sqrt() - w * 0.05);
+        }
+        out
+    }
+
+    /// The Steam Controller itself, drawn as the other pads are, after the layout of Steam's own
+    /// outline of it: a wide body with short grips, the D-pad and the face buttons at the top
+    /// corners, the two sticks between them, and its two square trackpads below the sticks.
+    fn steam_pad_itself(&self) -> Bitmap {
+        let (w, h) = (self.px(30.0), self.px(21.0));
+        let mut out = Bitmap::new(w.ceil() as u32, h.ceil() as u32);
+        let line = self.px(1.7);
+        let body = |p: (f32, f32)| {
+            let bar = rounded_box(p, (w * 0.5, h * 0.45), (w * 0.5 - line, h * 0.4), h * 0.3);
+            let grip = |x: f32| rounded_box(p, (x, h * 0.7), (w * 0.15, h * 0.3 - line * 0.5), w * 0.13);
+            bar.min(grip(w * 0.18)).min(grip(w * 0.82))
+        };
+        out.fill(WHITE, body);
+        out.stroke(OUTLINE, line, body);
+        let mark = line * 0.9;
+        let arm = w * 0.06;
+        let cross = (w * 0.17, h * 0.27);
+        out.stroke(self.ink, mark, |p| {
+            segment(p, (cross.0 - arm, cross.1), (cross.0 + arm, cross.1)).min(segment(p, (cross.0, cross.1 - arm), (cross.0, cross.1 + arm)))
+        });
+        for (dx, dy) in [(0.0, -1.0), (0.0, 1.0), (-1.0, 0.0), (1.0, 0.0)] {
+            let at = (w * 0.83 + dx * arm, h * 0.27 + dy * arm);
+            out.fill(self.ink, |p| ((p.0 - at.0).powi(2) + (p.1 - at.1).powi(2)).sqrt() - mark * 0.5);
+        }
+        for x in [0.38, 0.62] {
+            out.stroke(self.ink, mark * 0.8, |p| ((p.0 - w * x).powi(2) + (p.1 - h * 0.3).powi(2)).sqrt() - w * 0.05);
+        }
+        // The trackpads: square, a little apart from each other, over the bottom of the body.
+        let pad = self.px(2.3);
+        for x in [0.34, 0.66] {
+            out.stroke(self.ink, mark * 0.7, |p| rounded_box(p, (w * x, h * 0.67), (pad, pad), pad * 0.35));
         }
         out
     }
