@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
@@ -24,6 +25,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
@@ -63,11 +66,15 @@ fun FsButton(
     }
 }
 
-/** The focal Play action: the largest, brightest thing on the home screen. */
+/**
+ * The focal Play action: the largest, brightest thing on the home screen. While not [enabled] it
+ * goes flat and gray and focus skips it.
+ */
 @Composable
 fun PlayButton(
     onPlay: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     interactionSource: MutableInteractionSource? = null,
 ) {
     val colors = FsTheme.colors
@@ -75,15 +82,48 @@ fun PlayButton(
     FsButtonBase(
         onClick = onPlay,
         shape = FsTheme.shapes.pill,
-        restFill = colors.accent,
+        restFill = if (enabled) colors.accent else colors.surfaceHigh,
         focusedFill = colors.accentFocused,
-        contentColor = colors.onAccent,
+        contentColor = if (enabled) colors.onAccent else colors.textTertiary,
+        enabled = enabled,
         scale = FsTheme.focus.scaleControl,
         contentPadding = PaddingValues(horizontal = spacing.xxxl * 2, vertical = spacing.lg),
         modifier = modifier,
         interactionSource = interactionSource,
     ) {
         Text(text = stringResource(R.string.home_play), style = FsTheme.typography.display)
+    }
+}
+
+/**
+ * A square 48dp icon control, such as a move arrow beside a row. While not [enabled] it stays
+ * focusable (so focus never drops when it turns off under the cursor) but does nothing and shows
+ * its icon gray.
+ */
+@Composable
+fun FsIconButton(
+    icon: Painter,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    interactionSource: MutableInteractionSource? = null,
+) {
+    val colors = FsTheme.colors
+    FsButtonBase(
+        onClick = onClick,
+        shape = FsTheme.shapes.medium,
+        restFill = colors.surfaceHigh,
+        focusedFill = colors.surfaceHigh,
+        contentColor = if (enabled) colors.textPrimary else colors.textTertiary,
+        enabled = enabled,
+        focusableWhenDisabled = true,
+        scale = FsTheme.focus.scaleControl,
+        contentPadding = PaddingValues(FsTheme.spacing.md),
+        modifier = modifier,
+        interactionSource = interactionSource,
+    ) {
+        Icon(painter = icon, contentDescription = contentDescription)
     }
 }
 
@@ -97,6 +137,8 @@ private fun FsButtonBase(
     scale: Float,
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    focusableWhenDisabled: Boolean = false,
     interactionSource: MutableInteractionSource? = null,
     content: @Composable RowScope.() -> Unit,
 ) {
@@ -111,10 +153,17 @@ private fun FsButtonBase(
                 .fsFocusIndication(source, shape, scale)
                 .clip(shape)
                 .background(fill)
-                .focusControl(onActivate = onClick, interactionSource = source)
+                .focusProperties { canFocus = enabled || focusableWhenDisabled }
+                .focusControl(onActivate = { if (enabled) onClick() }, interactionSource = source)
                 // focusControl owns focus; the clickable is for touch only.
                 .focusProperties { canFocus = false }
-                .clickable(interactionSource = source, indication = ripple(), role = Role.Button, onClick = onClick)
+                .clickable(
+                    interactionSource = source,
+                    indication = ripple(),
+                    enabled = enabled,
+                    role = Role.Button,
+                    onClick = onClick,
+                )
                 .padding(contentPadding),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
@@ -134,12 +183,26 @@ private fun FsButtonPreview() {
             verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.lg),
         ) {
             PlayButton(onPlay = {})
+            PlayButton(onPlay = {}, enabled = false)
             FsButton(text = stringResource(R.string.preview_button_primary), onClick = {})
             FsButton(
                 text = stringResource(R.string.preview_button_secondary),
                 onClick = {},
                 style = FsButtonStyle.Secondary,
             )
+            Row(horizontalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm)) {
+                FsIconButton(
+                    icon = painterResource(R.drawable.ic_move_up),
+                    contentDescription = stringResource(R.string.preview_button_secondary),
+                    onClick = {},
+                )
+                FsIconButton(
+                    icon = painterResource(R.drawable.ic_move_down),
+                    contentDescription = stringResource(R.string.preview_button_secondary),
+                    onClick = {},
+                    enabled = false,
+                )
+            }
         }
     }
 }

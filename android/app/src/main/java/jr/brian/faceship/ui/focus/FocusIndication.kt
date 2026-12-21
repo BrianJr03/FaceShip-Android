@@ -7,10 +7,12 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawBehind
@@ -24,7 +26,6 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.util.lerp
 import jr.brian.faceship.ui.theme.FsTheme
-import kotlinx.coroutines.launch
 
 /**
  * The gamepad focus look, driven by [interactionSource] (the one passed to [focusControl]): an
@@ -79,10 +80,13 @@ fun animateFocusFill(focused: Boolean, rest: Color, focusedColor: Color): State<
         label = "focusFill",
     )
 
-/** Scrolls the control into view when D-pad focus lands on it inside a scrolling container. */
-fun Modifier.bringIntoViewOnFocus(): Modifier = composed {
+/**
+ * Scrolls the control into view when D-pad focus lands on it inside a scrolling container, and
+ * again whenever [key] changes while it has focus (a row that moved in its list).
+ */
+fun Modifier.bringIntoViewOnFocus(key: Any? = null): Modifier = composed {
     val requester = remember { BringIntoViewRequester() }
-    val scope = rememberCoroutineScope()
-    bringIntoViewRequester(requester)
-        .onFocusChanged { if (it.hasFocus) scope.launch { requester.bringIntoView() } }
+    var focused by remember { mutableStateOf(false) }
+    LaunchedEffect(focused, key) { if (focused) requester.bringIntoView() }
+    bringIntoViewRequester(requester).onFocusChanged { focused = it.hasFocus }
 }

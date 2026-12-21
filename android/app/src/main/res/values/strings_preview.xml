@@ -14,4 +14,8 @@
     <string name="preview_banner_error_title">The game stopped</string>
     <string name="preview_banner_error">The graphics driver failed to load.</string>
     <string name="preview_banner_retry">Try again</string>
+    <string name="preview_mod_name">Shiny Stars</string>
+    <string name="preview_mod_name_2">Faster Spins</string>
+    <string name="preview_mod_name_3">Blue Luma</string>
+    <string name="preview_mod_error">the zip has no riivolution folder</string>
 </resources>

@@ -5,20 +5,24 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import dagger.hilt.android.AndroidEntryPoint
-import jr.brian.faceship.home.HomeScreen
+import jr.brian.faceship.home.HomeRoute
+import jr.brian.faceship.home.ModsViewModel
 import jr.brian.faceship.ui.theme.FsTheme
 
 /** The launcher. Lives in the main process and never loads the game's libraries. */
 @AndroidEntryPoint
 class HomeActivity : ComponentActivity() {
 
+    private val mods: ModsViewModel by viewModels()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
             FsTheme {
-                HomeScreen(onPlay = ::startGame)
+                HomeRoute(viewModel = mods, onPlay = ::startGame)
             }
         }
         if (savedInstanceState == null && BuildConfig.DEV_EXTRAS &&
