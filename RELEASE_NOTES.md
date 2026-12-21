@@ -15,11 +15,12 @@ The first release of FaceShip Android, a home screen and mod manager for FaceShi
 ### The app
 
 - **Two screens or one:** on a dual-screen device the top screen is a showcase and the bottom screen is a control deck with Loadout, Discover and Settings. On one screen, the deck docks as a side rail.
-- **Loadout:** turn mods on and off, reorder them, see each mod's files and cover art, and save named loadouts.
+- **Loadout:** starts from the game, with Play and Mods (to find mods in Discover) and the game's logo from your own game files. Below it, turn mods on and off, reorder them, see each mod's files and cover art, and save named loadouts.
 - **Discover:** browse and search GameBanana, filter by sort, category or Riivolution only, and install zip, 7z or rar mods in one press. Mods you already have update in place.
 - **During play:** the bottom screen shows the mods in this run, time played, Report a problem and Quit to mods.
+- **Full screen:** the system bars stay hidden; swipe in from an edge to see them for a moment.
 - **Safe after a crash:** a crash card suggests the likely mod to turn off and offers to play once without mods.
-- **Five themes:** Observatory, Dawn, Deep space, OLED black and Galaxy, which draws its logo, sky, Starship and Star Pointer from your own game files on the device. The Star Pointer can be turned off in Settings.
+- **Five themes:** Observatory, Dawn, Deep space, OLED black and Galaxy, which draws its sky, Starship and Star Pointer from your own game files on the device. The Star Pointer can be turned off in Settings.
 - **Settings:** game files and HD pack status, the Vulkan driver (the system's or a Turnip package), crash reports, themes, and open source licenses (Settings > About).
 
 Check the download with the `.sha256` file next to the APK.

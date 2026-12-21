@@ -1,15 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- The Loadout: the top screen's showcase and filmstrip, and the deck's list. -->
+    <!-- The Loadout: the top screen's game card and filmstrip, and the deck's list. -->
     <string name="loadout_load_order">Load order %1$d of %2$d</string>
     <string name="loadout_off">Off</string>
     <string name="loadout_by_author">by %1$s</string>
     <string name="loadout_meta_separator">" · "</string>
-    <string name="loadout_turn_on">Turn on</string>
-    <string name="loadout_turn_off">Turn off</string>
     <string name="loadout_carrying">Moving %1$s: left and right to place it, A to drop it, B to put it back.</string>
-    <string name="loadout_hint_dual">Left and right: browse mods. X: turn on or off. Y: move. R1: Discover.</string>
-    <string name="loadout_hint_single">Left and right: browse mods. X: turn on or off. Y: move. R1: Discover. Select: the side panel.</string>
+    <string name="loadout_hint_dual">Left and right: browse mods. A or X: turn on or off. Y: move. R1: Discover.</string>
+    <string name="loadout_hint_single">Left and right: browse mods. A or X: turn on or off. Y: move. R1: Discover. Select: the side panel.</string>
+    <!-- The game card at the top of the Loadout: the base game, whatever mod is focused. -->
+    <string name="loadout_game_title">Super Mario Galaxy 2</string>
+    <string name="loadout_game_no_mods">No mods on</string>
+    <string name="loadout_mods_button">Mods</string>
+    <string name="loadout_mods_title">Mods</string>
+    <string name="loadout_mods_empty">No mods yet. Choose Mods to find one.</string>
+    <string name="loadout_files_line">Riivolution files: %1$s</string>
+    <string name="loadout_list_separator">", "</string>
     <string name="loadout_tile_position">%1$d</string>
     <string name="loadout_drag_handle">Drag %1$s to change its load order</string>
     <string name="loadout_select_row">Show %1$s on the top screen</string>

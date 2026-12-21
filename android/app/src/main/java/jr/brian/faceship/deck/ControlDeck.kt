@@ -170,6 +170,7 @@ private fun DeckPanel(
             loadouts = loadouts,
             onLoadoutsIntent = onLoadoutsIntent,
             importRow = rail,
+            details = deckDetails(mods, rail = rail, naming = loadouts.naming),
             modifier = modifier.fillMaxHeight(),
         )
         DeckTab.Discover -> discover(modifier)

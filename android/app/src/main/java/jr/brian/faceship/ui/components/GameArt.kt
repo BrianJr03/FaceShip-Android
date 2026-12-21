@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -36,6 +37,12 @@ private const val ART_CACHE_KEY = "theme-art:"
  * skybox. The bottom deck and the rail leave it false and stay the plain void.
  */
 val LocalShowcaseGround = compositionLocalOf { false }
+
+/**
+ * The game's logo from the player's game files for the Loadout game card, in every theme; null
+ * (previews, tests, game art off, not built yet) draws the card instead.
+ */
+val LocalGameLogo = staticCompositionLocalOf<String?> { null }
 
 /**
  * A request for the picture at [path] (from the game files), decoded off the main thread at about

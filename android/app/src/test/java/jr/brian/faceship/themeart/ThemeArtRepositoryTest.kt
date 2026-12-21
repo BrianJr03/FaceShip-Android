@@ -181,12 +181,66 @@ class ThemeArtRepositoryTest {
     }
 
     @Test
-    fun `refresh without saved art builds nothing`() = runTest {
+    fun `refresh without saved art builds it quietly once game files are there`() = runTest {
+        present = false
         val repo = repository()
         repo.refresh()
         advanceUntilIdle()
         assertTrue(asked.isEmpty())
         assertEquals(ThemeArtState.None, repo.state.value)
+
+        present = true
+        val seen = mutableListOf<ThemeArtState>()
+        val watch = watch(repo, seen)
+        repo.refresh()
+        advanceUntilIdle()
+        watch.cancel()
+
+        assertTrue(seen.none { it is ThemeArtState.Building || it is ThemeArtState.Failed })
+        assertTrue(requireNotNull((repo.state.value as ThemeArtState.Ready).art.logo).let { File(it).isFile })
+    }
+
+    @Test
+    fun `a quiet build that finds nothing isn't tried again for the same game files`() = runTest {
+        extractor = ThemeArtExtractor { _, piece ->
+            asked += piece
+            null
+        }
+        val repo = repository()
+        repo.refresh()
+        advanceUntilIdle()
+        assertEquals(ThemeArtState.None, repo.state.value)
+        assertEquals(ThemeArtPiece.entries.size, asked.size)
+
+        asked.clear()
+        repo.refresh()
+        advanceUntilIdle()
+        assertTrue(asked.isEmpty())
+
+        contents = contents.copy(files = 11)
+        repo.refresh()
+        advanceUntilIdle()
+        assertEquals("new game files are tried", ThemeArtPiece.entries.size, asked.size)
+    }
+
+    @Test
+    fun `refresh after clear builds nothing until the player builds again`() = runTest {
+        val repo = repository()
+        repo.build()
+        advanceUntilIdle()
+        repo.clear()
+        advanceUntilIdle()
+        asked.clear()
+
+        repo.refresh()
+        advanceUntilIdle()
+        assertTrue(asked.isEmpty())
+        assertEquals(ThemeArtState.None, repo.state.value)
+
+        repo.build()
+        advanceUntilIdle()
+        assertTrue(repo.state.value is ThemeArtState.Ready)
+        assertFalse(ThemeArtStore(home).cleared())
     }
 
     @Test
@@ -217,7 +271,7 @@ class ThemeArtRepositoryTest {
         repo.clear()
         advanceUntilIdle()
         assertEquals(ThemeArtState.None, repo.state.value)
-        assertFalse(home.exists())
+        assertTrue(home.walkTopDown().none { it.isFile && it.name.endsWith(".png") })
         assertTrue(File(extracted, "files").isDirectory)
     }
 

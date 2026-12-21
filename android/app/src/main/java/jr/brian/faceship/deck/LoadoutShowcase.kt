@@ -2,6 +2,7 @@ package jr.brian.faceship.deck
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyColumn
@@ -42,12 +43,12 @@ import jr.brian.faceship.home.GameLibraryIntent
 import jr.brian.faceship.home.GameLibraryViewModel
 import jr.brian.faceship.home.MessageBanner
 import jr.brian.faceship.home.ModItem
+import jr.brian.faceship.home.ModSectionHeader
 import jr.brian.faceship.home.ModsIntent
 import jr.brian.faceship.home.ModsUiState
 import jr.brian.faceship.home.ModsViewModel
 import jr.brian.faceship.home.PREVIEW_REPORT
 import jr.brian.faceship.home.SetupChecklist
-import jr.brian.faceship.home.modsFolder
 import jr.brian.faceship.home.previewSetup
 import jr.brian.faceship.safemode.LastCrash
 import jr.brian.faceship.safemode.SafeModeIntent
@@ -67,18 +68,19 @@ import jr.brian.faceship.ui.theme.FsBesideRailPreviews
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
 
-private const val KEY_HEADER = "header"
 private const val KEY_HERO = "hero"
+private const val KEY_MODS_TITLE = "mods-title"
 private const val KEY_MESSAGE = "message"
 private const val KEY_GALAXY = "galaxy"
 private const val KEY_FILMSTRIP = "filmstrip"
 private const val KEY_HINT = "hint"
+private const val KEY_DETAILS = "details"
 
 /**
  * The top screen's Loadout wired to [mods], [safeMode], [settings] (the Galaxy banner shows
  * once setup is complete), [library] (the checklist's library import), [disc] (its disc image
  * extraction) and [bundle] (its game bundle import); HomeEffects, GameLibraryEffects,
- * DiscExtractEffects and GameBundleEffects must be composed too.
+ * DiscExtractEffects and GameBundleEffects must be composed too. [onMods] opens Discover.
  */
 @Composable
 fun LoadoutShowcaseRoute(
@@ -89,6 +91,7 @@ fun LoadoutShowcaseRoute(
     library: GameLibraryViewModel,
     disc: DiscExtractViewModel,
     bundle: GameBundleViewModel,
+    onMods: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by mods.state.collectAsStateWithLifecycle()
@@ -101,6 +104,7 @@ fun LoadoutShowcaseRoute(
         state = state,
         onIntent = mods::onIntent,
         deckShowing = deckShowing,
+        onMods = onMods,
         modifier = modifier,
         safeMode = safeModeState,
         onSafeModeIntent = safeMode::onIntent,
@@ -119,12 +123,14 @@ fun LoadoutShowcaseRoute(
 }
 
 /**
- * The theme's [LoadoutHeader] if it has one, then the showcased mod with Play (focused first)
- * and Turn on/Turn off, or the [CrashCard] in its
- * place while the last run's crash is not dealt with, or the [SetupChecklist] while the game files
- * or game library are missing; the message banner, then the filmstrip of your mods and the button hints. X toggles the showcased mod and
- * Y picks it up to reorder ([LoadoutKeys]). Import and Discover live on the deck, on the bottom
- * screen or ([deckShowing] false) the rail beside this, so the button hints say how to reach it.
+ * The [LoadoutGameCard] (the base game, with Play focused first and Mods, which opens Discover
+ * through [onMods]), or the [CrashCard] in its place while the last run's crash is not dealt with,
+ * or the [SetupChecklist] while the game files or game library are missing; the message banner,
+ * then the Mods section ([modsSection]): the filmstrip of your mods and the button hints, or a
+ * line that leads to Mods. Focusing a tile never changes the card: the focused mod's details are
+ * on the bottom deck, or ([deckShowing] false) in a line under the filmstrip. A and X toggle the
+ * focused mod and Y picks it up to reorder ([LoadoutKeys]); while it is carried, the hint line
+ * says how to place it.
  * [galaxyBanner] offers the Galaxy theme under the message, through [onGalaxyIntent]. Check again
  * also calls [onCheckAgain]; [libraryAction] goes under the checklist's game library item and
  * [gameFilesAction] under its game files item, and [bundleAction] (Import game bundle, which then
@@ -135,6 +141,7 @@ fun LoadoutShowcase(
     state: ModsUiState,
     onIntent: (ModsIntent) -> Unit,
     deckShowing: Boolean,
+    onMods: () -> Unit,
     modifier: Modifier = Modifier,
     safeMode: SafeModeUiState = SafeModeUiState(),
     onSafeModeIntent: (SafeModeIntent) -> Unit = {},
@@ -156,13 +163,15 @@ fun LoadoutShowcase(
     DisposableEffect(Unit) {
         onDispose { currentOnIntent(ModsIntent.CancelCarry) }
     }
-    // The hint line under the filmstrip, so a focused tile scrolls it into view too.
-    var hintHeight by remember { mutableIntStateOf(0) }
+    // The details and hint line under the filmstrip, so a focused tile scrolls them into view too.
+    var belowHeight by remember { mutableIntStateOf(0) }
     val gap = FsTheme.spacing.lg
-    val filmstripRoom = FocusRoom(below = with(LocalDensity.current) { hintHeight.toDp() } + gap)
-    // Up from the filmstrip lands on a hero button: scroll back to the top so the cover shows whole.
+    val filmstripRoom = FocusRoom(below = with(LocalDensity.current) { belowHeight.toDp() } + gap)
+    // Up from the filmstrip lands on a card button: scroll back to the top so the card shows whole.
     val heroTop = remember(listState) { FocusTop { listState.layoutInfo.viewportSize.height } }
-    val header = hasLoadoutHeader()
+    val crash = safeMode.crash
+    val section = modsSection(state, cardShown = !state.setupNeeded && crash == null)
+    val details = belowRowDetails(state, deckShowing)
     NebulaBackground(planet = true, modifier = modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
@@ -190,12 +199,8 @@ fun LoadoutShowcase(
                     }
                 },
         ) {
-            if (header) {
-                item(key = KEY_HEADER) { LoadoutHeader() }
-            }
             item(key = KEY_HERO) {
                 HeroItem(top = heroTop) {
-                    val crash = safeMode.crash
                     if (state.setupNeeded) {
                         SetupChecklist(
                             setup = state.setup,
@@ -220,12 +225,7 @@ fun LoadoutShowcase(
                             reportOpen = safeMode.report != null,
                         )
                     } else {
-                        ModShowcaseHero(
-                            state = state,
-                            onIntent = onIntent,
-                            playFocus = primary,
-                            emptyMessage = if (state.loading) "" else stringResource(R.string.mods_empty_message, modsFolder()),
-                        )
+                        LoadoutGameCard(state = state, onIntent = onIntent, onMods = onMods, playFocus = primary)
                     }
                 }
             }
@@ -242,7 +242,16 @@ fun LoadoutShowcase(
                     )
                 }
             }
-            if (state.mods.isNotEmpty()) {
+            if (section != ModsSection.Hidden) {
+                item(key = KEY_MODS_TITLE) {
+                    ModSectionHeader(
+                        title = stringResource(R.string.loadout_mods_title),
+                        hint = if (section == ModsSection.Empty) stringResource(R.string.loadout_mods_empty) else null,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+            if (section == ModsSection.Row) {
                 item(key = KEY_FILMSTRIP) {
                     CompositionLocalProvider(LocalFocusRoom provides filmstripRoom) {
                         Filmstrip(
@@ -254,16 +263,32 @@ fun LoadoutShowcase(
                     }
                 }
                 item(key = KEY_HINT) {
-                    Text(
-                        text = stringResource(if (deckShowing) R.string.loadout_hint_dual else R.string.loadout_hint_single),
-                        style = FsTheme.typography.label,
-                        color = FsTheme.colors.textSecondary,
-                        modifier = Modifier.fillMaxWidth().onSizeChanged { hintHeight = it.height },
-                    )
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(gap),
+                        modifier = Modifier.fillMaxWidth().onSizeChanged { belowHeight = it.height },
+                    ) {
+                        details?.let { ModDetailsLine(mod = it, onCount = state.enabledCount) }
+                        LoadoutHint(carrying = state.carrying, deckShowing = deckShowing)
+                    }
                 }
             }
         }
     }
+}
+
+/** The button hints, or how to place the [carrying] mod while one is picked up. */
+@Composable
+private fun LoadoutHint(carrying: String?, deckShowing: Boolean, modifier: Modifier = Modifier) {
+    Text(
+        text = when {
+            carrying != null -> stringResource(R.string.loadout_carrying, carrying)
+            deckShowing -> stringResource(R.string.loadout_hint_dual)
+            else -> stringResource(R.string.loadout_hint_single)
+        },
+        style = FsTheme.typography.label,
+        color = if (carrying != null) FsTheme.colors.accent else FsTheme.colors.textSecondary,
+        modifier = modifier.fillMaxWidth(),
+    )
 }
 
 /** The hero slot: its controls bring all of it into view with them ([FocusTop]). */
@@ -336,7 +361,7 @@ private fun previewLoadout(carrying: Boolean = false): ModsUiState {
 @Composable
 private fun LoadoutShowcasePreview() {
     FsTheme {
-        LoadoutShowcase(state = previewLoadout(), onIntent = {}, deckShowing = true, galaxyBanner = true)
+        LoadoutShowcase(state = previewLoadout(), onIntent = {}, deckShowing = true, onMods = {}, galaxyBanner = true)
     }
 }
 
@@ -344,7 +369,7 @@ private fun LoadoutShowcasePreview() {
 @Composable
 private fun LoadoutShowcaseBesideRailPreview() {
     FsTheme {
-        LoadoutShowcase(state = previewLoadout(), onIntent = {}, deckShowing = false)
+        LoadoutShowcase(state = previewLoadout(), onIntent = {}, deckShowing = false, onMods = {})
     }
 }
 
@@ -352,7 +377,15 @@ private fun LoadoutShowcaseBesideRailPreview() {
 @Composable
 private fun LoadoutShowcaseCarryingSingleScreenPreview() {
     FsTheme {
-        LoadoutShowcase(state = previewLoadout(carrying = true), onIntent = {}, deckShowing = false)
+        LoadoutShowcase(state = previewLoadout(carrying = true), onIntent = {}, deckShowing = false, onMods = {})
+    }
+}
+
+@FsPreviews
+@Composable
+private fun LoadoutShowcaseNoModsPreview() {
+    FsTheme {
+        LoadoutShowcase(state = ModsUiState(loading = false), onIntent = {}, deckShowing = true, onMods = {})
     }
 }
 
@@ -364,6 +397,7 @@ private fun LoadoutShowcaseSetupPreview() {
             state = ModsUiState(loading = false, setup = previewSetup()),
             onIntent = {},
             deckShowing = true,
+            onMods = {},
         )
     }
 }
@@ -376,6 +410,7 @@ private fun LoadoutShowcaseCrashPreview() {
             state = previewLoadout(),
             onIntent = {},
             deckShowing = true,
+            onMods = {},
             safeMode = SafeModeUiState(
                 crash = LastCrash(reportName = PREVIEW_REPORT, atMillis = 0L),
                 lastEnabledMod = stringResource(R.string.preview_mod_name_2),

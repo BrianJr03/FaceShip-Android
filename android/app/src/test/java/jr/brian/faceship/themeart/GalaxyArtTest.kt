@@ -40,18 +40,20 @@ class GalaxyArtTest {
     }
 
     @Test
-    fun `the header shows the logo, else the app name, only in a theme with a header`() {
-        assertEquals(ShowcaseHeader.None, showcaseHeader(themeHasHeader = false, art = full))
-        assertEquals(ShowcaseHeader.Logo("/art/logo.png"), showcaseHeader(themeHasHeader = true, art = full))
-        assertEquals(ShowcaseHeader.AppName, showcaseHeader(themeHasHeader = true, art = full.copy(logo = null)))
-        assertEquals(ShowcaseHeader.AppName, showcaseHeader(themeHasHeader = true, art = null))
+    fun `the game card's logo shows in every theme while game art is on`() {
+        assertEquals("/art/logo.png", gameLogoFor(useGameArt = true, state = ready))
+        assertNull(gameLogoFor(useGameArt = false, state = ready))
+        assertNull(gameLogoFor(useGameArt = true, state = ThemeArtState.Ready(full.copy(logo = null), partial = true)))
+        listOf(
+            ThemeArtState.None,
+            ThemeArtState.Building(0.5f),
+            ThemeArtState.Failed(ThemeArtFailure.NOTHING_FOUND),
+        ).forEach { assertNull(it.toString(), gameLogoFor(useGameArt = true, state = it)) }
     }
 
     @Test
-    fun `only Galaxy has the header and the Star Bit burst`() = ThemeChoice.entries.forEach {
-        val galaxy = it == ThemeChoice.Galaxy
-        assertEquals(it.key, galaxy, fsSkyFor(it).showcaseHeader)
-        assertEquals(it.key, galaxy, fsSkyFor(it).starBitBurst)
+    fun `only Galaxy has the Star Bit burst`() = ThemeChoice.entries.forEach {
+        assertEquals(it.key, it == ThemeChoice.Galaxy, fsSkyFor(it).starBitBurst)
     }
 
     @Test

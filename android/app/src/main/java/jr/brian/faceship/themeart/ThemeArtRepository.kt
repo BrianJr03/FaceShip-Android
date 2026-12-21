@@ -24,16 +24,20 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
- * The Galaxy theme's pictures, taken from the player's own `extracted/` game files and kept only
- * on the device (the no-backup folder; `extracted/` is only ever read). Saved art is read at
- * start, in any process. Work runs app wide, so leaving a screen doesn't stop a build.
+ * The Galaxy theme's pictures (and the Loadout game card's logo in every theme), taken from the
+ * player's own `extracted/` game files and kept only on the device (the no-backup folder;
+ * `extracted/` is only ever read). Saved art is read at start, in any process. Work runs app wide,
+ * so leaving a screen doesn't stop a build.
  */
 interface ThemeArtRepository {
     val state: StateFlow<ThemeArtState>
 
     /**
      * Checks the saved art against the game files: when they changed since it was built, it is
-     * rebuilt while [state] stays [ThemeArtState.Ready] with the old art. No art, nothing done.
+     * rebuilt while [state] stays [ThemeArtState.Ready] with the old art. With no art yet and game
+     * files in place, it is built the same quiet way (never shown as [ThemeArtState.Building] or
+     * [ThemeArtState.Failed]), unless the player cleared it; a quiet build that found nothing isn't
+     * tried again for the same game files.
      */
     fun refresh()
 
@@ -43,7 +47,7 @@ interface ThemeArtRepository {
     /** Stops a build; the saved art (or none) stays. */
     fun cancel()
 
-    /** Deletes the saved art. */
+    /** Deletes the saved art; [refresh] then leaves it gone until the next [build]. */
     fun clear()
 
     /** How much room the saved art takes, in bytes; 0 with none. */
@@ -91,13 +95,20 @@ class DeviceThemeArtRepository internal constructor(
     /** The build, silent rebuild or clear running, if any. */
     private var job: Job? = null
 
+    /** The game files a quiet first build found nothing in, so it isn't run on every resume. */
+    @Volatile private var quietMiss: String? = null
+
     override fun refresh() {
         if (job?.isActive == true) return
         job = scope.launch {
             loaded.join()
-            val saved = files { store.load() } ?: return@launch
+            val saved = files { store.load() }
+            if (saved == null && files { store.cleared() }) return@launch
             val key = currentKey() ?: return@launch
-            if (saved.key != key) make(silent = true)
+            when {
+                saved != null -> if (saved.key != key) make(silent = true)
+                key != quietMiss -> if (!make(silent = true)) quietMiss = key
+            }
         }
     }
 
@@ -136,10 +147,14 @@ class DeviceThemeArtRepository internal constructor(
     private suspend fun currentKey(): String? =
         gameData.gameFiles().getOrNull()?.takeIf { it.folder.present }?.contents?.let(::artKey)
 
-    /** Builds the art; [silent] keeps [state] on the art shown until the new art is ready. */
-    private suspend fun make(silent: Boolean) {
-        fun fail(reason: ThemeArtFailure) {
+    /**
+     * Builds the art; [silent] keeps [state] on the art shown until the new art is ready. True when
+     * art was saved.
+     */
+    private suspend fun make(silent: Boolean): Boolean {
+        fun fail(reason: ThemeArtFailure): Boolean {
             if (!silent) _state.value = ThemeArtState.Failed(reason)
+            return false
         }
         if (!silent) _state.value = ThemeArtState.Building(0f)
         val key = currentKey() ?: return fail(ThemeArtFailure.NO_GAME_FILES)
@@ -162,6 +177,7 @@ class DeviceThemeArtRepository internal constructor(
             }
             val saved = files { store.commit(dir, key, written) }
             _state.value = ready(saved.art)
+            return true
         } catch (e: CancellationException) {
             withContext(NonCancellable) {
                 files { store.discard(dir) }
@@ -170,7 +186,7 @@ class DeviceThemeArtRepository internal constructor(
             throw e
         } catch (e: Exception) {
             withContext(NonCancellable) { files { store.discard(dir) } }
-            fail(ThemeArtFailure.NOT_SAVED)
+            return fail(ThemeArtFailure.NOT_SAVED)
         }
     }
 

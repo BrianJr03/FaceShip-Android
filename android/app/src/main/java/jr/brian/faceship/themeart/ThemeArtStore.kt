@@ -59,10 +59,15 @@ internal class ThemeArtStore(private val home: File) {
     /** The bytes every build takes, of every cache layout. */
     fun bytes(): Long = home.walkTopDown().filter { it.isFile }.sumOf { it.length() }
 
-    /** Deletes every build, of every cache layout. */
+    /** Deletes every build, of every cache layout, and notes that the player cleared it. */
     fun clear() {
         home.deleteRecursively()
+        // If the note can't be written, the next refresh builds the art again.
+        runCatching { home.mkdirs() && File(home, CLEARED).createNewFile() }
     }
+
+    /** True from [clear] until the next [commit]. */
+    fun cleared(): Boolean = File(home, CLEARED).isFile
 
     private fun manifest(): JSONObject? {
         val file = File(root, MANIFEST).takeIf { it.isFile } ?: return null
@@ -77,6 +82,7 @@ internal class ThemeArtStore(private val home: File) {
 
     private companion object {
         const val LAYOUT = "v1"
+        const val CLEARED = "cleared"
         const val MANIFEST = "art.json"
         const val PARTIAL = ".part"
         const val BUILD_PREFIX = "build-"

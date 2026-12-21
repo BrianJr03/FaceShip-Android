@@ -66,8 +66,10 @@ import jr.brian.faceship.settings.SettingsViewModel
 import jr.brian.faceship.settings.ThemeChoice
 import jr.brian.faceship.settings.ThemeSetting
 import jr.brian.faceship.themeart.ThemeArtRepository
+import jr.brian.faceship.themeart.gameLogoFor
 import jr.brian.faceship.themeart.themeArtFor
 import jr.brian.faceship.themeart.useGameArt
+import jr.brian.faceship.ui.components.LocalGameLogo
 import jr.brian.faceship.ui.components.LocalShipPlacement
 import jr.brian.faceship.ui.components.ShipPlacement
 import jr.brian.faceship.ui.components.releaseThemeArt
@@ -242,7 +244,8 @@ class HomeActivity : ComponentActivity() {
 
     /**
      * [FsTheme] with the player's settings, so a change shows on both screens at once. The theme
-     * starts from [savedTheme] (and the Star Pointer from [savedStarPointer]) so the first frame is already in it.
+     * starts from [savedTheme] (and the Star Pointer from [savedStarPointer]) so the first frame is
+     * already in it. The game card's logo ([LocalGameLogo]) shows in every theme.
      */
     @Composable
     private fun AppTheme(content: @Composable () -> Unit) {
@@ -254,13 +257,15 @@ class HomeActivity : ComponentActivity() {
         val starPointer by remember { settingsRepository.settings.map { it.starPointer } }
             .collectAsStateWithLifecycle(initialValue = savedStarPointer)
         val art = if (holdThemeArt) themeArtFor(theme, gameArtOn, artState) else null
+        val logo = if (holdThemeArt) gameLogoFor(gameArtOn, artState) else null
         FsTheme(
             theme = theme,
             animateStars = settingsState.animateStars,
             themeArt = art,
             starPointer = starPointer,
-            content = content,
-        )
+        ) {
+            CompositionLocalProvider(LocalGameLogo provides logo, content = content)
+        }
     }
 
     /** Light or dark system bar icons to match the theme (OLED stays dark in the system's light mode). */
@@ -361,6 +366,7 @@ class HomeActivity : ComponentActivity() {
                     library = library,
                     disc = disc,
                     bundle = bundle,
+                    onMods = { deck.onIntent(DeckIntent.Select(DeckTab.Discover)) },
                 )
             },
             discover = {

@@ -59,8 +59,6 @@
     <string name="mods_import">Import a mod</string>
     <string name="mods_importing">Installing the mod…</string>
 
-    <string name="mods_empty_title">No mods yet</string>
-    <string name="mods_empty_message">Import a mod as a .zip, .7z or .rar file, or copy its folder to %1$s.</string>
 
     <string name="mods_installed_title">Installed, turned off</string>
     <string name="mods_installed_one">%1$s is in your mods and off for now.</string>

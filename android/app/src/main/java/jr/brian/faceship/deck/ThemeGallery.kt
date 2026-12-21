@@ -44,6 +44,7 @@ private fun ThemeGallery(theme: ThemeChoice) {
                 state = mods,
                 onIntent = {},
                 deckShowing = true,
+                onMods = {},
                 modifier = Modifier.size(TOP_WIDTH.dp, SCREEN_HEIGHT.dp),
             )
             ControlDeck(

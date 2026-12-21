@@ -24,14 +24,9 @@ import jr.brian.faceship.ui.failureReasonText
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
 
-private const val MODS_DIR = "files/sb4-recomp/mods"
-
 /** Where the player puts [dir] of the app's files, as a file manager shows it. */
 @Composable
 fun appFolder(dir: String): String = "Android/data/${LocalContext.current.packageName}/$dir"
-
-@Composable
-fun modsFolder(): String = appFolder(MODS_DIR)
 
 /** The current [message], whose first action takes focus when it shows. */
 @Composable

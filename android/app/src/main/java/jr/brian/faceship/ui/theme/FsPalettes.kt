@@ -218,12 +218,10 @@ val GalaxyFsColors = FsColors(
 )
 
 /**
- * Galaxy's sky: a few more sparkles, each a candy color in turn, the logo header and the Star Bit
- * burst.
+ * Galaxy's sky: a few more sparkles, each a candy color in turn, and the Star Bit burst.
  */
 val GalaxyFsSky = FsSky(
     sparkleCount = 10,
-    showcaseHeader = true,
     starBitBurst = true,
     focusPip = true,
     sparkleColors = listOf(

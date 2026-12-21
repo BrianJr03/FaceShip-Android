@@ -144,7 +144,7 @@ private fun RailLayoutLoadoutPreview() {
         RailLayout(
             focus = RailFocusState(),
             onFocusIntent = {},
-            showcase = { LoadoutShowcase(state = mods, onIntent = {}, deckShowing = false) },
+            showcase = { LoadoutShowcase(state = mods, onIntent = {}, deckShowing = false, onMods = {}) },
             rail = {
                 ControlDeck(
                     tab = DeckTab.Loadout,

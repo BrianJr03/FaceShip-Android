@@ -20,19 +20,12 @@ fun readSavedThemeArt(context: Context): ThemeArt? = runCatching {
     ThemeArtStore(File(context.noBackupFilesDir, DeviceThemeArtRepository.THEME_ART_DIR)).load()?.art
 }.getOrNull()
 
-/** What the top of the Loadout showcase shows. */
-sealed interface ShowcaseHeader {
-    data object None : ShowcaseHeader
-    data class Logo(val path: String) : ShowcaseHeader
-    data object AppName : ShowcaseHeader
-}
-
-/** The header for a theme that has one ([themeHasHeader]): the game's logo, else the app name. */
-fun showcaseHeader(themeHasHeader: Boolean, art: ThemeArt?): ShowcaseHeader = when {
-    !themeHasHeader -> ShowcaseHeader.None
-    art?.logo != null -> ShowcaseHeader.Logo(art.logo)
-    else -> ShowcaseHeader.AppName
-}
+/**
+ * The Loadout game card's logo, in every theme: the built art's logo while the player has game art
+ * on, else null and the card is drawn. The rest of the art stays Galaxy's ([themeArtFor]).
+ */
+fun gameLogoFor(useGameArt: Boolean, state: ThemeArtState): String? =
+    if (useGameArt) (state as? ThemeArtState.Ready)?.art?.logo else null
 
 /** Where a screen's ground is drawn: only the top screen's showcase gets the skybox. */
 enum class ArtGround { Showcase, Deck }
