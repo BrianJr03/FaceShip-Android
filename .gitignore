@@ -38,3 +38,5 @@ texture-dump/
 /android/turnip
 /android/app/icon-from-game
 CLAUDE.local.md
+/.claude/
+/android/.kotlin/
