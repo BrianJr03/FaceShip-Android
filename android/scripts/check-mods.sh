@@ -15,8 +15,12 @@ OUT=${TMPDIR:-/tmp}/faceship-check-mods
 LINE="[mods] applied: $NAME,"
 
 adb get-state >/dev/null
-adb shell "mkdir -p $FILES/sb4-recomp/mods && rm -rf $MOD"
-adb push "$HERE/test-mod" "$MOD" >/dev/null
+STAGE=/data/local/tmp/$NAME
+# adb push cannot make nested folders inside the app's own folder on some devices (the Thor):
+# stage the mod in /data/local/tmp and copy it into place from the device's shell.
+adb shell "rm -rf $STAGE $MOD"
+adb push "$HERE/test-mod" "$STAGE" >/dev/null
+adb shell "mkdir -p $FILES/sb4-recomp/mods && cp -r $STAGE $MOD && rm -rf $STAGE"
 adb shell am force-stop $PKG
 adb shell am start -n $PKG/.HomeActivity --ez autostart true --es args "'--mod $MOD --timeout 15'" >/dev/null
 echo "started; waiting ${WAIT}s for the game"
