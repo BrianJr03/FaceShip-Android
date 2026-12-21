@@ -24,6 +24,7 @@
 use crate::gpu::{Allocator, Gpu, Image, barrier, barriers};
 use crate::fsr3;
 use crate::kits::{self, dlss, ffx, xess};
+use crate::linear::LinearPass;
 use crate::moved::{self, MovedPass};
 use crate::sky_albedo::SkyAlbedoPass;
 use ash::vk;
@@ -165,14 +166,14 @@ impl Backend {
     /// With FSR, starts making its upscaler for pictures drawn at `input` and shown at `output`
     /// on a thread of its own: it takes more than a second, which the game's first picture would
     /// otherwise wait for (see [`Warming`]).
-    pub(crate) fn warm_up(&self, gpu: &Gpu, input: vk::Extent2D, output: vk::Extent2D, debug: bool) -> Option<Warming> {
+    pub(crate) fn warm_up(&self, gpu: &Gpu, input: vk::Extent2D, output: vk::Extent2D, debug: bool, hdr: bool) -> Option<Warming> {
         let Backend::Fsr(ffx) = self else { return None };
         let (ffx, instance, device, physical) = (ffx.clone(), gpu.instance.clone(), gpu.device.handle(), gpu.physical);
         let made = std::thread::Builder::new()
             .name("fsr-start".into())
-            .spawn(move || ffx.upscaler(&instance, device, physical, input, output, debug))
+            .spawn(move || ffx.upscaler(&instance, device, physical, input, output, debug, hdr))
             .ok()?;
-        Some(Warming { sizes: (input, output), made })
+        Some(Warming { sizes: (input, output), hdr, made })
     }
 
     /// Shuts the kit down for good, where it has to be before the device goes (Streamline,
@@ -401,6 +402,8 @@ struct Given<'a> {
 /// FSR's upscaler being made before the first picture asks for it, with the sizes it is made for.
 pub(crate) struct Warming {
     sizes: (vk::Extent2D, vk::Extent2D),
+    /// Made for an HDR picture (FSR 4 is given those another way).
+    hdr: bool,
     made: std::thread::JoinHandle<Result<ffx::Context, String>>,
 }
 
@@ -446,6 +449,10 @@ pub(crate) struct Upscale {
     planned: u32,
     /// What a kit writes, where it cannot write the output itself (another format).
     kit_output: Option<Image>,
+    /// FSR 4 on an HDR picture: the picture as linear light, which it is given, and the passes
+    /// that make it and bring the kit's picture back (see [`crate::linear`]).
+    linear: Option<Image>,
+    linear_pass: Option<LinearPass>,
     /// FSR's exposure: 1, as it takes it without one (but says so each picture when checking).
     exposure: Option<Image>,
     exposure_set: std::cell::Cell<bool>,
@@ -509,6 +516,8 @@ impl Upscale {
             every: std::env::var("SB4_UPSCALE_EVERY").ok().and_then(|v| v.trim().parse().ok()).filter(|&n| n > 0),
             planned: 0,
             kit_output: None,
+            linear: None,
+            linear_pass: None,
             exposure: None,
             exposure_set: std::cell::Cell::new(false),
             engine: None,
@@ -889,6 +898,7 @@ impl Upscale {
         self.waits = !settled;
         self.active = !matches!(self.backend, Backend::Stretch) && !larger && settled && self.unfit != Some(sizes);
         let kit = self.uses_kit();
+        let hdr = job.signal < 1.0;
         if job.guides.is_some() && self.sky_albedo.is_none() {
             // (Without it, the sky is given as before: white, all of its colour light.)
             match SkyAlbedoPass::new(&gpu.device, gpu.pipeline_cache()) {
@@ -978,12 +988,12 @@ impl Upscale {
         let reconstructs = matches!(&self.backend, Backend::Dlss(dlss) if dlss.has_ray_reconstruction());
         let denoise = (job.guides.is_some() || self.wants_denoise && reconstructs) && !self.denoise_failed;
         if kit && (remade || self.engine.is_none() || denoise != self.denoising) {
-            let mut started = self.start_engine(gpu, alloc, self.kit_input, job.output, denoise);
+            let mut started = self.start_engine(gpu, alloc, self.kit_input, job.output, denoise, hdr);
             if let (true, Err(e)) = (denoise, &started) {
                 // DLSS's upscaler instead, and the game's own denoiser from the next picture.
                 eprintln!("[render] DLSS Ray Reconstruction: {e}: the game's own denoiser instead");
                 self.denoise_failed = true;
-                started = self.start_engine(gpu, alloc, self.kit_input, job.output, false);
+                started = self.start_engine(gpu, alloc, self.kit_input, job.output, false, hdr);
             }
             self.denoising = denoise && started.is_ok() && !self.denoise_failed;
             if let Err(e) = started {
@@ -995,12 +1005,28 @@ impl Upscale {
             }
             self.engine_sizes = Some(sizes);
         }
+        // FSR 4 on an HDR picture is given linear light: an image of the size it takes, made with
+        // the passes that fill it and bring its picture back.
+        let linear = kit && matches!(&self.engine, Some(Engine::Fsr(context)) if context.linear);
+        if linear && self.linear_pass.is_none() {
+            match LinearPass::new(&gpu.device, gpu.pipeline_cache()) {
+                Ok(pass) => self.linear_pass = Some(pass),
+                Err(e) => eprintln!("[render] FSR 4's linear light pass: {e}"),
+            }
+        }
+        let size = self.kit_input;
+        if !linear || self.linear.as_ref().is_some_and(|image| image.extent != size) {
+            garbage.extend(self.linear.take());
+        }
+        if linear && self.linear.is_none() {
+            self.linear = Some(gpu.create_image(alloc, vk::Format::R16G16B16A16_SFLOAT, size, 1, U::STORAGE | U::SAMPLED, vk::ImageAspectFlags::COLOR)?);
+        }
         Ok(())
     }
 
     /// Makes (or readies again) the kit's upscaler for pictures drawn at `input` and shown at
     /// `output`, denoising them too where `denoise` (DLSS's only).
-    fn start_engine(&mut self, gpu: &Gpu, alloc: &mut Allocator, input: vk::Extent2D, output: vk::Extent2D, denoise: bool) -> Result<(), String> {
+    fn start_engine(&mut self, gpu: &Gpu, alloc: &mut Allocator, input: vk::Extent2D, output: vk::Extent2D, denoise: bool, hdr: bool) -> Result<(), String> {
         let physical = gpu.physical;
         let device = gpu.device.handle();
         let started = std::time::Instant::now();
@@ -1026,7 +1052,7 @@ impl Upscale {
             }
             Backend::Fsr(ffx) => {
                 // The one made ahead, if it is for these sizes (else let go of).
-                let ahead = self.warming.take().and_then(|warming| match (warming.made.join(), warming.sizes == (input, output)) {
+                let ahead = self.warming.take().and_then(|warming| match (warming.made.join(), warming.sizes == (input, output) && warming.hdr == hdr) {
                     (Ok(Ok(context)), true) => Some(context),
                     (Ok(Ok(context)), false) => {
                         ffx.destroy(context);
@@ -1036,7 +1062,7 @@ impl Upscale {
                 });
                 let context = match ahead {
                     Some(context) => context,
-                    None => ffx.upscaler(&gpu.instance, device, physical, input, output, self.debug)?,
+                    None => ffx.upscaler(&gpu.instance, device, physical, input, output, self.debug, hdr)?,
                 };
                 self.engine = Some(Engine::Fsr(context));
                 Ok(())
@@ -1309,10 +1335,25 @@ impl Upscale {
         let ran = match (backend, engine) {
             (Backend::Fsr(ffx), Engine::Fsr(context)) => {
                 let image = |i: &Image| ffx::Image { image: i.image, format: i.format, extent: i.extent };
+                // FSR 4 on an HDR picture is given it as linear light, made from the signal.
+                let converted = match (&self.linear, &self.linear_pass) {
+                    (Some(linear), Some(pass)) if context.linear => {
+                        let general = (vk::ImageLayout::GENERAL, vk::PipelineStageFlags2::COMPUTE_SHADER, vk::AccessFlags2::SHADER_WRITE);
+                        let none = (vk::ImageLayout::UNDEFINED, vk::PipelineStageFlags2::ALL_COMMANDS, vk::AccessFlags2::NONE);
+                        barrier(d, cmd, linear.image, color, none, general);
+                        // (The colour starts at the copy's corner, or where the region does.)
+                        let at = if self.inputs[0].is_some() { vk::Offset2D::default() } else { job.src.offset };
+                        pass.encode(gpu, cmd, in_color, at, linear, self.kit_input);
+                        barrier(d, cmd, linear.image, color, general, Self::KIT_READ);
+                        Some(linear)
+                    }
+                    _ if context.linear => return Err("the linear light pass is not made".into()),
+                    _ => None,
+                };
                 let frame = ffx::Frame {
                     render: self.kit_input,
                     exposure: self.exposure.as_ref().map(image),
-                    color: image(in_color),
+                    color: image(converted.unwrap_or(in_color)),
                     depth: image(in_depth),
                     motion: image(in_motion),
                     reactive: image(in_reactive),
@@ -1322,7 +1363,11 @@ impl Upscale {
                     reset: job.reset,
                     camera: job.camera.unwrap_or(SOME_CAMERA),
                 };
-                ffx.dispatch(context, cmd, &frame)
+                let ran = ffx.dispatch(context, cmd, &frame);
+                if let (Ok(()), Some(pass), true) = (&ran, &self.linear_pass, converted.is_some()) {
+                    pass.decode(gpu, cmd, target, job.output);
+                }
+                ran
             }
             (Backend::OwnFsr, Engine::Own(context)) => match &self.own {
                 Some(passes) => {
@@ -1438,7 +1483,10 @@ impl Upscale {
         if let Some(pass) = self.sky_albedo.take() {
             pass.destroy(&gpu.device);
         }
-        let images = std::mem::take(&mut self.inputs).into_iter().flatten().chain(self.output.take()).chain(self.moved.take()).chain(self.kept_depth.take()).chain(self.kept_color.take()).chain(self.kept_mask.take()).chain(self.kit_output.take()).chain(self.exposure.take());
+        if let Some(pass) = self.linear_pass.take() {
+            pass.destroy(&gpu.device);
+        }
+        let images = std::mem::take(&mut self.inputs).into_iter().flatten().chain(self.output.take()).chain(self.moved.take()).chain(self.kept_depth.take()).chain(self.kept_color.take()).chain(self.kept_mask.take()).chain(self.kit_output.take()).chain(self.linear.take()).chain(self.exposure.take());
         for image in images {
             gpu.destroy_image(alloc, &image);
         }

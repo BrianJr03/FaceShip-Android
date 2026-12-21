@@ -3882,7 +3882,7 @@ impl Renderer {
             let scale = efb_scale(picture.0, picture.1, internal, true, gpu.limits.max_image_dimension2_d);
             let drawn = vk::Extent2D { width: (EFB_WIDTH as f32 * scale[0]).round() as u32, height: (PICTURE_LINES as f32 * scale[1]).round() as u32 };
             let shown = vk::Extent2D { width: picture.0, height: picture.1 };
-            backend.warm_up(&gpu, vk::Extent2D { width: drawn.width.min(shown.width), height: drawn.height.min(shown.height) }, shown, validation)
+            backend.warm_up(&gpu, vk::Extent2D { width: drawn.width.min(shown.width), height: drawn.height.min(shown.height) }, shown, validation, Self::color_for(&gpu, &settings, host.is_some()) == Color::Hdr)
         });
         if framegen.is_some() && (gpu.fg_queues.is_none() || backend.is_none() || !gpu.independent_blend) {
             framegen = None;

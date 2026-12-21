@@ -61,6 +61,7 @@ const FG_ENABLE_DEBUG_CHECKING: u32 = 1 << 6;
 const UPSCALER_VERSION: u32 = (4 << 22) | (1 << 12) | 2;
 
 // `FfxApiCreateContextUpscaleFlags`.
+const ENABLE_HIGH_DYNAMIC_RANGE: u32 = 1 << 0;
 const ENABLE_DEBUG_CHECKING: u32 = 1 << 7;
 const ENABLE_NON_LINEAR_COLORSPACE: u32 = 1 << 8;
 // `FfxApiDispatchFsrUpscaleFlags`.
@@ -500,6 +501,7 @@ impl Ffx {
         max_render: vk::Extent2D,
         max_upscale: vk::Extent2D,
         debug: bool,
+        hdr: bool,
     ) -> Result<Context, String> {
         let mut backend = CreateBackendVk {
             header: Header::of(CREATE_BACKEND_VK),
@@ -515,14 +517,20 @@ impl Ffx {
         let asked = std::env::var("SB4_FSR").ok();
         let wanted = [asked.as_deref().unwrap_or(self.wants.starts()), Generation::Three.starts()];
         let mut chosen = OverrideVersion { header: Header::of(OVERRIDE_VERSION), version_id: 0 };
-        if let Some((id, _)) = wanted.iter().find_map(|wanted| versions.iter().find(|(_, name)| name.starts_with(wanted))) {
+        let mut network = false;
+        if let Some((id, name)) = wanted.iter().find_map(|wanted| versions.iter().find(|(_, name)| name.starts_with(wanted))) {
+            network = name.starts_with(Generation::Four.starts());
             chosen.version_id = *id;
             chosen.header.next = version.header.next;
             version.header.next = &mut chosen.header;
         }
+        let linear = hdr && network && std::env::var_os("SB4_FSR4_SRGB").is_none();
         let mut create = CreateUpscale {
             header: Header::of(CREATE_UPSCALE),
-            flags: ENABLE_NON_LINEAR_COLORSPACE | if debug { ENABLE_DEBUG_CHECKING } else { 0 },
+            // FSR 4 in HDR is given linear light and told so (see `Context::linear`); everything
+            // else is given the game's gamma-coded picture. (Development aid `SB4_FSR4_SRGB=1`:
+            // FSR 4 is given an HDR picture as it was before, to compare.)
+            flags: if linear { ENABLE_HIGH_DYNAMIC_RANGE } else { ENABLE_NON_LINEAR_COLORSPACE } | if debug { ENABLE_DEBUG_CHECKING } else { 0 },
             max_render_size: Dimensions { width: max_render.width, height: max_render.height },
             max_upscale_size: Dimensions { width: max_upscale.width, height: max_upscale.height },
             message: Some(message),
@@ -534,7 +542,7 @@ impl Ffx {
         if code != RETURN_OK || context.is_null() {
             return Err(format!("FSR could not be started (FidelityFX code {code})"));
         }
-        let mut context = Context { context: context as usize };
+        let mut context = Context { context: context as usize, linear };
         // Which of its upscalers FidelityFX picked for this card.
         let mut provider = QueryProviderVersion { header: Header::of(QUERY_PROVIDER_VERSION), version_id: 0, version_name: std::ptr::null() };
         let code = unsafe { (self.query)(context.raw(), &mut provider.header) };
@@ -635,7 +643,7 @@ impl Ffx {
             camera_fov_angle_vertical: camera.fov_y,
             // The game's units are about a centimetre.
             view_space_to_meters_factor: 0.01,
-            flags: FLAG_NON_LINEAR_COLOR_SRGB,
+            flags: if context.linear { 0 } else { FLAG_NON_LINEAR_COLOR_SRGB },
         };
         let mut handle = context.context as *mut c_void;
         let code = unsafe { (self.dispatch)(&mut handle, &desc.header) };
@@ -687,11 +695,11 @@ impl Ffx {
             // (A context made with no swapchain to it is let go of: each try anew, at a resize or
             // a change of VSync, would have kept another, with its threads.)
             if code == RETURN_OK && !context.is_null() {
-                self.destroy(Context { context: context as usize });
+                self.destroy(Context { context: context as usize, linear: false });
             }
             return Err(format!("FSR frame generation's swapchain could not be made (FidelityFX code {code})"));
         }
-        let mut context = Context { context: context as usize };
+        let mut context = Context { context: context as usize, linear: false };
         let mut query = QueryReplacements {
             header: Header::of(QUERY_FGSWAPCHAIN_FUNCTIONS_VK),
             create_swapchain: None,
@@ -797,7 +805,7 @@ impl Ffx {
         if code != RETURN_OK || context.is_null() {
             return Err(format!("FSR frame generation could not be started (FidelityFX code {code})"));
         }
-        let mut context = Context { context: context as usize };
+        let mut context = Context { context: context as usize, linear: false };
         let mut provider = QueryProviderVersion { header: Header::of(QUERY_PROVIDER_VERSION), version_id: 0, version_name: std::ptr::null() };
         let code = unsafe { (self.query)(context.raw(), &mut provider.header) };
         if code == RETURN_OK && !provider.version_name.is_null() {
@@ -945,6 +953,10 @@ pub(crate) struct FgFrame {
 /// An FSR upscaler of one size.
 pub(crate) struct Context {
     context: usize,
+    /// The picture is given as linear light with white at 1 and more over it, HDR's: FSR 4 in an
+    /// HDR picture (which the renderer holds as the gamma-coded signal divided by eight, white at
+    /// a 70th of the brightness the network is made for if told it is sRGB).
+    pub(crate) linear: bool,
 }
 
 impl Context {
