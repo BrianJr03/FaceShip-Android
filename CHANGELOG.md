@@ -4,6 +4,9 @@ All notable changes to FaceShip Android (the Android app in `android/`) are list
 
 ## [Unreleased]
 
+### Added
+- Crash reports now name the file a crash happened in on Android (the game library, the GPU driver or another library) and how far into it, so a driver crash can be told from a game one.
+
 ### Fixed
 - Saves, settings and game.log copied into the app's folder over USB or adb (restoring a backup, say) stayed read-only to the app, and game.log silently stopped updating. The game now takes these files over as its own (same contents) before it starts, and says when a file it needs can't be written (in game.log, or in the system log when game.log itself can't be opened).
 
