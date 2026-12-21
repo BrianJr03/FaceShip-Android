@@ -6020,27 +6020,34 @@ and for a second player a remote alone on channel 1 (see *Co-Star Mode*).
     0.6 widths a second leaves it gliding on, its speed falling to 1/e in a fifth of a second,
     until it is slow or the pad is touched again (Steam's trackball).
   - *Grips* (`pad_speaker.rs`): report `0x86` puts each grip (channels 2 and 5) in a sound
-    mode, and `0x88` carries 31 mu-law samples for each, every 3.875 ms at 8 kHz on the cable or
-    7.75 ms at 4 kHz otherwise (RenHDrum's finding, `src/valve/grip.rs`, MIT or Apache-2.0).
+    mode, and `0x88` carries 31 mu-law samples for each, every 3.875 ms at 8 kHz (format 8) or
+    7.75 ms at 4 kHz (format 9) (RenHDrum's finding, `src/valve/grip.rs`, MIT or Apache-2.0).
     A thread of the controller's own keeps that pace and plays the Wii Remote's speaker there,
     taken from the PC's speakers (setting `pad_speaker`, on by default, while the pad is played
     on), resampled from the game's 6 kHz by a windowed sinc, and under it the remote's motor as
     one steady 160 Hz wave. The trackpads' own tones (`0x83`) restarted every 100 ms felt loose
     and rattly, SDL's rumble (`0x80`) coarse; the feature-report haptics of Valve's older pads
-    (`0x8F`, `0xEA`) are refused. Felt wired (Dec 2026); not yet through the puck.
+    (`0x8F`, `0xEA`) are refused. Through the puck, 8 kHz as on the cable, though RenHDrum
+    gives it 4: the remote's sounds lie mostly between 2.5 and 3 kHz (72% of the star bits'
+    shot), muffled at 4 kHz, and wrong when shifted down to fit (by 1 kHz, or an octave). The
+    puck passes at most 250 reports a second (each write waits 4 ms), 3% short of format 8's
+    258, and the controller plays that without a crackle; the game waits on its speaker that
+    much more, as on a slow remote. Felt on the cable and through the puck (Dec 2026); over
+    Bluetooth (`1303`, untried) left at 4 kHz.
   - *Beside Steam* (`injected.rs`): with Steam running, its desktop layout makes the controller a
     mouse and keyboard as well (the right trackpad the cursor, LT the right button, RT the left,
     X Steam's keyboard on the screen), which counted twice beside the game's own reading. While
-    a Steam Controller is open and the game's window is in front, the game tells Steam to use a
-    game's layout instead (`steam://forceinputappid/480`, Spacewar's, which for an app Steam did
-    not start makes nothing of the controller: no mouse, no keys, no keyboard, no virtual pad),
-    and when it goes behind or ends, the desktop layout's (`413080`) and then none (`0`): `0`
-    alone left the game layout on, `413080` alone would stay forced over Steam's games. Only
-    while Steam runs (its `ActiveProcess` pid in the registry, alive), so a link never starts it.
-    Low-level hooks also swallow injected mouse and keyboard input meanwhile (Steam's is all
-    injected, `LLMHF_INJECTED`; a real mouse's never), for the moment before the layout changes.
-    Tried by hand beside Steam (Dec 2026): no double input, no keyboard on X, the desktop
-    controls back on alt-tab and again off on return.
+    a Steam Controller is open, the game tells Steam to use a game's layout instead
+    (`steam://forceinputappid/480`, Spacewar's, which for an app Steam did not start makes
+    nothing of the controller: no mouse, no keys, no keyboard, no virtual pad), and when it
+    ends, the desktop layout's (`413080`) and then none (`0`): `0` alone left the game layout
+    on, `413080` alone would stay forced over Steam's games. For the whole run, not only while
+    the window is in front: following a link takes the foreground for a moment, so switching
+    on focus sent Steam back and forth. Only while Steam runs (its `ActiveProcess` pid in the
+    registry, alive), so a link never starts it. While the window is in front, low-level hooks
+    also swallow injected mouse and keyboard input (Steam's is all injected, `LLMHF_INJECTED`;
+    a real mouse's never), for the moment before the layout changes. Tried by hand beside Steam,
+    on the cable and through the puck (Dec 2026): no double input, no keyboard on X.
 - **Motion and touchpad** (`crates/input/src/motion.rs`, `sdl.rs`; the Controls page's "Motion
   and touchpad"): a PlayStation or Switch pad's motion sensors and touchpad do what the Wii
   Remote's did. They are read through SDL 3, loaded at run time from `SDL3.dll` beside the

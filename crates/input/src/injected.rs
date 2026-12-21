@@ -5,22 +5,24 @@
 //! spinning (the mouse's right button), the right one jumping and shooting, the pointer jumping
 //! to the cursor.
 //!
-//! While a Steam Controller is open and the game's window is in front, two things keep them out:
+//! Two things keep them out:
 //!
-//! - Steam is told to use a game's layout for its controllers instead of its desktop one, with
-//!   its link `steam://forceinputappid/<app>`, and told to go back (its desktop layout's number,
-//!   413080, then `0`) when the game goes behind another window or ends. For an app Steam does
-//!   not start, a game layout makes nothing of the controller at all: no mouse, no keys, no
+//! - While a Steam Controller is open, Steam is told to use a game's layout for its controllers
+//!   instead of its desktop one, with its link `steam://forceinputappid/<app>`, and told to go
+//!   back (its desktop layout's number, 413080, then `0`) when the game ends. For an app Steam
+//!   does not start, a game layout makes nothing of the controller at all: no mouse, no keys, no
 //!   keyboard on the screen, and no virtual Xbox pad either (tried with Spacewar, Steam's own
-//!   test app 480, Dec 2026). Only while Steam runs: the link would start it otherwise.
-//! - Injected mouse and keyboard input is swallowed before any window sees it, by low-level hooks
+//!   test app 480, Dec 2026). Only while Steam runs: the link would start it otherwise. Not
+//!   undone while the game is behind another window: following a link takes the foreground from
+//!   the game for a moment, so doing so sent Steam back and forth (tried, Dec 2026).
+//! - While the game's window is in front, injected mouse and keyboard input is swallowed before
+//!   any window sees it, by low-level hooks
 //!   on a thread of their own, in case the layout cannot be changed or until it has been: Windows
 //!   marks every input a program injects (`LLMHF_INJECTED`, `LLKHF_INJECTED`), and a real mouse or
 //!   keyboard's never is (Steam's desktop layout watched with such a hook, Dec 2026: the
 //!   controller's every move and click injected, a mouse's none).
 //!
-//! With the game in the background, or no Steam Controller, nothing is held back, and Steam's
-//! controls work as ever.
+//! With no Steam Controller, or once the game has ended, Steam's controls work as ever.
 
 use std::sync::Once;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -77,9 +79,9 @@ fn holding_back() -> bool {
 }
 
 /// The hooks and the layout's thread start the first time they are needed, and stay (doing
-/// nothing while they are not): a program that never shows the game, as the launcher, has none.
+/// nothing while they are not): a program that never opens a Steam Controller has none.
 fn start_if_needed() {
-    if !holding_back() {
+    if !STEAM_PAD.load(Ordering::Relaxed) {
         return;
     }
     STARTED.call_once(|| {
@@ -116,7 +118,9 @@ fn layout() {
                 running
             }
         };
-        let want = holding_back() && running;
+        // (For as long as the game runs, not only while in front: following a link takes the
+        // foreground from the game for a moment, which would send Steam back and forth.)
+        let want = STEAM_PAD.load(Ordering::Relaxed) && running;
         if want == FORCED.load(Ordering::Relaxed) {
             since = None;
             continue;

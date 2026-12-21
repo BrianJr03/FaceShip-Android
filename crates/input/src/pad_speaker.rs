@@ -4,12 +4,20 @@
 //! speakers.
 //!
 //! The controller takes sound as HID output report `0x88`: 31 mu-law samples for each grip, at
-//! 8000 a second on its cable (one report every 3.875 ms) and 4000 through its puck or over
-//! Bluetooth (every 7.75 ms), once report `0x86` has put each grip (channels 2 and 5) in that
-//! mode; the mode is given again every 3 s while sound plays, and taken back after it stops.
-//! Found by RenHDrum (<https://github.com/trzz1214/RenHDrum>, `src/valve/grip.rs`, MIT or
-//! Apache-2.0), whose layout this follows; heard on a controller on its cable (Dec 2026): tones
-//! from 100 Hz to 3.5 kHz, chords and the remote's chimes all come through clearly.
+//! 8000 a second (format 8, one report every 3.875 ms) or 4000 (format 9, every 7.75 ms), once
+//! report `0x86` has put each grip (channels 2 and 5) in that mode; the mode is given again every
+//! 3 s while sound plays, and taken back after it stops. Found by RenHDrum
+//! (<https://github.com/trzz1214/RenHDrum>, `src/valve/grip.rs`, MIT or Apache-2.0), whose layout
+//! this follows; heard on a controller on its cable (Dec 2026): tones from 100 Hz to 3.5 kHz,
+//! chords and the remote's chimes all come through clearly.
+//!
+//! RenHDrum gives the puck 4000 a second, enough for vibration but not for the remote's sounds,
+//! which are mostly between 2.5 and 3 kHz (its star bits' shot: 72% of its power there): at 4000
+//! they came out muffled, and shifted down to fit, wrong. The puck takes format 8 too: it passes
+//! at most 250 reports a second (each write waits 4 ms), 3% short of the 258 the format wants,
+//! and the controller plays that without a crackle (heard through the puck, Dec 2026: a steady
+//! tone, the star bits). The game then waits on its speaker a little more, as for a slow remote
+//! (`speaker_backlog`). Only Bluetooth, untried, is left at 4000.
 //!
 //! The game sends its remote sounds as 16-bit samples at 6000 a second, 40 at a time, and
 //! nothing while the remote is quiet. They are queued here and played on a thread of the
@@ -256,13 +264,13 @@ pub(crate) struct Player {
 
 impl Player {
     /// Starts playing the controller at HID `path` (opened again, for the thread alone), at 8000
-    /// samples a second on its `cable`, else 4000.
-    pub(crate) fn start(path: CString, cable: bool, hid: HidFunctions) -> Option<Player> {
+    /// samples a second if `full` (on its cable or through its puck), else 4000 (over Bluetooth).
+    pub(crate) fn start(path: CString, full: bool, hid: HidFunctions) -> Option<Player> {
         let running = Arc::new(AtomicBool::new(true));
         let theirs = running.clone();
         let thread = std::thread::Builder::new()
             .name("sb4-pad-speaker".into())
-            .spawn(move || play(&path, cable, hid, &theirs))
+            .spawn(move || play(&path, full, hid, &theirs))
             .ok()?;
         Some(Player {
             running,
@@ -281,13 +289,13 @@ impl Drop for Player {
     }
 }
 
-fn play(path: &CString, cable: bool, hid: HidFunctions, running: &AtomicBool) {
+fn play(path: &CString, full: bool, hid: HidFunctions, running: &AtomicBool) {
     let device = unsafe { (hid.open_path)(path.as_ptr()) };
     if device.is_null() {
         return;
     }
     let write = |report: &[u8]| unsafe { (hid.write)(device, report.as_ptr(), report.len()) } > 0;
-    let (format, out_rate) = if cable {
+    let (format, out_rate) = if full {
         (8u8, 8000u32)
     } else {
         (9u8, 4000u32)
@@ -421,7 +429,7 @@ mod tests {
     }
 
     #[test]
-    fn through_the_puck_a_tone_too_high_for_it_is_left_out() {
+    fn over_bluetooth_a_tone_too_high_for_it_is_left_out() {
         let mut queue: VecDeque<f32> = (0..6000)
             .map(|i| (std::f32::consts::TAU * 2800.0 * i as f32 / 6000.0).sin() * 0.5)
             .collect();

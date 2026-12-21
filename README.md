@@ -47,8 +47,8 @@ copy the setup program made updates itself from its launcher (see [Updates](#upd
   else, and its right trackpad's click is A, where it points. Its trackpads tick and click
   under the thumb as Steam's do, the pointer glides on after a flick, and its grips play the
   vibration and the Wii Remote's speaker sounds, as the remote did in your hand. With Steam
-  running, its desktop mouse and keyboard controls are switched off while the game is in front,
-  and back on when you leave it. Every action
+  running, its desktop mouse and keyboard controls are switched off while the game runs, and
+  back on when it ends. Every action
   can be rebound, with button prompts for the pad in use. A second player can join on a second
   pad, the mouse or a VR headset's controllers (Co-Star Mode). A real Wii Remote paired with the
   computer can be played as on the console, with its Nunchuk, its pointer by a sensor bar, its

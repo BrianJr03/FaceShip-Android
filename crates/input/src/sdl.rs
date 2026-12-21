@@ -188,6 +188,7 @@ mod triton {
     /// Its product numbers under Valve's: on its cable, over Bluetooth, through its puck (and the
     /// puck of the controllers that share it).
     pub const PRODUCTS: [u16; 4] = [0x1302, 0x1303, 0x1304, 0x1305];
+    pub const BLUETOOTH: u16 = 0x1303;
     /// Valve's USB maker number.
     pub const VALVE: u16 = 0x28DE;
     /// Which haptic: the right, the left, both. (The other way round from the header's note for
@@ -978,8 +979,10 @@ impl Reader {
                 Some(_) if self.open.iter().all(|open| open.speaker.is_none()) => {
                     let path = unsafe { (api.get_gamepad_path)(pad) };
                     let functions = crate::pad_speaker::HidFunctions { open_path: api.hid_open_path, write: api.hid_write, close: api.hid_close };
-                    // (On its cable it takes sound at 8000 a second, else at 4000.)
-                    (!path.is_null()).then(|| crate::pad_speaker::Player::start(unsafe { CStr::from_ptr(path) }.to_owned(), product == triton::PRODUCTS[0], functions)).flatten()
+                    // (On its cable and through its puck it takes sound at 8000 a second, over
+                    // Bluetooth at 4000.)
+                    let full = product != triton::BLUETOOTH;
+                    (!path.is_null()).then(|| crate::pad_speaker::Player::start(unsafe { CStr::from_ptr(path) }.to_owned(), full, functions)).flatten()
                 }
                 _ => None,
             };
