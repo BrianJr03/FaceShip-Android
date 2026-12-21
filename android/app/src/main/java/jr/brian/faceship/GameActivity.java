@@ -9,17 +9,14 @@ import android.os.Process;
 import android.util.Log;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
+import jr.brian.faceship.driver.DriverLibraryFiles;
 import jr.brian.faceship.game.FileOwnership;
 import jr.brian.faceship.game.GameLibrary;
 import jr.brian.faceship.game.GameLibraryStatus;
@@ -251,17 +248,17 @@ public class GameActivity extends SDLActivity {
         if (!meta.isFile()) {
             return none;
         }
+        if (meta.length() > DriverLibraryFiles.META_MAX_BYTES) {
+            Log.w(TAG, "driver package not used: meta.json is too large");
+            return none;
+        }
         try {
             String name = new JSONObject(new String(Files.readAllBytes(meta.toPath()), StandardCharsets.UTF_8))
                 .getString(DRIVER_LIBRARY_KEY);
-            File library = new File(source, name);
             File privateDir = new File(getFilesDir(), DRIVER);
-            File privateLibrary = new File(privateDir, name);
-            if (!privateDir.isDirectory() && !privateDir.mkdirs()) {
+            if (DriverLibraryFiles.install(source, name, privateDir) == null) {
+                Log.w(TAG, "driver package not used: unsafe or missing library " + JSONObject.quote(name));
                 return none;
-            }
-            if (privateLibrary.length() != library.length() || privateLibrary.lastModified() < library.lastModified()) {
-                copy(library, privateLibrary);
             }
             File tmp = new File(getCacheDir(), DRIVER);
             if (!tmp.isDirectory() && !tmp.mkdirs()) {
@@ -275,12 +272,6 @@ public class GameActivity extends SDLActivity {
         } catch (IOException | JSONException e) {
             Log.w(TAG, "driver package not used", e);
             return none;
-        }
-    }
-
-    private static void copy(File from, File to) throws IOException {
-        try (InputStream in = new FileInputStream(from); OutputStream out = new FileOutputStream(to)) {
-            in.transferTo(out);
         }
     }
 }

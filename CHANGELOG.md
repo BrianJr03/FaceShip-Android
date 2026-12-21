@@ -4,6 +4,9 @@ All notable changes to FaceShip Android (the Android app in `android/`) are list
 
 ## [Unreleased]
 
+### Fixed
+- A Vulkan driver package whose meta.json names its library with a folder in it (like `../` or a full path) is now refused and the system driver is used instead, so a bad package can't write over the app's own files. A driver swapped for another of the same size is now picked up on the next launch, and a driver that was only partly copied is never loaded.
+
 ## [0.1.1] - 2026-12-21
 
 ### Added
