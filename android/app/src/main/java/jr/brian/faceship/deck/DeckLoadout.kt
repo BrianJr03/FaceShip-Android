@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -38,6 +39,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.zIndex
 import jr.brian.faceship.R
@@ -49,6 +51,7 @@ import jr.brian.faceship.ui.components.FsCard
 import jr.brian.faceship.ui.components.FsSwitch
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
+import jr.brian.faceship.ui.theme.toneContainer
 
 private const val KEY_NO_GAME = "no-game"
 private const val KEY_EMPTY = "empty"
@@ -59,10 +62,17 @@ private const val NAME_LINES = 2
 /**
  * The deck's Loadout, touch only: the mods that are on in load order with drag handles, then the
  * off ones. A tap on a row shows that mod on the top screen without moving gamepad focus; the
- * switch turns it on or off; dragging a handle reorders, saved when let go.
+ * switch turns it on or off; dragging a handle reorders, saved when let go. After a crash,
+ * [suggestedOff] shows struck through with a Suggested off tag: a preview only, its switch and
+ * the saved list stay as they are until the player turns it off.
  */
 @Composable
-fun DeckLoadout(state: ModsUiState, onIntent: (ModsIntent) -> Unit, modifier: Modifier = Modifier) {
+fun DeckLoadout(
+    state: ModsUiState,
+    onIntent: (ModsIntent) -> Unit,
+    modifier: Modifier = Modifier,
+    suggestedOff: String? = null,
+) {
     val (on, off) = remember(state.mods) { state.mods.partition { it.enabled } }
     var drag by remember { mutableStateOf<DeckDrag?>(null) }
     var step by remember { mutableFloatStateOf(0f) }
@@ -91,6 +101,7 @@ fun DeckLoadout(state: ModsUiState, onIntent: (ModsIntent) -> Unit, modifier: Mo
                     position = shownOn.indexOf(mod) + 1,
                     selected = mod.name == selected,
                     onIntent = onIntent,
+                    suggestedOff = mod.name == suggestedOff,
                     handle = Modifier.pointerInput(mod.name) {
                         detectVerticalDragGestures(
                             onDragStart = {
@@ -148,6 +159,7 @@ private fun DeckModRow(
     selected: Boolean,
     onIntent: (ModsIntent) -> Unit,
     modifier: Modifier = Modifier,
+    suggestedOff: Boolean = false,
     handle: Modifier = Modifier,
 ) {
     val colors = FsTheme.colors
@@ -187,14 +199,7 @@ private fun DeckModRow(
             style = FsTheme.typography.title,
             color = if (selected) colors.accent else colors.textSecondary,
         )
-        Text(
-            text = mod.name,
-            style = FsTheme.typography.body,
-            color = colors.textPrimary,
-            maxLines = NAME_LINES,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
+        DeckModName(name = mod.name, suggestedOff = suggestedOff, modifier = Modifier.weight(1f))
         val toggleDescription = stringResource(R.string.loadout_toggle, mod.name)
         Box(
             modifier = Modifier
@@ -216,6 +221,37 @@ private fun DeckModRow(
     }
 }
 
+/** The name, struck through and dimmed over a Suggested off tag while [suggestedOff]. */
+@Composable
+private fun DeckModName(name: String, suggestedOff: Boolean, modifier: Modifier = Modifier) {
+    val colors = FsTheme.colors
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.xs)) {
+        Text(
+            text = name,
+            style = FsTheme.typography.body,
+            color = if (suggestedOff) colors.textTertiary else colors.textPrimary,
+            textDecoration = if (suggestedOff) TextDecoration.LineThrough else null,
+            maxLines = NAME_LINES,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (suggestedOff) SuggestedOffTag()
+    }
+}
+
+@Composable
+private fun SuggestedOffTag(modifier: Modifier = Modifier) {
+    val colors = FsTheme.colors
+    Text(
+        text = stringResource(R.string.safe_mode_suggested_off),
+        style = FsTheme.typography.label,
+        color = colors.warning,
+        modifier = modifier
+            .clip(FsTheme.shapes.pill)
+            .background(colors.toneContainer(colors.warning))
+            .padding(horizontal = FsTheme.spacing.sm, vertical = FsTheme.spacing.xs),
+    )
+}
+
 @FsPreviews
 @Composable
 private fun DeckLoadoutPreview() {
@@ -232,6 +268,28 @@ private fun DeckLoadoutPreview() {
                 selectedMod = first,
             ),
             onIntent = {},
+            modifier = Modifier
+                .background(FsTheme.colors.background)
+                .padding(FsTheme.spacing.xl),
+        )
+    }
+}
+
+@FsPreviews
+@Composable
+private fun DeckLoadoutSuggestedOffPreview() {
+    FsTheme {
+        val second = stringResource(R.string.preview_mod_name_2)
+        DeckLoadout(
+            state = ModsUiState(
+                loading = false,
+                mods = listOf(
+                    ModItem(stringResource(R.string.preview_mod_name), enabled = true, position = 1),
+                    ModItem(second, enabled = true, position = 2),
+                ),
+            ),
+            onIntent = {},
+            suggestedOff = second,
             modifier = Modifier
                 .background(FsTheme.colors.background)
                 .padding(FsTheme.spacing.xl),

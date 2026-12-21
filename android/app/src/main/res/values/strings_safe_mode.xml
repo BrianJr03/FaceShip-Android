@@ -1,12 +1,14 @@
 <resources>
     <string name="safe_mode_title">The game crashed last time</string>
     <string name="safe_mode_message_mods">A mod can cause this. Play once without mods to check; your mods stay on for next time.</string>
-    <string name="safe_mode_message_last_mod">A mod can cause this. You turned on %1$s last. Play once without mods to check, or turn that one off.</string>
+    <string name="safe_mode_message_suspect">A mod can cause this, most likely %1$s. Play once without mods to check, or turn it off. Your mods stay as they are until you pick.</string>
     <string name="safe_mode_message_no_mods">If it happens again, the crash report says what went wrong.</string>
     <string name="safe_mode_play_without_mods">Play without mods</string>
     <string name="safe_mode_turn_off">Turn off %1$s</string>
     <string name="safe_mode_view_report">View crash report</string>
     <string name="safe_mode_dismiss">Dismiss</string>
+    <string name="safe_mode_keep_mods">Keep my mods</string>
+    <string name="safe_mode_suggested_off">Suggested off</string>
 
     <string name="crash_report_title">Crash report</string>
     <string name="crash_report_saved_as">Saved as %1$s</string>

@@ -31,6 +31,8 @@ import jr.brian.faceship.home.ModItem
 import jr.brian.faceship.home.ModsIntent
 import jr.brian.faceship.home.ModsUiState
 import jr.brian.faceship.home.ModsViewModel
+import jr.brian.faceship.safemode.SafeModeViewModel
+import jr.brian.faceship.safemode.suspectMod
 import jr.brian.faceship.settings.SettingsIntent
 import jr.brian.faceship.settings.SettingsList
 import jr.brian.faceship.settings.SettingsUiState
@@ -48,12 +50,14 @@ fun ControlDeckRoute(
     deck: DeckViewModel,
     mods: ModsViewModel,
     settings: SettingsViewModel,
+    safeMode: SafeModeViewModel,
     discover: @Composable (Modifier) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val deckState by deck.state.collectAsStateWithLifecycle()
     val modsState by mods.state.collectAsStateWithLifecycle()
     val settingsState by settings.state.collectAsStateWithLifecycle()
+    val safeModeState by safeMode.state.collectAsStateWithLifecycle()
     ControlDeck(
         tab = deckState.tab,
         mods = modsState,
@@ -63,6 +67,7 @@ fun ControlDeckRoute(
         modifier = modifier,
         settings = settingsState,
         onSettingsIntent = settings::onIntent,
+        suggestedOff = safeModeState.crash?.let { suspectMod(safeModeState.lastEnabledMod, modsState.mods) },
     )
 }
 
@@ -80,6 +85,7 @@ fun ControlDeck(
     modifier: Modifier = Modifier,
     settings: SettingsUiState = SettingsUiState(),
     onSettingsIntent: (SettingsIntent) -> Unit = {},
+    suggestedOff: String? = null,
 ) {
     NebulaBackground(modifier = modifier.fillMaxSize()) {
         Column(
@@ -97,6 +103,7 @@ fun ControlDeck(
                 discover = discover,
                 settings = settings,
                 onSettingsIntent = onSettingsIntent,
+                suggestedOff = suggestedOff,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
             DeckActions(mods = mods, onModsIntent = onModsIntent, modifier = Modifier.fillMaxWidth())
@@ -112,10 +119,16 @@ private fun DeckPanel(
     discover: @Composable (Modifier) -> Unit,
     settings: SettingsUiState,
     onSettingsIntent: (SettingsIntent) -> Unit,
+    suggestedOff: String?,
     modifier: Modifier = Modifier,
 ) {
     when (tab) {
-        DeckTab.Loadout -> DeckLoadout(state = mods, onIntent = onModsIntent, modifier = modifier.fillMaxHeight())
+        DeckTab.Loadout -> DeckLoadout(
+            state = mods,
+            onIntent = onModsIntent,
+            suggestedOff = suggestedOff,
+            modifier = modifier.fillMaxHeight(),
+        )
         DeckTab.Discover -> discover(modifier)
         DeckTab.Settings -> SettingsList(state = settings, onIntent = onSettingsIntent, modifier = modifier)
     }

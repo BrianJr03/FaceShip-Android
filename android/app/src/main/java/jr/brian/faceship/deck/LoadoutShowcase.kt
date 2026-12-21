@@ -41,13 +41,14 @@ import jr.brian.faceship.home.ModItem
 import jr.brian.faceship.home.ModsIntent
 import jr.brian.faceship.home.ModsUiState
 import jr.brian.faceship.home.ModsViewModel
-import jr.brian.faceship.home.SafeModeEffects
+import jr.brian.faceship.home.PREVIEW_REPORT
 import jr.brian.faceship.home.SetupBanner
-import jr.brian.faceship.home.crashBannerItem
 import jr.brian.faceship.home.modsFolder
+import jr.brian.faceship.safemode.LastCrash
 import jr.brian.faceship.safemode.SafeModeIntent
 import jr.brian.faceship.safemode.SafeModeUiState
 import jr.brian.faceship.safemode.SafeModeViewModel
+import jr.brian.faceship.safemode.crashSuggestion
 import jr.brian.faceship.ui.components.NebulaBackground
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
@@ -83,8 +84,8 @@ fun LoadoutShowcaseRoute(
 }
 
 /**
- * The showcased mod with Play (focused first) and Turn on/Turn off, the setup, crash and message
- * banners, then the filmstrip of your mods and the button hints. X toggles the showcased mod and
+ * The showcased mod with Play (focused first) and Turn on/Turn off, or the [CrashCard] in its
+ * place while the last run's crash is not dealt with; the setup and message banners, then the filmstrip of your mods and the button hints. X toggles the showcased mod and
  * Y picks it up to reorder ([LoadoutKeys]). With no deck ([deckShowing] false, one screen) Import
  * and Discover stay here as rows, since nothing else reaches them.
  */
@@ -104,7 +105,7 @@ fun LoadoutShowcase(
     val currentState by rememberUpdatedState(state)
     val currentOnIntent by rememberUpdatedState(onIntent)
     LoadoutFocusEffects(state = state, primary = primary, listState = listState)
-    SafeModeEffects(safeMode = safeMode, primary = primary, listState = listState, onIntent = onSafeModeIntent)
+    CrashCardEffects(safeMode = safeMode, primary = primary, listState = listState, onIntent = onSafeModeIntent)
     DisposableEffect(Unit) {
         onDispose { currentOnIntent(ModsIntent.CancelCarry) }
     }
@@ -135,12 +136,26 @@ fun LoadoutShowcase(
                 },
         ) {
             item(key = KEY_HERO) {
-                ModShowcaseHero(
-                    state = state,
-                    onIntent = onIntent,
-                    playFocus = primary,
-                    emptyMessage = if (state.loading) "" else stringResource(R.string.mods_empty_message, modsFolder()),
-                )
+                val crash = safeMode.crash
+                if (crash != null) {
+                    CrashCard(
+                        suggestion = crashSuggestion(
+                            lastEnabledMod = safeMode.lastEnabledMod,
+                            mods = state.mods,
+                            canPlay = state.canPlay,
+                            hasReport = crash.reportName != null,
+                        ),
+                        onIntent = onSafeModeIntent,
+                        reportOpen = safeMode.report != null,
+                    )
+                } else {
+                    ModShowcaseHero(
+                        state = state,
+                        onIntent = onIntent,
+                        playFocus = primary,
+                        emptyMessage = if (state.loading) "" else stringResource(R.string.mods_empty_message, modsFolder()),
+                    )
+                }
             }
             if (!state.gameFilesPresent) {
                 item(key = KEY_SETUP) {
@@ -150,12 +165,6 @@ fun LoadoutShowcase(
                     )
                 }
             }
-            crashBannerItem(
-                safeMode = safeMode,
-                mods = state.mods,
-                canPlay = state.canPlay,
-                onIntent = onSafeModeIntent,
-            )
             state.message?.let { message ->
                 item(key = KEY_MESSAGE) {
                     MessageBanner(message = message, onIntent = onIntent)
@@ -277,6 +286,23 @@ private fun LoadoutShowcaseSetupPreview() {
             onIntent = {},
             deckShowing = true,
             onBrowse = {},
+        )
+    }
+}
+
+@FsPreviews
+@Composable
+private fun LoadoutShowcaseCrashPreview() {
+    FsTheme {
+        LoadoutShowcase(
+            state = previewLoadout(),
+            onIntent = {},
+            deckShowing = true,
+            onBrowse = {},
+            safeMode = SafeModeUiState(
+                crash = LastCrash(reportName = PREVIEW_REPORT, atMillis = 0L),
+                lastEnabledMod = stringResource(R.string.preview_mod_name_2),
+            ),
         )
     }
 }

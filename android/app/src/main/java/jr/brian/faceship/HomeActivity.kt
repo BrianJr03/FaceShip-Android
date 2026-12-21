@@ -94,6 +94,7 @@ class HomeActivity : ComponentActivity() {
                             deck = deck,
                             mods = mods,
                             settings = settings,
+                            safeMode = safeMode,
                             discover = { modifier ->
                                 DiscoverDeckRoute(browse = browse, details = details, onModsIntent = mods::onIntent, modifier = modifier)
                             },

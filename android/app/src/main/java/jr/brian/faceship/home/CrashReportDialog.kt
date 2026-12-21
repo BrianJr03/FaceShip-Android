@@ -154,3 +154,5 @@ private fun CrashReportContentPreview() {
         )
     }
 }
+
+internal const val PREVIEW_REPORT = "crash-20261214-101500.txt"

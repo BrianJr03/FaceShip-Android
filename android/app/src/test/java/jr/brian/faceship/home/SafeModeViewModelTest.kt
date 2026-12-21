@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -172,12 +173,34 @@ class SafeModeViewModelTest {
     }
 
     @Test
-    fun `the banner offers the last mod only while it is on`() {
-        val mods = listOf(ModItem("a", enabled = true), ModItem("b", enabled = false))
+    fun `a check only shows the crash and never turns a mod off`() = runTest(dispatcher) {
+        val vm = SafeModeViewModel(
+            FakeSafeModeStore(launch = launch, lastMod = "b"),
+            FakeCrashSource(reports = listOf(CrashFile(report, launch + 5_000))),
+            FakeClock(now = launch + 60_000),
+        )
+        val effects = mutableListOf<SafeModeEffect>()
+        backgroundScope.launch { vm.effects.collect { effects += it } }
 
-        assertEquals("a", modToTurnOff("a", mods))
-        assertNull(modToTurnOff("b", mods))
-        assertNull(modToTurnOff("gone", mods))
-        assertNull(modToTurnOff(null, mods))
+        vm.onIntent(SafeModeIntent.Check)
+        advanceUntilIdle()
+
+        assertEquals(LastCrash(report, launch + 5_000), vm.state.value.crash)
+        assertTrue(effects.isEmpty())
+    }
+
+    @Test
+    fun `keep my mods clears the crash without asking the mods list for anything`() = runTest(dispatcher) {
+        val store = FakeSafeModeStore(launch = launch, lastMod = "b")
+        val vm = checked(store = store)
+        val effects = mutableListOf<SafeModeEffect>()
+        backgroundScope.launch { vm.effects.collect { effects += it } }
+
+        vm.onIntent(SafeModeIntent.Dismiss)
+        advanceUntilIdle()
+
+        assertNull(vm.state.value.crash)
+        assertTrue(effects.isEmpty())
+        assertEquals("b", store.lastMod)
     }
 }
