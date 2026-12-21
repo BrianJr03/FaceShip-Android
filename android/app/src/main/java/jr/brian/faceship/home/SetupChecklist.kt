@@ -28,6 +28,8 @@ import jr.brian.faceship.ui.theme.FsTheme
  * goes and whether it is there, and Check again (where focus starts). [libraryAction] goes under
  * the game library item ([GameLibraryAction]: import and remove); [gameFilesAction] under the
  * game files item while they are missing ([DiscExtractAction]: extract a disc image).
+ * [bundleAction] ([GameBundleAction], which brings both) comes first, as the one main action,
+ * and then takes [checkAgainModifier] (where focus starts) for its own button.
  */
 @Composable
 fun SetupChecklist(
@@ -37,6 +39,7 @@ fun SetupChecklist(
     checkAgainModifier: Modifier = Modifier,
     libraryAction: (@Composable () -> Unit)? = null,
     gameFilesAction: (@Composable () -> Unit)? = null,
+    bundleAction: (@Composable (primaryModifier: Modifier) -> Unit)? = null,
 ) {
     val filesMissing = !setup.gameFiles.present
     StatusBanner(
@@ -46,6 +49,7 @@ fun SetupChecklist(
         modifier = modifier,
         action = {
             Column(verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.md)) {
+                bundleAction?.invoke(checkAgainModifier)
                 ChecklistItem(
                     title = stringResource(R.string.setup_game_files),
                     status = stringResource(if (setup.gameFiles.present) R.string.setup_found else R.string.setup_missing),
@@ -66,7 +70,7 @@ fun SetupChecklist(
                     text = stringResource(R.string.home_setup_check),
                     onClick = onCheckAgain,
                     style = FsButtonStyle.Secondary,
-                    modifier = checkAgainModifier,
+                    modifier = if (bundleAction == null) checkAgainModifier else Modifier,
                 )
             }
         },

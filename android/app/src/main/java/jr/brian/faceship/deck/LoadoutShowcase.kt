@@ -34,6 +34,9 @@ import jr.brian.faceship.R
 import jr.brian.faceship.home.DiscExtractAction
 import jr.brian.faceship.home.DiscExtractViewModel
 import jr.brian.faceship.home.GalaxyTryItBanner
+import jr.brian.faceship.home.GameBundleAction
+import jr.brian.faceship.home.GameBundleIntent
+import jr.brian.faceship.home.GameBundleViewModel
 import jr.brian.faceship.home.GameLibraryAction
 import jr.brian.faceship.home.GameLibraryIntent
 import jr.brian.faceship.home.GameLibraryViewModel
@@ -73,8 +76,9 @@ private const val KEY_HINT = "hint"
 
 /**
  * The top screen's Loadout wired to [mods], [safeMode], [settings] (the Galaxy banner shows
- * once setup is complete), [library] (the checklist's import) and [disc] (its disc image
- * extraction); HomeEffects, GameLibraryEffects and DiscExtractEffects must be composed too.
+ * once setup is complete), [library] (the checklist's library import), [disc] (its disc image
+ * extraction) and [bundle] (its game bundle import); HomeEffects, GameLibraryEffects,
+ * DiscExtractEffects and GameBundleEffects must be composed too.
  */
 @Composable
 fun LoadoutShowcaseRoute(
@@ -84,11 +88,13 @@ fun LoadoutShowcaseRoute(
     deckShowing: Boolean,
     library: GameLibraryViewModel,
     disc: DiscExtractViewModel,
+    bundle: GameBundleViewModel,
     modifier: Modifier = Modifier,
 ) {
     val state by mods.state.collectAsStateWithLifecycle()
     val libraryState by library.state.collectAsStateWithLifecycle()
     val discState by disc.state.collectAsStateWithLifecycle()
+    val bundleState by bundle.state.collectAsStateWithLifecycle()
     val safeModeState by safeMode.state.collectAsStateWithLifecycle()
     val settingsState by settings.state.collectAsStateWithLifecycle()
     LoadoutShowcase(
@@ -100,9 +106,15 @@ fun LoadoutShowcaseRoute(
         onSafeModeIntent = safeMode::onIntent,
         galaxyBanner = !state.loading && state.setup.complete && settingsState.offersGalaxy,
         onGalaxyIntent = settings::onIntent,
-        onCheckAgain = { library.onIntent(GameLibraryIntent.Check) },
+        onCheckAgain = {
+            library.onIntent(GameLibraryIntent.Check)
+            bundle.onIntent(GameBundleIntent.Check)
+        },
         libraryAction = { GameLibraryAction(state = libraryState, onIntent = library::onIntent) },
         gameFilesAction = { DiscExtractAction(state = discState, onIntent = disc::onIntent) },
+        bundleAction = { primaryModifier ->
+            GameBundleAction(state = bundleState, onIntent = bundle::onIntent, primaryModifier = primaryModifier)
+        },
     )
 }
 
@@ -115,7 +127,8 @@ fun LoadoutShowcaseRoute(
  * screen or ([deckShowing] false) the rail beside this, so the button hints say how to reach it.
  * [galaxyBanner] offers the Galaxy theme under the message, through [onGalaxyIntent]. Check again
  * also calls [onCheckAgain]; [libraryAction] goes under the checklist's game library item and
- * [gameFilesAction] under its game files item.
+ * [gameFilesAction] under its game files item, and [bundleAction] (Import game bundle, which then
+ * takes first focus) at the checklist's top.
  */
 @Composable
 fun LoadoutShowcase(
@@ -130,6 +143,7 @@ fun LoadoutShowcase(
     onCheckAgain: () -> Unit = {},
     libraryAction: (@Composable () -> Unit)? = null,
     gameFilesAction: (@Composable () -> Unit)? = null,
+    bundleAction: (@Composable (primaryModifier: Modifier) -> Unit)? = null,
 ) {
     // Play, or Check again while Play is off: where focus starts and returns.
     val primary = remember { FocusRequester() }
@@ -192,6 +206,7 @@ fun LoadoutShowcase(
                             checkAgainModifier = Modifier.focusRequester(primary),
                             libraryAction = libraryAction,
                             gameFilesAction = gameFilesAction,
+                            bundleAction = bundleAction,
                         )
                     } else if (crash != null) {
                         CrashCard(

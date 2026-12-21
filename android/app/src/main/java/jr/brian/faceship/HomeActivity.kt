@@ -46,9 +46,13 @@ import jr.brian.faceship.deck.TopShowcase
 import jr.brian.faceship.deck.reduce
 import jr.brian.faceship.dual.BottomScreenController
 import jr.brian.faceship.dual.BottomScreenPresentation
+import jr.brian.faceship.game.BundleImported
 import jr.brian.faceship.home.DiscExtractEffects
 import jr.brian.faceship.home.DiscExtractViewModel
+import jr.brian.faceship.home.GameBundleEffects
+import jr.brian.faceship.home.GameBundleViewModel
 import jr.brian.faceship.home.GameLibraryEffects
+import jr.brian.faceship.home.GameLibraryIntent
 import jr.brian.faceship.home.GameLibraryViewModel
 import jr.brian.faceship.home.HomeEffects
 import jr.brian.faceship.home.ModsIntent
@@ -90,6 +94,7 @@ class HomeActivity : ComponentActivity() {
     private val loadouts: LoadoutsViewModel by viewModels()
     private val library: GameLibraryViewModel by viewModels()
     private val disc: DiscExtractViewModel by viewModels()
+    private val bundle: GameBundleViewModel by viewModels()
 
     // Only made once Discover first shows: Browse loads GameBanana's list as it starts.
     private val browse: BrowseViewModel by viewModels()
@@ -163,6 +168,15 @@ class HomeActivity : ComponentActivity() {
         }
         if (savedInstanceState == null && intent.getBooleanExtra(EXTRA_SET_UP_GAME, false)) {
             mods.onIntent(ModsIntent.OpenSetup)
+        }
+    }
+
+    /** A bundle replaced the game files and library: the checklist and library import read them again. */
+    private fun onBundleChanged(imported: BundleImported?) {
+        mods.onIntent(ModsIntent.Refresh)
+        library.onIntent(GameLibraryIntent.Check)
+        if (imported != null) {
+            mods.onIntent(ModsIntent.GameImported(imported.files, imported.bytes, imported.hdPack))
         }
     }
 
@@ -282,6 +296,7 @@ class HomeActivity : ComponentActivity() {
         )
         GameLibraryEffects(library = library, onChanged = { mods.onIntent(ModsIntent.Refresh) })
         DiscExtractEffects(disc = disc, onExtracted = { mods.onIntent(ModsIntent.Refresh) })
+        GameBundleEffects(bundle = bundle, onChanged = ::onBundleChanged)
         if (deckShowing) {
             TabShowcase(tab = deckState.tab, onBackToLoadout = toLoadout)
         } else {
@@ -333,6 +348,7 @@ class HomeActivity : ComponentActivity() {
                     deckShowing = deckShowing,
                     library = library,
                     disc = disc,
+                    bundle = bundle,
                 )
             },
             discover = {

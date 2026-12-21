@@ -1,5 +1,6 @@
 package jr.brian.faceship.home
 
+import android.text.format.Formatter
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -60,6 +61,15 @@ fun MessageBanner(
             secondary = null,
             modifier = modifier,
         )
+        is HomeMessage.GameImported -> MessageBannerContent(
+            tone = StatusTone.Info,
+            title = stringResource(R.string.bundle_home_imported_title),
+            text = gameImportedText(message),
+            primary = stringResource(R.string.action_ok) to dismiss,
+            secondary = null,
+            modifier = modifier,
+            takeFocus = false,
+        )
         is HomeMessage.LoadFailed -> MessageBannerContent(
             tone = StatusTone.Error,
             title = null,
@@ -79,6 +89,14 @@ fun loadoutMissingText(mods: List<String>): String =
     } else {
         pluralStringResource(R.plurals.loadout_missing_many, mods.size, mods.size)
     }
+
+/** Focus stays on Play, so the next press starts the game. */
+@Composable
+private fun gameImportedText(message: HomeMessage.GameImported): String {
+    val size = Formatter.formatShortFileSize(LocalContext.current, message.bytes)
+    val files = pluralStringResource(R.plurals.bundle_home_imported, message.files, message.files, size)
+    return if (message.hdPack) stringResource(R.string.bundle_home_imported_hd, files) else files
+}
 
 @Composable
 private fun installedText(mods: List<String>): String =

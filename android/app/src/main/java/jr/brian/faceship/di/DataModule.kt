@@ -6,8 +6,10 @@ import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 import jr.brian.faceship.disc.DeviceDiscRepository
 import jr.brian.faceship.disc.DiscRepository
+import jr.brian.faceship.game.DeviceGameBundleInstaller
 import jr.brian.faceship.game.DeviceGameLibraryInstaller
 import jr.brian.faceship.game.DeviceGameLibraryRepository
+import jr.brian.faceship.game.GameBundleInstaller
 import jr.brian.faceship.game.GameLibraryInstaller
 import jr.brian.faceship.game.GameLibraryRepository
 import jr.brian.faceship.mods.CoverRepository
@@ -48,4 +50,7 @@ abstract class DataModule {
 
     @Binds
     abstract fun discRepository(impl: DeviceDiscRepository): DiscRepository
+
+    @Binds
+    abstract fun gameBundleInstaller(impl: DeviceGameBundleInstaller): GameBundleInstaller
 }

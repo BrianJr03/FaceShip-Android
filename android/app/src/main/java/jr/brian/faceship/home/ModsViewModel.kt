@@ -94,6 +94,9 @@ class ModsViewModel @Inject constructor(
             }
             ModsIntent.OpenSetup -> openSetup()
             ModsIntent.DismissMessage -> _state.update { it.copy(message = null) }
+            is ModsIntent.GameImported -> _state.update {
+                it.copy(message = HomeMessage.GameImported(intent.files, intent.bytes, intent.hdPack))
+            }
             is ModsIntent.SelectMod -> if (carried == null) _state.update { it.copy(selectedMod = intent.name) }
             ModsIntent.PickArchive -> if (!_state.value.importing) _effects.trySend(ModsEffect.PickArchive)
             is ModsIntent.PickUp -> pickUp(intent.name)

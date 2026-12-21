@@ -33,9 +33,10 @@ built for a gamepad first and touch second.
   once without mods. Nothing changes until you choose.
 - **Settings.** Game files and HD pack status, the Vulkan driver (the system's or a Turnip
   package), crash reports to share or delete, the theme, animated stars, and the second screen.
-- **First launch.** If the game files or the game library are missing, a checklist shows where
-  to copy the files (and notices them as they arrive) and imports the library you built from
-  your own disc.
+- **First launch.** If the game files or the game library are missing, a checklist imports the
+  game bundle you made from your own disc in one step (game files, game library and HD pack). It
+  can also extract your disc image on the device, or show where to copy the files by hand (and
+  notice them as they arrive).
 
 | Single screen | First launch | Settings |
 | --- | --- | --- |
@@ -111,6 +112,31 @@ On the device, copy your extracted game to `Android/data/jr.brian.faceship/files
 (and, if you built it, the HD pack to `files/hd/pack`). The app's first-launch checklist shows
 the paths.
 
+### Setup: the game bundle (one step)
+
+The easy path. `android/make-game-bundle.sh` (see [Make the game bundle](#make-the-game-bundle))
+turns your disc into one zip, `faceship-game-<game ID>-c<contract>.zip`, holding the game files,
+the game library and, if you made one, the HD pack. Bring it in from the setup checklist:
+
+- **Import game bundle** (the first button, where focus starts) opens the system file picker:
+  pick the zip wherever you copied it (Downloads, a USB drive). Cloud drives that only stream the
+  file can't be read directly: copy it to the device first.
+- Or copy it over adb, then press **Check again** (the app also looks each time it comes back to
+  the front, and waits for a copy still running):
+
+  ```sh
+  adb push faceship-game-<game ID>-c1.zip /sdcard/Android/data/jr.brian.faceship/files/import/
+  ```
+
+The app reads the zip in place (no temporary copy of several GB). Before writing anything it
+checks the manifest (format, and that the library was built for this version of FaceShip), every
+path in the zip, and that there is room for everything unpacked; then it checks the library's
+SHA-256 and that it exports `SDL_main` and the contract stamp. It unpacks into a staging folder beside your game files
+with file and byte counts and **Cancel**, and only then swaps the new game files, HD pack and
+library in. A canceled or failed import changes nothing; one cut short by the app closing is
+finished (if it was fully unpacked) or removed the next time the app starts. A bundle from the
+drop folder is deleted once it is in. A bundle without an HD pack leaves yours as it is.
+
 ### Setup: extracting your disc image on the device
 
 Instead of copying the extracted files over, **Extract from a disc image** in the setup checklist
@@ -129,9 +155,10 @@ libraries liblzma and libbzip2, built from the sources their crates carry.
 
 A shared APK (like the one on Releases) has no game in it, so Play also needs the game library,
 `libmain.so`, built on your computer from your own disc with `android/build-game.sh` (it lands in
-`android/app/src/main/jniLibs/arm64-v8a/`). Bring it to the device either way:
+`android/app/src/main/jniLibs/arm64-v8a/`). The game bundle above brings it along; to bring
+only the library (after rebuilding it, say), use either way:
 
-- **Import game library** in the setup checklist opens the system file picker: pick `libmain.so`
+- **Import library file only** in the setup checklist opens the system file picker: pick `libmain.so`
   wherever you copied it (Downloads, a USB drive).
 - Or copy it over adb, then press **Check again** (the app also looks each time it comes back to
   the front):

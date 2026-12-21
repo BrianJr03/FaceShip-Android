@@ -77,6 +77,9 @@ sealed interface HomeMessage {
 
     /** A loadout was switched to without [mods] (folder names), which are no longer installed. */
     data class LoadoutMissing(val mods: List<String>) : HomeMessage
+
+    /** A game bundle was imported: [files] files, [bytes] in all, with the HD pack if [hdPack]. */
+    data class GameImported(val files: Int, val bytes: Long, val hdPack: Boolean) : HomeMessage
 }
 
 sealed interface ModsIntent {
@@ -116,6 +119,9 @@ sealed interface ModsIntent {
     data object OpenSetup : ModsIntent
 
     data object DismissMessage : ModsIntent
+
+    /** A game bundle landed: says so under Play. */
+    data class GameImported(val files: Int, val bytes: Long, val hdPack: Boolean) : ModsIntent
 
     /** A filmstrip tile gained focus or a deck row was tapped: both screens show [name]. */
     data class SelectMod(val name: String) : ModsIntent
