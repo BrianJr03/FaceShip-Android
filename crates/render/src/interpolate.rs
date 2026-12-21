@@ -378,16 +378,19 @@ fn slot_rows(words: &[u32], n: usize, width: usize) -> Rows {
     std::array::from_fn(|r| std::array::from_fn(|c| if c < width { f32::from_bits(words[(3 * n + r) * width + c]) } else { 0.0 }))
 }
 
-/// Matrix `n` of a block (see [`slot_rows`]), turned a share `t` of the way from `x` to `y`.
-fn turned_rows(x: &[u32], y: &[u32], n: usize, width: usize, t: f32) -> Rows {
-    let last = slot_rows(y, n, width);
-    Turn::between(&slot_rows(x, n, width), &last).map_or(last, |turn| turn.at(t))
+/// Matrix `n` of a block (see [`slot_rows`]), turned a share `t` of the way from the one in `x` to
+/// the one in `y`, by `turn` (what [`Turn::between`] made of the two, once for the pair of
+/// frames: finding it takes an iteration, where [`Turn::at`] is a few multiplications, and a
+/// picture between is made for each of ten or more shares). Without one, the later frame's.
+fn turned_rows(turn: Option<&Turn>, y: &[u32], n: usize, width: usize, t: f32) -> Rows {
+    turn.map_or_else(|| slot_rows(y, n, width), |turn| turn.at(t))
 }
 
-/// Puts the matrices of `turned` (a bit each), turned a share `t` of the way, into `out`.
-fn turn_slots(out: &mut [u32], x: &[u32], y: &[u32], turned: u16, width: usize, t: f32) {
+/// Puts the matrices of `turned` (a bit each), turned a share `t` of the way, into `out`; `turns`
+/// has the turn of each, by its number.
+fn turn_slots(out: &mut [u32], y: &[u32], turned: u16, turns: &[Option<Turn>], width: usize, t: f32) {
     for n in (0..POSITION_MATRICES).filter(|n| turned >> n & 1 != 0) {
-        for (r, row) in turned_rows(x, y, n, width, t).iter().enumerate() {
+        for (r, row) in turned_rows(turns.get(n).and_then(Option::as_ref), y, n, width, t).iter().enumerate() {
             for (c, v) in row[..width].iter().enumerate() {
                 out[(3 * n + r) * width + c] = v.to_bits();
             }
@@ -456,6 +459,9 @@ pub struct Pairing {
     blocks: Vec<Blocks>,
     /// Where each job's block starts among the blended words.
     starts: Vec<u32>,
+    /// For each job, the turn of each of the bones it turns (see [`Job::turned`]), by the bone's
+    /// number: worked out once for the pair of frames.
+    turns: Vec<Vec<Option<Turn>>>,
     /// Matrix blocks of draws without a match, as they were before the camera's movement.
     undone: Vec<u32>,
     /// Draws matched; of those, how many moved too far to blend; and draws with no match.
@@ -1082,6 +1088,7 @@ impl Pairing {
             pairing.jobs.clear();
             pairing.draws.fill(DrawJobs::default());
         }
+        pairing.turns = pairing.jobs.iter().map(|job| job.turns(a, b, &pairing.undone)).collect();
         pairing.place(b);
         pairing
     }
@@ -1138,7 +1145,7 @@ impl Pairing {
         let at = u32::try_from(at).ok()?;
         let j = self.starts.partition_point(|&start| start <= at).checked_sub(1)?;
         let job = self.jobs.get(j)?;
-        job.word(a, b, &self.undone, t, (at - self.starts[j]) as usize)
+        job.word(a, b, &self.undone, &self.turns[j], t, (at - self.starts[j]) as usize)
     }
 
     /// Writes the blocks of frame `b` blended a share `t` of the way from frame `a` into `out`,
@@ -1146,9 +1153,9 @@ impl Pairing {
     /// written once, in order, and none is read: `out` may be the GPU's memory.
     pub fn fill(&self, a: &Frame, b: &Frame, t: f32, out: &mut [u32]) {
         let mut rest = out;
-        for job in &self.jobs {
+        for (job, turns) in self.jobs.iter().zip(&self.turns) {
             let (here, after) = rest.split_at_mut(job.len());
-            job.fill(a, b, &self.undone, t, here);
+            job.fill(a, b, &self.undone, turns, t, here);
             rest = after;
         }
     }
@@ -1159,10 +1166,10 @@ impl Pairing {
     /// they were.
     pub fn fill_for_motion(&self, a: &Frame, b: &Frame, t: f32, out: &mut [u32]) {
         let mut rest = out;
-        for job in &self.jobs {
+        for (job, turns) in self.jobs.iter().zip(&self.turns) {
             let (here, after) = rest.split_at_mut(job.len());
             if matches!(job.kind, Kind::Matrices | Kind::XfRegs) {
-                job.fill(a, b, &self.undone, t, here);
+                job.fill(a, b, &self.undone, turns, t, here);
             }
             rest = after;
         }
@@ -1310,8 +1317,16 @@ impl Job {
         (0..self.len()).all(|w| !self.blends(w, x, y) || x[w] == y[w])
     }
 
+    /// The turn of each bone the job turns, by its number (none for the others, and where its
+    /// block cannot be read): found once for the pair of frames, and used for every picture between.
+    fn turns(&self, a: &Frame, b: &Frame, undone: &[u32]) -> Vec<Option<Turn>> {
+        let Some((x, y)) = self.words(a, b, undone).filter(|_| self.turned != 0) else { return Vec::new() };
+        let width = if self.kind == Kind::Normals { 3 } else { 4 };
+        (0..POSITION_MATRICES).map(|n| if self.turned >> n & 1 != 0 { Turn::between(&slot_rows(x, n, width), &slot_rows(y, n, width)) } else { None }).collect()
+    }
+
     /// Word `w` of the block, blended (see [`Job::fill`], which writes the same).
-    fn word(&self, a: &Frame, b: &Frame, undone: &[u32], t: f32, w: usize) -> Option<u32> {
+    fn word(&self, a: &Frame, b: &Frame, undone: &[u32], turns: &[Option<Turn>], t: f32, w: usize) -> Option<u32> {
         if w >= self.len() {
             return None;
         }
@@ -1322,14 +1337,14 @@ impl Job {
         let width = if self.kind == Kind::Normals { 3 } else { 4 };
         let n = w / (3 * width);
         if n < POSITION_MATRICES && self.turned >> n & 1 != 0 {
-            return Some(turned_rows(x, y, n, width, t)[w / width % 3][w % width].to_bits());
+            return Some(turned_rows(turns.get(n).and_then(Option::as_ref), y, n, width, t)[w / width % 3][w % width].to_bits());
         }
         Some(mix(x[w], y[w], t))
     }
 
     /// Writes the block, blended, into `out`, which is as long as the block: each word once, in
     /// order, none read (see [`Pairing::fill`]).
-    fn fill(&self, a: &Frame, b: &Frame, undone: &[u32], t: f32, out: &mut [u32]) {
+    fn fill(&self, a: &Frame, b: &Frame, undone: &[u32], turns: &[Option<Turn>], t: f32, out: &mut [u32]) {
         let Some((x, y)) = self.words(a, b, undone) else {
             // Checked when the job was made; keep the layout whole regardless.
             out.fill(0);
@@ -1340,12 +1355,12 @@ impl Job {
             // (see `blend_block`). The rows kept are the later frame's.
             Kind::Matrices => {
                 if let (Ok(out), Ok(x), Ok(y)) = (out.try_into(), x.try_into(), y.try_into()) {
-                    blend_block::<MATRIX_WORDS, 4>(out, x, y, self.keep_rows, self.turned, t);
+                    blend_block::<MATRIX_WORDS, 4>(out, x, y, self.keep_rows, self.turned, turns, t);
                 }
             }
             Kind::Normals => {
                 if let (Ok(out), Ok(x), Ok(y)) = (out.try_into(), x.try_into(), y.try_into()) {
-                    blend_block::<NORMAL_WORDS, 3>(out, x, y, self.keep_rows, self.turned, t);
+                    blend_block::<NORMAL_WORDS, 3>(out, x, y, self.keep_rows, self.turned, turns, t);
                 }
             }
             Kind::Lights | Kind::XfRegs => {
@@ -1376,13 +1391,13 @@ fn undo(back: &Motion, matrices: &[u32], out: &mut Vec<u32>) {
 /// each) turned instead, the rows set in `keep` taken from `y` as they are: the whole block worked
 /// out in a buffer of its own, several words at a time (the same arithmetic as [`mix`], word for
 /// word), then written out once, in order.
-fn blend_block<const WORDS: usize, const WIDTH: usize>(out: &mut [u32; WORDS], x: &[u32; WORDS], y: &[u32; WORDS], keep: u64, turned: u16, t: f32) {
+fn blend_block<const WORDS: usize, const WIDTH: usize>(out: &mut [u32; WORDS], x: &[u32; WORDS], y: &[u32; WORDS], keep: u64, turned: u16, turns: &[Option<Turn>], t: f32) {
     let mut mixed = [0u32; WORDS];
     for ((m, &x), &y) in mixed.iter_mut().zip(x).zip(y) {
         *m = mix(x, y, t);
     }
     if turned != 0 {
-        turn_slots(&mut mixed, x, y, turned, WIDTH, t);
+        turn_slots(&mut mixed, y, turned, turns, WIDTH, t);
     }
     let mut rows = keep;
     while rows != 0 {
@@ -2127,7 +2142,7 @@ pub(crate) mod tests {
             for ((x, y), &keep) in xs.iter().zip(&ys).zip(&keeps) {
                 let (mut old, mut new) = ([0u32; MATRIX_WORDS], [0u32; MATRIX_WORDS]);
                 blend_rows(&mut old, x, y, keep, t);
-                blend_block::<MATRIX_WORDS, 4>(&mut new, x, y, keep, 0, t);
+                blend_block::<MATRIX_WORDS, 4>(&mut new, x, y, keep, 0, &[], t);
                 assert_eq!(old, new, "keep {keep:#x}, t {t}");
             }
         }
@@ -2382,7 +2397,7 @@ pub(crate) mod tests {
         });
         time("whole block", &mut |out| {
             for (i, chunk) in out.chunks_exact_mut(MATRIX_WORDS).enumerate() {
-                blend_block::<MATRIX_WORDS, 4>(chunk.try_into().unwrap(), &xs[i], &ys[i], keeps[i], 0, t);
+                blend_block::<MATRIX_WORDS, 4>(chunk.try_into().unwrap(), &xs[i], &ys[i], keeps[i], 0, &[], t);
             }
         });
         time("copy", &mut |out| {
