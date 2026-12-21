@@ -77,6 +77,8 @@ dependencies {
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
 
+    testImplementation(libs.junit)
+
     // SDL's Java side (SDLActivity), fetched by fetch-sdl.sh.
     implementation(files("libs/sdl3.jar"))
 }
