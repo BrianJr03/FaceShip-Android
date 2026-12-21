@@ -134,6 +134,32 @@ checkout is refused as built for a different version: build it again with `andro
 from the checkout that matches the app. A library that passes but then fails to load is marked "Can't be used" until you import
 another. **Remove game library** (press it twice) deletes your copy.
 
+### Make the game bundle
+
+One command on your computer turns your own disc into a single zip with everything the phone
+needs: the game library, the extracted game files and, if you ask for it, the HD pack.
+
+```sh
+android/make-game-bundle.sh <disc image> [--common-key <file>] [--hd] [--out <dir>]
+```
+
+- **The disc image:** WIA and RVZ need nothing else. ISO, WBFS and CISO are encrypted and also
+  need the Wii's common key as a file (`--common-key`). A folder you extracted before works too.
+- It extracts the disc (`sb4 extract`), recompiles it into `game/code` (`sb4 recompile`, which
+  replaces the `game/code` that is there), builds `libmain.so` with `android/build-game.sh` and,
+  with `--hd`, makes or finishes the HD pack in `hd/pack` (`sb4 hd-pack`, about 50 minutes on a
+  fast graphics card). It needs what [Building the APK](#building-the-apk) needs (the NDK and
+  `cargo-ndk`) and `zip`.
+- The bundle is `faceship-game-<game ID>-c<contract>.zip` in `~/FaceShip-bundles` (or `--out`),
+  never inside the checkout. It holds `manifest.json` (game ID, the library's app contract and
+  SHA-256, and what is in it), `lib/arm64-v8a/libmain.so`, `extracted/` and, with `--hd`,
+  `hd/pack/`, stored without compression.
+- At the end it prints the `adb push` line that puts the bundle in the app's import folder, or
+  copy it to the phone any other way.
+
+The bundle is made from your disc, like everything it holds: keep it on your own devices.
+`android/scripts/pack-game-bundle.sh` makes just the zip from a game built before.
+
 ## How this fork is kept
 
 - `android` is this fork's main line and default branch. Upstream's `main` is merged into it as
