@@ -53,10 +53,7 @@ private const val KEY_PLAY = "play"
 private const val KEY_SETUP = "setup"
 private const val KEY_MESSAGE = "message"
 private const val KEY_EMPTY = "empty"
-private const val KEY_ON = "header-on"
-private const val KEY_OFF = "header-off"
 private const val KEY_IMPORT = "import"
-private const val KEY_MOD_PREFIX = "mod:"
 
 /** The home screen wired to [viewModel]: reloads on every resume, such as back from the game. */
 @Composable
@@ -170,23 +167,17 @@ private fun LazyListScope.modSections(
         item(key = KEY_EMPTY) { EmptyMods(importing = state.importing, onImport = onImport) }
         return
     }
-    val on = state.mods.filter { it.enabled }
-    val off = state.mods.filterNot { it.enabled }
-    if (on.isNotEmpty()) {
-        item(key = KEY_ON) {
-            ModSectionHeader(
-                title = stringResource(R.string.mods_on_title),
-                hint = stringResource(R.string.mods_on_hint),
+    // One items() call for headers and mods alike: a mod that changes section keeps its
+    // composition, and so its focus, instead of being rebuilt by another block's content.
+    items(homeRows(state.mods), key = { it.key }, contentType = { it.contentType }) { row ->
+        when (row) {
+            is HomeRow.Header -> ModSectionHeader(
+                title = stringResource(if (row.on) R.string.mods_on_title else R.string.mods_off_title),
+                hint = if (row.on) stringResource(R.string.mods_on_hint) else null,
                 modifier = Modifier.fillMaxWidth(),
             )
+            is HomeRow.Mod -> ModRow(mod = row.mod, onIntent = onIntent)
         }
-        items(on, key = { KEY_MOD_PREFIX + it.name }) { mod -> ModRow(mod = mod, onIntent = onIntent) }
-    }
-    if (off.isNotEmpty()) {
-        item(key = KEY_OFF) {
-            ModSectionHeader(title = stringResource(R.string.mods_off_title), modifier = Modifier.fillMaxWidth())
-        }
-        items(off, key = { KEY_MOD_PREFIX + it.name }) { mod -> ModRow(mod = mod, onIntent = onIntent) }
     }
     item(key = KEY_IMPORT) {
         ImportRow(
