@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- make-icon.sh's ship (icon-from-game) is looked up by name, so nothing refers to it by R. -->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@drawable/ship_hero" />

@@ -58,7 +58,7 @@ data class FsFocus(
     val glowAlpha: Float = 0.42f,
 )
 
-/** The Observatory sky: starfield density and look, and the planet mark's sizes. */
+/** The Observatory sky: starfield density and look, and the planet and ship marks' sizes. */
 @Immutable
 data class FsSky(
     val starCount: Int = 140,
@@ -77,4 +77,11 @@ data class FsSky(
     val nebulaReach: Float = 0.7f,
     val planetLarge: Dp = 208.dp,
     val planetSmall: Dp = 72.dp,
+    /** Home's ship: as tall as [planetLarge]'s sphere, so it keeps the planet's clearances. */
+    val ship: Dp = 120.dp,
+    /** The ship's gold halo: radius as a share of [ship], and strength at its center. */
+    val shipGlowReach: Float = 0.62f,
+    val shipGlowAlpha: Float = 0.32f,
+    /** How far the ship bobs up and down while the stars move. */
+    val shipBob: Dp = 3.dp,
 )
