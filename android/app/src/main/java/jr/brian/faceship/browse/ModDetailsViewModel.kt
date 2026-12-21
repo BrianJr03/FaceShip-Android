@@ -7,6 +7,7 @@ import javax.inject.Inject
 import jr.brian.faceship.mods.CoverRepository
 import jr.brian.faceship.mods.GameBananaRepository
 import jr.brian.faceship.mods.GbFile
+import jr.brian.faceship.mods.GbFileContents
 import jr.brian.faceship.mods.GbInstallState
 import jr.brian.faceship.mods.GbMod
 import jr.brian.faceship.mods.GbModDetails
@@ -47,6 +48,10 @@ class ModDetailsViewModel @Inject constructor(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, GbModDetails>) = size > PAGES_KEPT
     }
 
+    // What each file's list said, for the session; a failed ask is not kept, so it is asked again.
+    private val contents = mutableMapOf<Long, GbFileContents>()
+    private val asking = mutableSetOf<Long>()
+
     fun onIntent(intent: ModDetailsIntent) {
         when (intent) {
             is ModDetailsIntent.Open -> open(intent.mod)
@@ -64,6 +69,7 @@ class ModDetailsViewModel @Inject constructor(
     private fun open(mod: GbMod) {
         loadJob?.cancel()
         val known = pages[mod.id]
+        known?.let(::checkFiles)
         _state.update { it.copy(mod = mod, details = known, loading = false, problem = null) }
         if (known == null) load(mod)
     }
@@ -91,6 +97,7 @@ class ModDetailsViewModel @Inject constructor(
         if (_state.value.focused?.id == mod.id) return
         focusJob?.cancel()
         val known = pages[mod.id]
+        known?.let(::checkFiles)
         _state.update { it.copy(focused = mod, focusedDetails = known, focusedProblem = null) }
         if (known != null) return
         focusJob = viewModelScope.launch {
@@ -111,15 +118,43 @@ class ModDetailsViewModel @Inject constructor(
         repository.details(modId).fold(
             onSuccess = { details ->
                 pages[modId] = details
+                // Marked as checking in the same frame the page shows, so Install never flashes.
+                checkFiles(details)
                 onPage(details)
             },
             onFailure = { onProblem(network.problemOf(it)) },
         )
     }
 
+    /**
+     * Asks GameBanana what the page's installable files hold (the first few), each once a session.
+     * The deck waits [LIST_WAIT_MS] at most for an answer; a later one still blocks Install. A
+     * failed ask counts as unknown: Install shows and the archive is checked after the download.
+     */
+    private fun checkFiles(details: GbModDetails) {
+        val ids = details.files.filter { it.installable }.take(FILES_CHECKED).map { it.id }
+        val known = ids.filter { it in contents }.associateWith { contents.getValue(it) }
+        val ask = ids.filter { it !in contents && it !in asking }
+        asking += ask
+        _state.update { it.copy(contents = it.contents + known, checking = it.checking + ask) }
+        ask.forEach { id ->
+            viewModelScope.launch {
+                val wait = launch {
+                    delay(LIST_WAIT_MS)
+                    _state.update { it.copy(checking = it.checking - id) }
+                }
+                val answer = repository.fileContents(id).onSuccess { contents[id] = it }.getOrDefault(GbFileContents.Unknown)
+                wait.cancel()
+                asking -= id
+                _state.update { it.copy(contents = it.contents + (id to answer), checking = it.checking - id) }
+            }
+        }
+    }
+
     private fun installPageFile(fileId: Long) {
         val details = _state.value.details ?: return
         val file = details.files.firstOrNull { it.id == fileId } ?: return
+        if (_state.value.notRiivolution(file.id)) return
         install(details, file)
     }
 
@@ -196,6 +231,8 @@ class ModDetailsViewModel @Inject constructor(
     private companion object {
         const val FOCUS_SETTLE_MS = 300L
         const val PAGES_KEPT = 32
+        const val LIST_WAIT_MS = 1_500L
+        const val FILES_CHECKED = 4
         const val LOAD_FACTOR = 0.75f
     }
 }

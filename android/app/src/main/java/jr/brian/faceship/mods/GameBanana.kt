@@ -108,3 +108,9 @@ sealed interface GbInstallState {
     data class Installed(val folders: List<String>) : GbInstallState
     data class Failed(val error: Throwable) : GbInstallState
 }
+
+/**
+ * What GameBanana's list of a file's archive says, read by the installer's rule (a folder named
+ * `riivolution` with an XML file directly in it). [Unknown] when the list is empty or not scanned.
+ */
+enum class GbFileContents { Riivolution, NotRiivolution, Unknown }

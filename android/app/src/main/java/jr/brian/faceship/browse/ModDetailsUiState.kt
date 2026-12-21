@@ -1,6 +1,7 @@
 package jr.brian.faceship.browse
 
 import jr.brian.faceship.mods.GbFile
+import jr.brian.faceship.mods.GbFileContents
 import jr.brian.faceship.mods.GbMod
 import jr.brian.faceship.mods.GbModDetails
 import jr.brian.faceship.mods.InstalledMods
@@ -34,7 +35,9 @@ data class InstallTarget(val modId: Long, val modName: String, val fileName: Str
  * The mod opened from the list ([mod], null while closed) and its page once loaded; the card
  * focused on the top screen ([focused], two screens only) and its page for the deck; and the one
  * install, started from either. [readyToPlay] offers Turn on and play until it is answered, or
- * just Play when the install updated a mod that is on already ([readyOn]).
+ * just Play when the install updated a mod that is on already ([readyOn]). [contents] is what
+ * GameBanana's list of each checked file says; [checking] the files whose list is still awaited,
+ * for a moment only, after which Install shows and a late answer still counts.
  */
 data class ModDetailsUiState(
     val mod: GbMod? = null,
@@ -49,8 +52,16 @@ data class ModDetailsUiState(
     val readyToPlay: Boolean = false,
     val readyOn: Boolean = false,
     val installed: InstalledMods = InstalledMods(),
+    val contents: Map<Long, GbFileContents> = emptyMap(),
+    val checking: Set<Long> = emptySet(),
 ) {
     val open: Boolean get() = mod != null
+
+    /** GameBanana's file list says [fileId] is no Riivolution mod: an install would be refused. */
+    fun notRiivolution(fileId: Long): Boolean = contents[fileId] == GbFileContents.NotRiivolution
+
+    /** Installable here, as far as is known before the download. */
+    fun installsHere(file: GbFile): Boolean = file.installable && !notRiivolution(file.id)
     val installing: Boolean get() = install is InstallStatus.Downloading || install is InstallStatus.Installing
 
     /** True while the open page's own mod is downloading, so Back cancels it first. */
@@ -68,13 +79,25 @@ data class ModDetailsUiState(
             val page = if (mod != null) details else focusedDetails
             val failed = if (mod != null) problem else focusedProblem
             return when {
-                page != null -> page.files.firstOrNull { it.installable }
-                    ?.let { DeckCard.Ready(page, it, update = installed.has(page.id, page.name)) }
-                    ?: DeckCard.Blocked(page, page.files.firstOrNull())
+                page != null -> pageCard(target, page)
                 failed != null -> DeckCard.Problem(target, failed)
                 else -> DeckCard.Loading(target)
             }
         }
+
+    /**
+     * The first installable file not known to be something else than a Riivolution mod; Loading
+     * while one before it is still being checked (for a moment only: see [checking]).
+     */
+    private fun pageCard(target: GbMod, page: GbModDetails): DeckCard {
+        val installable = page.files.filter { it.installable }
+        if (installable.isEmpty()) return DeckCard.Blocked(page, page.files.firstOrNull())
+        for (file in installable) {
+            if (file.id in checking) return DeckCard.Loading(target)
+            if (!notRiivolution(file.id)) return DeckCard.Ready(page, file, update = installed.has(page.id, page.name))
+        }
+        return DeckCard.NotRiivolution(page, installable.first())
+    }
 
     /**
      * Whether the deck's Install card shows the offer. Not in the [rail]: the showcase beside it
@@ -112,6 +135,9 @@ sealed interface DeckCard {
 
     /** No file installs here: [file] is the first one (its blocker says why), null when none. */
     data class Blocked(val details: GbModDetails, val file: GbFile?) : DeckCard
+
+    /** GameBanana's list of [file] (the first that would install) shows no Riivolution mod in it. */
+    data class NotRiivolution(val details: GbModDetails, val file: GbFile) : DeckCard
 }
 
 sealed interface ModDetailsIntent {

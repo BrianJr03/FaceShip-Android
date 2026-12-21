@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use crate::gamebanana::{self, Details, File, Page};
 use crate::mod_install::{Format, STOPPED};
 
-const API: &str = "https://gamebanana.com/apiv11";
+pub(crate) const API: &str = "https://gamebanana.com/apiv11";
 /// As the desktop launcher's: the project's name, nothing of the player or the device.
 const USER_AGENT: &str = "Faceship launcher (+https://github.com/tangerineturtle1/Faceship)";
 const IMAGE_HOST: &str = "https://images.gamebanana.com/";
@@ -211,7 +211,7 @@ pub fn list_url(query: &str, page: u32, newest: bool, category: Option<u64>) -> 
 }
 
 /// An API answer, whole within two minutes: as the launcher's own requests.
-fn get_text(url: &str) -> Result<String, String> {
+pub(crate) fn get_text(url: &str) -> Result<String, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .user_agent(USER_AGENT)
         .timeout_resolve(Some(Duration::from_secs(20)))

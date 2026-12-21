@@ -16,6 +16,9 @@ interface GameBananaBridge {
     fun categories(): String?
     fun details(modId: Long): String?
 
+    /** `{"riivolution": true | false | null}` from the list of what file [fileId] holds. */
+    fun riivolution(fileId: Long): String?
+
     /** Downloads into the app's own download folder. */
     fun download(jobId: Long, modId: Long, fileId: Long): String?
     fun progress(jobId: Long): String?
@@ -36,6 +39,8 @@ class FrontGameBananaBridge @Inject constructor(
     override fun categories(): String? = FrontBridge.gbCategories()
 
     override fun details(modId: Long): String? = FrontBridge.gbDetails(modId)
+
+    override fun riivolution(fileId: Long): String? = FrontBridge.gbRiivolution(fileId)
 
     override fun download(jobId: Long, modId: Long, fileId: Long): String? =
         FrontBridge.gbDownload(jobId, modId, fileId, downloads.path)

@@ -26,6 +26,9 @@ interface GameBananaRepository {
 
     suspend fun details(modId: Long): Result<GbModDetails>
 
+    /** Whether file [fileId] is a Riivolution mod, by the list of what its archive holds. */
+    suspend fun fileContents(fileId: Long): Result<GbFileContents>
+
     /**
      * Downloads [file] of mod [modId] and installs it as mods named after [displayName]. Only
      * [GbFile.installable] files (zips and 7z archives). [update] replaces the mod already

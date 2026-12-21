@@ -100,6 +100,8 @@ class GbCoverRepositoryTest {
 
         override suspend fun details(modId: Long): Result<GbModDetails> = Result.failure(ModBridgeException("unused"))
 
+        override suspend fun fileContents(fileId: Long): Result<GbFileContents> = Result.failure(ModBridgeException("unused"))
+
         override fun install(modId: Long, file: GbFile, displayName: String, update: String?): Flow<GbInstallState> = emptyFlow()
     }
 

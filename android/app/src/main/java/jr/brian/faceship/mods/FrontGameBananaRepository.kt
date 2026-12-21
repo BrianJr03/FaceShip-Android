@@ -37,6 +37,10 @@ class FrontGameBananaRepository @Inject constructor(
         GameBananaJson.details(bridge.details(modId))
     }
 
+    override suspend fun fileContents(fileId: Long): Result<GbFileContents> = io {
+        GameBananaJson.fileContents(bridge.riivolution(fileId))
+    }
+
     override fun install(modId: Long, file: GbFile, displayName: String, update: String?): Flow<GbInstallState> =
         channelFlow {
             if (!file.installable) {

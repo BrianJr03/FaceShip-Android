@@ -77,9 +77,11 @@ fun ModDetailsScreen(
     val listState = rememberLazyListState()
     val firstInstall = remember { FocusRequester() }
     val details = state.details
-    val firstInstallable = details?.files?.firstOrNull { it.installable }?.id
-    LaunchedEffect(details?.id) {
-        if (firstInstallable == null) return@LaunchedEffect
+    val firstInstallable = details?.files?.firstOrNull { state.installsHere(it) }?.id
+    // Focus waits out the short file list check, so it never lands on an Install about to go.
+    val checked = details?.files.orEmpty().none { it.id in state.checking }
+    LaunchedEffect(details?.id, firstInstallable, checked) {
+        if (firstInstallable == null || !checked) return@LaunchedEffect
         // The list composes its rows at layout, after this effect starts.
         withFrameNanos { }
         runCatching { firstInstall.requestFocus() }
@@ -182,6 +184,7 @@ private fun LazyListScope.files(
             onIntent = onIntent,
             buttonFocus = if (file.id == firstInstallable) firstInstall else null,
             update = state.installed.has(details.id, details.name),
+            notRiivolution = state.notRiivolution(file.id),
         )
     }
 }

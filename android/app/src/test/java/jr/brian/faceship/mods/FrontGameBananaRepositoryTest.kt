@@ -32,6 +32,11 @@ class FrontGameBananaRepositoryTest {
             """{"categories": [{"id": 6866, "name": "Maps", "count": 18}, {"id": 11339, "name": "Skins", "count": 6}]}"""
         override fun details(modId: Long): String? = """{"error": "no such mod"}"""
 
+        /** The answer for each file id. */
+        val lists = mutableMapOf<Long, String?>()
+
+        override fun riivolution(fileId: Long): String? = lists[fileId]
+
         override fun download(jobId: Long, modId: Long, fileId: Long): String? {
             downloads += modId to fileId
             downloadStarted.countDown()
@@ -59,6 +64,25 @@ class FrontGameBananaRepositoryTest {
         val failed = repository.details(9).exceptionOrNull()
         assertTrue(failed is ModBridgeException)
         assertEquals("no such mod", failed?.message)
+    }
+
+    @Test
+    fun aFileListSaysRiivolutionNotRiivolutionOrUnknownAndFailsAsAResult() = runBlocking {
+        val bridge = FakeBridge().apply {
+            lists[1] = """{"riivolution": true}"""
+            lists[2] = """{"riivolution": false}"""
+            lists[3] = """{"riivolution": null}"""
+            lists[4] = """{"error": "GameBanana: http status: 404"}"""
+            lists[5] = """{}"""
+            lists[6] = null
+        }
+        val repository = FrontGameBananaRepository(bridge, FakeModRepository())
+        assertEquals(GbFileContents.Riivolution, repository.fileContents(1).getOrThrow())
+        assertEquals(GbFileContents.NotRiivolution, repository.fileContents(2).getOrThrow())
+        assertEquals(GbFileContents.Unknown, repository.fileContents(3).getOrThrow())
+        for (failing in 4L..6L) {
+            assertTrue(repository.fileContents(failing).exceptionOrNull() is ModBridgeException)
+        }
     }
 
     @Test

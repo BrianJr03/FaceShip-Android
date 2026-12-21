@@ -43,7 +43,9 @@ fun GbFileRow(
     modifier: Modifier = Modifier,
     buttonFocus: FocusRequester? = null,
     update: Boolean = false,
+    notRiivolution: Boolean = false,
 ) {
+    val installs = file.installable && !notRiivolution
     FsCard(modifier = modifier) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -61,10 +63,12 @@ fun GbFileRow(
                 }
                 if (!file.installable) {
                     Text(text = blockerText(file), style = FsTheme.typography.body, color = FsTheme.colors.warning)
+                } else if (notRiivolution) {
+                    NotRiivolutionText()
                 }
                 InstallProgress(install)
             }
-            if (file.installable && (!busy || install.fileId == file.id)) {
+            if (installs && (!busy || install.fileId == file.id)) {
                 InstallButton(
                     install = install,
                     onIntent = onIntent,
@@ -198,6 +202,7 @@ private fun GbFileRowPreview() {
                 busy = true,
                 onIntent = {},
             )
+            GbFileRow(file = zip, install = InstallStatus.Idle, busy = false, onIntent = {}, notRiivolution = true)
             GbFileRow(
                 file = previewFile(2, stringResource(R.string.preview_gb_file_rar), GbArchiveFormat.RAR, GbFileBlocker.RAR),
                 install = InstallStatus.Idle,

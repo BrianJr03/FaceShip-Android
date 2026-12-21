@@ -5,6 +5,7 @@ import jr.brian.faceship.mods.GbArchiveFormat
 import jr.brian.faceship.mods.GbCategory
 import jr.brian.faceship.mods.GbFile
 import jr.brian.faceship.mods.GbFileBlocker
+import jr.brian.faceship.mods.GbFileContents
 import jr.brian.faceship.mods.GbInstallState
 import jr.brian.faceship.mods.GbMod
 import jr.brian.faceship.mods.GbModDetails
@@ -12,6 +13,7 @@ import jr.brian.faceship.mods.GbPage
 import jr.brian.faceship.mods.GbScreenshot
 import jr.brian.faceship.mods.GbSort
 import jr.brian.faceship.mods.ModBridgeException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.consumeAsFlow
@@ -67,6 +69,21 @@ class FakeGameBananaRepository(
         if (failDetails) return Result.failure(ModBridgeException("no page"))
         val details = detailsOf(modId).copy(screenshots = screenshots)
         return Result.success(if (modId in blockedMods) details.copy(files = details.files.take(1)) else details)
+    }
+
+    /** What each file's list says; Unknown for any other. A file in [failContents] fails. */
+    val contents = mutableMapOf<Long, GbFileContents>()
+    val failContents = mutableSetOf<Long>()
+    val contentsAsked = mutableListOf<Long>()
+
+    /** While set, the list answer waits for it (a slow GameBanana). */
+    var contentsGate: CompletableDeferred<Unit>? = null
+
+    override suspend fun fileContents(fileId: Long): Result<GbFileContents> {
+        contentsAsked += fileId
+        contentsGate?.await()
+        if (fileId in failContents) return Result.failure(ModBridgeException("no list"))
+        return Result.success(contents[fileId] ?: GbFileContents.Unknown)
     }
 
     /** The `update` of each install. */

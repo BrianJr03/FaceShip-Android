@@ -358,6 +358,7 @@ private fun DeckCardContent(
             text = card.file?.let { blockerText(it) } ?: stringResource(R.string.details_no_files),
             warning = true,
         )
+        is DeckCard.NotRiivolution -> NotRiivolutionNotice(card.details.name)
         is DeckCard.Ready -> if (rail) {
             RailReadyToInstall(card = card, install = install, onIntent = onIntent, installFocus = installFocus)
         } else {

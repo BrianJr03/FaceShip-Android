@@ -13,6 +13,7 @@
     <string name="discover_deck_offline">You\'re offline, so its files can\'t be checked.</string>
     <string name="discover_deck_problem">Couldn\'t check its files: %1$s</string>
     <string name="discover_deck_installing">Installing %1$s</string>
+    <string name="discover_not_riivolution">This isn\'t a Riivolution mod, so it can\'t be installed here.</string>
     <string name="discover_file_size">%1$s · %2$s</string>
 
     <!-- The deck's touch keyboard. The key rows are typed as shown. -->

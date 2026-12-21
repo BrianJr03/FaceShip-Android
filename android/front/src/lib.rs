@@ -17,6 +17,7 @@ mod mod_install;
 #[path = "../../../launcher/src/gamebanana.rs"]
 #[allow(dead_code)]
 mod gamebanana;
+mod filelist;
 mod gb;
 mod mods;
 mod sevenz;
@@ -140,6 +141,13 @@ pub extern "system" fn Java_jr_brian_faceship_mods_FrontBridge_gbCategories<'a>(
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_jr_brian_faceship_mods_FrontBridge_gbDetails<'a>(mut env: JNIEnv<'a>, _class: JClass<'a>, mod_id: jlong) -> jstring {
     call(&mut env, [], |[]| answer(id(mod_id).and_then(gb::details)))
+}
+
+/// Whether file `file_id` is a Riivolution mod, by GameBanana's list of what its archive holds:
+/// `{"riivolution": true | false | null}`, null when the list is empty.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_jr_brian_faceship_mods_FrontBridge_gbRiivolution<'a>(mut env: JNIEnv<'a>, _class: JClass<'a>, file_id: jlong) -> jstring {
+    call(&mut env, [], |[]| answer(id(file_id).and_then(filelist::riivolution)))
 }
 
 /// Blocks until file `file_id` of mod `mod_id` is in `dest_dir`, checked: `{"path": "..."}`.

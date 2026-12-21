@@ -51,6 +51,16 @@ internal object GameBananaJson {
             GbCategory(id = it.getLong(KEY_ID), name = it.text(KEY_NAME), modCount = it.optLong(KEY_COUNT))
         }
 
+    fun fileContents(raw: String?): GbFileContents {
+        val json = answer(raw)
+        if (!json.has(KEY_RIIVOLUTION)) throw ModBridgeException("no $KEY_RIIVOLUTION in the answer")
+        return when {
+            json.isNull(KEY_RIIVOLUTION) -> GbFileContents.Unknown
+            json.getBoolean(KEY_RIIVOLUTION) -> GbFileContents.Riivolution
+            else -> GbFileContents.NotRiivolution
+        }
+    }
+
     fun downloadedPath(raw: String?): String = answer(raw).getString(KEY_PATH)
 
     /** Bytes done and in all. */
@@ -126,4 +136,5 @@ internal object GameBananaJson {
     private const val KEY_DONE = "done"
     private const val KEY_CATEGORIES = "categories"
     private const val KEY_COUNT = "count"
+    private const val KEY_RIIVOLUTION = "riivolution"
 }

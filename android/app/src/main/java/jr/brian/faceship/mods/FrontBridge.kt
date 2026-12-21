@@ -47,6 +47,13 @@ internal object FrontBridge {
     external fun gbDetails(modId: Long): String?
 
     /**
+     * Whether file [fileId] is a Riivolution mod, by GameBanana's list of what its archive holds:
+     * `{"riivolution": true | false | null}`, null when the list is empty.
+     */
+    @JvmStatic
+    external fun gbRiivolution(fileId: Long): String?
+
+    /**
      * Blocks until file [fileId] of mod [modId] is downloaded into [destDir] and its MD5 checked:
      * `{"path": "..."}`. Zip and 7z archives from GameBanana's hosts only. Followed through
      * [gbProgress] and stopped through [gbCancel], both by [jobId].
