@@ -41,6 +41,11 @@ data class SettingsUiState(
     /** The crash report whose Delete was pressed once; a second press deletes it. */
     val confirmDelete: String? = null,
     val notice: SettingsNotice? = null,
+    /**
+     * "Use the second screen" was just flipped, so the layout is about to change under it: the
+     * next top-screen Settings starts its focus on that switch instead of the first row.
+     */
+    val refocusScreenSwitch: Boolean = false,
 )
 
 sealed interface SettingsIntent {
@@ -57,6 +62,9 @@ sealed interface SettingsIntent {
     data class SetDriver(val choice: DriverChoice) : SettingsIntent
 
     data class SetUseSecondScreen(val on: Boolean) : SettingsIntent
+
+    /** The top screen's Settings went away, so a pending [SettingsUiState.refocusScreenSwitch] is spent. */
+    data object ScreenSwitchRefocusDone : SettingsIntent
 
     /** From the home screen as displays come and go: whether a second display is there. */
     data class SecondScreenPresent(val present: Boolean) : SettingsIntent
@@ -79,6 +87,7 @@ private data class FilesState(
     val confirmDelete: String? = null,
     val notice: SettingsNotice? = null,
     val hasSecondScreen: Boolean = false,
+    val refocusScreenSwitch: Boolean = false,
 )
 
 /**
@@ -111,6 +120,7 @@ class SettingsViewModel @Inject constructor(
             filesFailed = files.failed,
             confirmDelete = files.confirmDelete,
             notice = files.notice,
+            refocusScreenSwitch = files.refocusScreenSwitch,
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, SettingsUiState())
 
@@ -119,7 +129,7 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun onIntent(intent: SettingsIntent) {
-        if (intent !is SettingsIntent.DeleteCrashReport && intent !is SettingsIntent.SecondScreenPresent) filesState.update { it.copy(confirmDelete = null) }
+        if (!intent.keepsDeleteConfirmation()) filesState.update { it.copy(confirmDelete = null) }
         when (intent) {
             // A failed save leaves the switch where it was, which is the feedback.
             is SettingsIntent.SetAnimateStars -> viewModelScope.launch { repository.setAnimateStars(intent.on) }
@@ -129,12 +139,21 @@ class SettingsViewModel @Inject constructor(
             SettingsIntent.ResetShipPosition -> viewModelScope.launch { repository.setShipPosition(null) }
             SettingsIntent.Refresh -> refresh()
             is SettingsIntent.SetDriver -> viewModelScope.launch { repository.setDriver(intent.choice) }
-            is SettingsIntent.SetUseSecondScreen -> viewModelScope.launch { repository.setUseSecondScreen(intent.on) }
+            is SettingsIntent.SetUseSecondScreen -> {
+                filesState.update { it.copy(refocusScreenSwitch = true) }
+                viewModelScope.launch { repository.setUseSecondScreen(intent.on) }
+            }
+            SettingsIntent.ScreenSwitchRefocusDone -> filesState.update { it.copy(refocusScreenSwitch = false) }
             is SettingsIntent.SecondScreenPresent -> filesState.update { it.copy(hasSecondScreen = intent.present) }
             is SettingsIntent.ShareCrashReport -> share(intent.name)
             is SettingsIntent.DeleteCrashReport -> delete(intent.name)
         }
     }
+
+    private fun SettingsIntent.keepsDeleteConfirmation(): Boolean =
+        this is SettingsIntent.DeleteCrashReport ||
+            this is SettingsIntent.SecondScreenPresent ||
+            this == SettingsIntent.ScreenSwitchRefocusDone
 
     /** Both screens ask as the tab shows; one look at a time is enough. */
     private fun refresh() {

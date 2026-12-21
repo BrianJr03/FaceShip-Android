@@ -74,13 +74,14 @@ internal fun GameFilesSection(state: SettingsUiState, onIntent: (SettingsIntent)
  * deck beside the showcase; the game reads it as it starts.
  */
 @Composable
-internal fun ScreensSection(useSecondScreen: Boolean, onIntent: (SettingsIntent) -> Unit) {
+internal fun ScreensSection(useSecondScreen: Boolean, onIntent: (SettingsIntent) -> Unit, switchRow: FocusRequester?) {
     SettingsSection(title = stringResource(R.string.settings_section_screens)) {
         FsSwitchRow(
             title = stringResource(R.string.settings_use_second_screen_title),
             description = stringResource(R.string.settings_use_second_screen_description),
             checked = useSecondScreen,
             onCheckedChange = { onIntent(SettingsIntent.SetUseSecondScreen(it)) },
+            modifier = if (switchRow != null) Modifier.focusRequester(switchRow) else Modifier,
         )
     }
 }

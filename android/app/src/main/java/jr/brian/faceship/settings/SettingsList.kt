@@ -21,8 +21,8 @@ import jr.brian.faceship.ui.theme.FsTheme
 
 /**
  * The settings, a titled card per section. Rows take gamepad focus on the top screen and taps on
- * the deck; [firstRow] is where the top screen puts focus first. Showing it looks at the game's
- * files again.
+ * the deck; [firstRow] is where the top screen puts focus first and [screenSwitch] is the "Use
+ * the second screen" row. Showing it looks at the game's files again.
  */
 @Composable
 fun SettingsList(
@@ -31,6 +31,7 @@ fun SettingsList(
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(),
     firstRow: FocusRequester? = null,
+    screenSwitch: FocusRequester? = null,
 ) {
     LaunchedEffect(Unit) { onIntent(SettingsIntent.Refresh) }
     Column(
@@ -40,7 +41,7 @@ fun SettingsList(
         verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.xl),
     ) {
         GameFilesSection(state = state, onIntent = onIntent, firstRow = firstRow)
-        if (state.hasSecondScreen) ScreensSection(useSecondScreen = state.useSecondScreen, onIntent = onIntent)
+        if (state.hasSecondScreen) ScreensSection(useSecondScreen = state.useSecondScreen, onIntent = onIntent, switchRow = screenSwitch)
         state.files?.let { files ->
             DriverSection(files = files, choice = state.driver, onIntent = onIntent)
             HdPackSection(pack = files.hdPack, onIntent = onIntent)

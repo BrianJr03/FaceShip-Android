@@ -191,4 +191,43 @@ class SettingsViewModelTest {
         vm.onIntent(SettingsIntent.SecondScreenPresent(true))
         assertEquals(FakeGameDataRepository.REPORT, vm.state.value.confirmDelete)
     }
+
+    @Test
+    fun `flipping the second screen switch keeps focus on it both ways until the showcase is done`() = runTest(dispatcher) {
+        val vm = viewModel()
+        assertFalse(vm.state.value.refocusScreenSwitch)
+
+        vm.onIntent(SettingsIntent.SetUseSecondScreen(false))
+        assertTrue(vm.state.value.refocusScreenSwitch)
+        // The saved value changing (the layout flip) does not spend it; only the showcase does.
+        assertFalse(vm.useSecondScreen.first())
+        assertTrue(vm.state.value.refocusScreenSwitch)
+
+        vm.onIntent(SettingsIntent.ScreenSwitchRefocusDone)
+        assertFalse(vm.state.value.refocusScreenSwitch)
+
+        vm.onIntent(SettingsIntent.SetUseSecondScreen(true))
+        assertTrue(vm.state.value.refocusScreenSwitch)
+        assertTrue(vm.useSecondScreen.first())
+    }
+
+    @Test
+    fun `other settings do not move focus to the second screen switch`() = runTest(dispatcher) {
+        val vm = viewModel()
+        vm.onIntent(SettingsIntent.SetAnimateStars(false))
+        vm.onIntent(SettingsIntent.SetDriver(DriverChoice.Package))
+        vm.onIntent(SettingsIntent.SecondScreenPresent(true))
+        vm.onIntent(SettingsIntent.Refresh)
+
+        assertFalse(vm.state.value.refocusScreenSwitch)
+    }
+
+    @Test
+    fun `spending the switch focus keeps a pending delete confirmation`() = runTest(dispatcher) {
+        val vm = viewModel()
+        vm.onIntent(SettingsIntent.DeleteCrashReport(FakeGameDataRepository.REPORT))
+
+        vm.onIntent(SettingsIntent.ScreenSwitchRefocusDone)
+        assertEquals(FakeGameDataRepository.REPORT, vm.state.value.confirmDelete)
+    }
 }

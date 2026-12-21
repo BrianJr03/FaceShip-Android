@@ -13,8 +13,11 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -59,8 +62,9 @@ fun TopShowcase(
 }
 
 /**
- * Settings on the top screen: the title, then the [SettingsList] with focus on its first row.
- * No planet here: the rows run the full width under it. It opens the share sheet for [effects],
+ * Settings on the top screen: the title, then the [SettingsList] with focus on its first row, or
+ * on the "Use the second screen" switch when flipping it just swapped the layout (two screens and
+ * the rail each compose their own showcase), so the gamepad stays where it was. No planet here: the rows run the full width under it. It opens the share sheet for [effects],
  * whichever screen asked.
  */
 @Composable
@@ -72,9 +76,18 @@ fun SettingsShowcase(
 ) {
     SettingsEffects(effects)
     val first = remember { FocusRequester() }
+    val screenSwitch = remember { FocusRequester() }
+    // Read as this showcase composes, before the one it replaces is disposed and spends it.
+    val startOnScreenSwitch = remember { state.refocusScreenSwitch }
+    val currentOnIntent by rememberUpdatedState(onIntent)
     LaunchedEffect(Unit) {
         withFrameNanos { }
-        runCatching { first.requestFocus() }
+        val onSwitch = startOnScreenSwitch && runCatching { screenSwitch.requestFocus() }.isSuccess
+        if (!onSwitch) runCatching { first.requestFocus() }
+        if (startOnScreenSwitch) currentOnIntent(SettingsIntent.ScreenSwitchRefocusDone)
+    }
+    DisposableEffect(Unit) {
+        onDispose { currentOnIntent(SettingsIntent.ScreenSwitchRefocusDone) }
     }
     NebulaBackground(modifier = modifier.fillMaxSize()) {
         Column(
@@ -95,6 +108,7 @@ fun SettingsShowcase(
                 state = state,
                 onIntent = onIntent,
                 firstRow = first,
+                screenSwitch = screenSwitch,
                 contentPadding = PaddingValues(
                     start = FsTheme.spacing.xl,
                     top = FsTheme.spacing.xl,
