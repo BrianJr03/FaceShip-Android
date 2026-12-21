@@ -45,6 +45,8 @@ struct Options {
     nand: Option<PathBuf>,
     /// `--mod`: mod folders turned on for this run, in place of the settings' own.
     mods: Vec<PathBuf>,
+    /// `--no-mods`: no mods this run, whatever the settings turn on.
+    no_mods: bool,
     /// Stop after this many seconds and print where the guest is (for development).
     timeout: Option<u64>,
     verbosity: u32,
@@ -161,6 +163,7 @@ fn parse_options() -> Result<Options, String> {
         disc: None,
         nand: None,
         mods: Vec::new(),
+        no_mods: false,
         timeout: None,
         verbosity: 1,
         headless: false,
@@ -239,6 +242,7 @@ fn parse_options() -> Result<Options, String> {
             "--disc" => options.disc = Some(PathBuf::from(value()?)),
             "--nand" => options.nand = Some(PathBuf::from(value()?)),
             "--mod" => options.mods.push(PathBuf::from(value()?)),
+            "--no-mods" => options.no_mods = true,
             "--timeout" => options.timeout = Some(value()?.parse().map_err(|_| "--timeout takes seconds".to_string())?),
             "--settings" => options.settings = Some(PathBuf::from(value()?)),
             "--press" => options.presses.push(parse_press(&value()?)?),
@@ -1550,7 +1554,7 @@ fn main() -> ExitCode {
     let options = match parse_options() {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("error: {e}\nusage: sb4-game [--settings <file>] [--press <button>@<s>|<button>@f<frame> (button: A B 1 2 + - UP DOWN LEFT RIGHT Z C SPIN)]... [--point <x>,<y>@f<frame>]... [--stick <x>,<y>@f<frame>]... [--hold <button>:<frames>@f<frame>]... [--point2 <x>,<y>@f<frame>]... [--hold2 <button>:<frames>@f<frame>]... [--leave2 f<frame>] [--stage <galaxy>[:<scenario>][@f<main loop frame>]] [--place <x>,<y>,<z>@f<frame>]... [--peek f<frame>]... [--trace-mario <frame>[-<last>]] [--disc <folder with sys and files>] [--nand <dir>] [--mod <folder>]... [--timeout <s>] [--headless] [--mute] [--sound] [--dump-audio <file.wav>] [--scale <0.25-8>] [--vsync] [--dump-frames <dir> [--dump-every <n>] [--dump-from <frame>] [--dump-to <frame>] [--dump-blend <0-1>] [--dump-between <n>]] [--replay <folder|file.dff>] [--vk-validation] [--background] [--frame-log <file.csv>] [--trace-gx <frame>[-<last>]] [--trace-panes <frame>[-<last>]] [--aspect <w:h>] [--window <w>x<h>] [--overlay <off|fps|dev>] [--from-launcher <launcher's process id>] [-v|-vv|-q]");
+            eprintln!("error: {e}\nusage: sb4-game [--settings <file>] [--press <button>@<s>|<button>@f<frame> (button: A B 1 2 + - UP DOWN LEFT RIGHT Z C SPIN)]... [--point <x>,<y>@f<frame>]... [--stick <x>,<y>@f<frame>]... [--hold <button>:<frames>@f<frame>]... [--point2 <x>,<y>@f<frame>]... [--hold2 <button>:<frames>@f<frame>]... [--leave2 f<frame>] [--stage <galaxy>[:<scenario>][@f<main loop frame>]] [--place <x>,<y>,<z>@f<frame>]... [--peek f<frame>]... [--trace-mario <frame>[-<last>]] [--disc <folder with sys and files>] [--nand <dir>] [--mod <folder>]... [--no-mods] [--timeout <s>] [--headless] [--mute] [--sound] [--dump-audio <file.wav>] [--scale <0.25-8>] [--vsync] [--dump-frames <dir> [--dump-every <n>] [--dump-from <frame>] [--dump-to <frame>] [--dump-blend <0-1>] [--dump-between <n>]] [--replay <folder|file.dff>] [--vk-validation] [--background] [--frame-log <file.csv>] [--trace-gx <frame>[-<last>]] [--trace-panes <frame>[-<last>]] [--aspect <w:h>] [--window <w>x<h>] [--overlay <off|fps|dev>] [--from-launcher <launcher's process id>] [-v|-vv|-q]");
             return ExitCode::FAILURE;
         }
     };
@@ -1659,8 +1663,9 @@ fn main() -> ExitCode {
             sb4_code::ENTRY_POINT
         ));
     }
-    // The mods turned on, before the disc's file table is read: `--mod`, else the settings'.
-    let mods = if options.mods.is_empty() {
+    // The mods turned on, before the disc's file table is read: `--mod`, else the settings'
+    // (none with `--no-mods`).
+    let mods = if options.mods.is_empty() && !options.no_mods {
         let dir = sb4_settings::Settings::mods_dir(&settings_file);
         settings
             .game

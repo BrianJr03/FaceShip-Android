@@ -40,6 +40,9 @@ public class GameActivity extends SDLActivity {
     private static final String EXTRA_DRIVER = "driver";
     private static final String SYSTEM_DRIVER = "system";
     private static final String ENV_FLAG = "--android-env";
+    /** Set by the home screen's "Play without mods": this run only, the saved list unchanged. */
+    public static final String EXTRA_NO_MODS = "no_mods";
+    private static final String NO_MODS_FLAG = "--no-mods";
 
     @Override
     protected void onDestroy() {
@@ -70,6 +73,9 @@ public class GameActivity extends SDLActivity {
         String driverChoice = getIntent() == null ? null : getIntent().getStringExtra(EXTRA_DRIVER);
         if (!SYSTEM_DRIVER.equals(driverChoice)) {
             args.addAll(driverArguments(new File(home, DRIVER)));
+        }
+        if (getIntent() != null && getIntent().getBooleanExtra(EXTRA_NO_MODS, false)) {
+            args.add(NO_MODS_FLAG);
         }
         String extra = getIntent() == null ? null : getIntent().getStringExtra(EXTRA_ARGS);
         if (extra != null && !extra.isBlank()) {

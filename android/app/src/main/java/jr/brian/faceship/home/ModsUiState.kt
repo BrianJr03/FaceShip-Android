@@ -53,6 +53,9 @@ sealed interface ModsIntent {
 
     data class Toggle(val name: String) : ModsIntent
 
+    /** Turns [name] off if it is on (safe mode's last mod after a crash). */
+    data class TurnOff(val name: String) : ModsIntent
+
     data class MoveUp(val name: String) : ModsIntent
 
     data class MoveDown(val name: String) : ModsIntent

@@ -34,6 +34,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import jr.brian.faceship.R
+import jr.brian.faceship.safemode.SafeModeEffect
+import jr.brian.faceship.safemode.SafeModeIntent
+import jr.brian.faceship.safemode.SafeModeUiState
+import jr.brian.faceship.safemode.SafeModeViewModel
 import jr.brian.faceship.ui.components.EmptyState
 import jr.brian.faceship.ui.components.FsButton
 import jr.brian.faceship.ui.components.PlayButton
@@ -55,18 +59,32 @@ private const val KEY_MESSAGE = "message"
 private const val KEY_EMPTY = "empty"
 private const val KEY_IMPORT = "import"
 
-/** The home screen wired to [viewModel]: reloads on every resume, such as back from the game. */
+/**
+ * The home screen wired to [viewModel] and [safeMode]: reloads and looks for a crash on every
+ * resume, such as back from the game. Every Play goes through [safeMode], which records the launch.
+ */
 @Composable
 fun HomeRoute(
     viewModel: ModsViewModel,
-    onPlay: () -> Unit,
+    safeMode: SafeModeViewModel,
+    onPlay: (noMods: Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val safeModeState by safeMode.state.collectAsStateWithLifecycle()
     val currentOnPlay by rememberUpdatedState(onPlay)
     LifecycleResumeEffect(viewModel) {
         viewModel.onIntent(ModsIntent.Refresh)
+        safeMode.onIntent(SafeModeIntent.Check)
         onPauseOrDispose { }
+    }
+    LaunchedEffect(safeMode) {
+        safeMode.effects.collect { effect ->
+            when (effect) {
+                is SafeModeEffect.StartGame -> currentOnPlay(effect.noMods)
+                is SafeModeEffect.TurnOffMod -> viewModel.onIntent(ModsIntent.TurnOff(effect.name))
+            }
+        }
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) viewModel.onIntent(ModsIntent.Import(uri.toString()))
@@ -74,7 +92,7 @@ fun HomeRoute(
     LaunchedEffect(viewModel) {
         viewModel.effects.collect { effect ->
             when (effect) {
-                ModsEffect.StartGame -> currentOnPlay()
+                ModsEffect.StartGame -> safeMode.onIntent(SafeModeIntent.Play(noMods = false))
                 ModsEffect.PickZip -> picker.launch(ZIP_TYPES)
             }
         }
@@ -84,12 +102,14 @@ fun HomeRoute(
         onIntent = viewModel::onIntent,
         onImport = { picker.launch(ZIP_TYPES) },
         modifier = modifier,
+        safeMode = safeModeState,
+        onSafeModeIntent = safeMode::onIntent,
     )
 }
 
 /**
- * Play on top (focused first), the setup banner while the game files are missing, the current
- * message, then the mods that are on (in load order), those that are off, and Import.
+ * Play on top (focused first), the setup banner while the game files are missing, the crash
+ * banner after a run that crashed, the current message, then the mods that are on (in load order), those that are off, and Import.
  */
 @Composable
 fun HomeScreen(
@@ -97,11 +117,14 @@ fun HomeScreen(
     onIntent: (ModsIntent) -> Unit,
     onImport: () -> Unit,
     modifier: Modifier = Modifier,
+    safeMode: SafeModeUiState = SafeModeUiState(),
+    onSafeModeIntent: (SafeModeIntent) -> Unit = {},
 ) {
     // Play, or Check again while Play is off: where focus starts and returns.
     val primary = remember { FocusRequester() }
     val listState = rememberLazyListState()
     HomeFocusEffects(state = state, primary = primary, listState = listState)
+    SafeModeEffects(safeMode = safeMode, primary = primary, listState = listState, onIntent = onSafeModeIntent)
     Surface(modifier = modifier.fillMaxSize(), color = FsTheme.colors.background) {
         LazyColumn(
             state = listState,
@@ -129,6 +152,13 @@ fun HomeScreen(
                     )
                 }
             }
+            crashBannerItem(
+                safeMode = safeMode,
+                mods = state.mods,
+                canPlay = state.canPlay,
+                onIntent = onSafeModeIntent,
+                onModsIntent = onIntent,
+            )
             state.message?.let { message ->
                 item(key = KEY_MESSAGE) {
                     MessageBanner(message = message, onIntent = onIntent, modifier = Modifier.selectOnFocus(null, onIntent))

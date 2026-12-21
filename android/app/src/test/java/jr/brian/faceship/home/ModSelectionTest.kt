@@ -28,7 +28,7 @@ class ModSelectionTest {
     fun tearDown() = Dispatchers.resetMain()
 
     private fun TestScope.loaded(repository: FakeModRepository): ModsViewModel =
-        ModsViewModel(repository, FakeGameFiles()).also {
+        ModsViewModel(repository, FakeGameFiles(), FakeSafeModeStore()).also {
             it.onIntent(ModsIntent.Refresh)
             advanceUntilIdle()
         }

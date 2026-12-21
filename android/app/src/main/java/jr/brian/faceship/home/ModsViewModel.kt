@@ -6,6 +6,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import jr.brian.faceship.game.GameFiles
 import jr.brian.faceship.mods.ModRepository
+import jr.brian.faceship.safemode.SafeModeStore
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,6 +27,7 @@ import kotlinx.coroutines.sync.withLock
 class ModsViewModel @Inject constructor(
     private val repository: ModRepository,
     private val gameFiles: GameFiles,
+    private val safeMode: SafeModeStore,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(ModsUiState())
@@ -46,6 +48,7 @@ class ModsViewModel @Inject constructor(
         when (intent) {
             ModsIntent.Refresh -> refresh()
             is ModsIntent.Toggle -> toggle(intent.name)
+            is ModsIntent.TurnOff -> if (intent.name in enabled) save(enabled - intent.name)
             is ModsIntent.MoveUp -> move(intent.name, -1)
             is ModsIntent.MoveDown -> move(intent.name, 1)
             is ModsIntent.Import -> import(intent.uri)
@@ -98,11 +101,14 @@ class ModsViewModel @Inject constructor(
     }
 
     private fun save(next: List<String>) {
+        val turnedOn = next.lastOrNull { it !in enabled }
         enabled = next
         _state.update { it.copy(mods = items()) }
         viewModelScope.launch {
             disk.withLock {
-                repository.setEnabledMods(next).onFailure { error ->
+                repository.setEnabledMods(next).onSuccess {
+                    turnedOn?.let { safeMode.setLastEnabledMod(it) }
+                }.onFailure { error ->
                     load()
                     _state.update {
                         it.copy(mods = items(), message = HomeMessage.SaveFailed(error.reason()))

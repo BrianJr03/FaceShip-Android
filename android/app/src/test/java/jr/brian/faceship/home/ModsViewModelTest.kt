@@ -23,6 +23,7 @@ import org.junit.Test
 class ModsViewModelTest {
 
     private val dispatcher = StandardTestDispatcher()
+    private val safeMode = FakeSafeModeStore()
 
     @Before
     fun setUp() = Dispatchers.setMain(dispatcher)
@@ -33,7 +34,7 @@ class ModsViewModelTest {
     private fun TestScope.loaded(
         repository: FakeModRepository,
         gameFiles: FakeGameFiles = FakeGameFiles(),
-    ): ModsViewModel = ModsViewModel(repository, gameFiles).also {
+    ): ModsViewModel = ModsViewModel(repository, gameFiles, safeMode).also {
         it.onIntent(ModsIntent.Refresh)
         advanceUntilIdle()
     }
