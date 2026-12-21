@@ -18,7 +18,6 @@ import jr.brian.faceship.ui.components.FsButton
 import jr.brian.faceship.ui.components.FsButtonStyle
 import jr.brian.faceship.ui.components.StatusBanner
 import jr.brian.faceship.ui.components.StatusTone
-import jr.brian.faceship.ui.focus.bringIntoViewOnFocus
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
 
@@ -57,7 +56,7 @@ fun SetupChecklist(
                     text = stringResource(R.string.home_setup_check),
                     onClick = onCheckAgain,
                     style = FsButtonStyle.Secondary,
-                    modifier = checkAgainModifier.bringIntoViewOnFocus(),
+                    modifier = checkAgainModifier,
                 )
             }
         },

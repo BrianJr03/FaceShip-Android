@@ -184,7 +184,13 @@ class HomeActivity : ComponentActivity() {
     private fun Showcase() = ShipPlacementProvider {
         val deckState by deck.state.collectAsStateWithLifecycle()
         val toLoadout = { deck.onIntent(DeckIntent.Select(DeckTab.Loadout)) }
-        HomeEffects(viewModel = mods, safeMode = safeMode, onPlay = ::startGame, refreshKey = deckState.tab)
+        HomeEffects(
+            viewModel = mods,
+            safeMode = safeMode,
+            onPlay = ::startGame,
+            onImported = toLoadout,
+            refreshKey = deckState.tab,
+        )
         if (deckShowing) {
             TabShowcase(tab = deckState.tab, onBackToLoadout = toLoadout)
         } else {
@@ -199,6 +205,7 @@ class HomeActivity : ComponentActivity() {
 
     @Composable
     private fun Deck(rail: Boolean = false) {
+        val deckState by deck.state.collectAsStateWithLifecycle()
         ControlDeckRoute(
             deck = deck,
             mods = mods,
@@ -206,7 +213,14 @@ class HomeActivity : ComponentActivity() {
             safeMode = safeMode,
             loadouts = loadouts,
             discover = { modifier ->
-                DiscoverDeckRoute(browse = browse, details = details, onModsIntent = mods::onIntent, modifier = modifier)
+                DiscoverDeckRoute(
+                    browse = browse,
+                    details = details,
+                    onModsIntent = mods::onIntent,
+                    typing = deckState.typing,
+                    onTypingChange = { deck.onIntent(DeckIntent.Typing(it)) },
+                    modifier = modifier,
+                )
             },
             rail = rail,
         )

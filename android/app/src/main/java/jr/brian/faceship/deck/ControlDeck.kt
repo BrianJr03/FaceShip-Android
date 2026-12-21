@@ -90,14 +90,16 @@ fun ControlDeckRoute(
         loadouts = loadoutsState,
         onLoadoutsIntent = loadouts::onIntent,
         rail = rail,
+        typing = deckState.typing,
     )
 }
 
 /**
  * The tabs across the top, the selected tab's panel, and Import and "Play (n mods)" fixed at the
  * bottom end, the same on every tab. Panels scroll inside their own space above that row. While a
- * loadout name is typed the row steps aside, so the field and the whole keyboard fit. Touch only on the bottom screen; as the single screen's
- * [rail] it is narrower and its controls also take gamepad focus.
+ * loadout name or a Discover search is typed ([typing]) the row steps aside, so the field and the
+ * whole keyboard fit. Touch only on the bottom screen; as the single screen's [rail] it is narrower
+ * and its controls also take gamepad focus.
  */
 @Composable
 fun ControlDeck(
@@ -113,7 +115,9 @@ fun ControlDeck(
     loadouts: LoadoutsUiState = LoadoutsUiState(),
     onLoadoutsIntent: (LoadoutsIntent) -> Unit = {},
     rail: Boolean = false,
+    typing: Boolean = false,
 ) {
+    val keyboardOpen = (tab == DeckTab.Loadout && loadouts.naming) || (tab == DeckTab.Discover && typing)
     NebulaBackground(modifier = modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
@@ -135,7 +139,7 @@ fun ControlDeck(
                 onLoadoutsIntent = onLoadoutsIntent,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
-            if (!(tab == DeckTab.Loadout && loadouts.naming)) {
+            if (!keyboardOpen) {
                 DeckActions(mods = mods, onModsIntent = onModsIntent, modifier = Modifier.fillMaxWidth())
             }
         }

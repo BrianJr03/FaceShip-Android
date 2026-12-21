@@ -46,7 +46,6 @@ import jr.brian.faceship.safemode.crashSuggestion
 import jr.brian.faceship.ui.components.FsButton
 import jr.brian.faceship.ui.components.FsButtonStyle
 import jr.brian.faceship.ui.components.NebulaBackground
-import jr.brian.faceship.ui.focus.bringIntoViewOnFocus
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
 import jr.brian.faceship.ui.theme.toneContainer
@@ -178,8 +177,7 @@ private fun CrashCardActions(
                         left = requesters.getOrNull(i - 1) ?: FocusRequester.Cancel
                         right = requesters.getOrNull(i + 1) ?: FocusRequester.Cancel
                     }
-                    .onFocusChanged { if (it.isFocused) focused = i }
-                    .bringIntoViewOnFocus(),
+                    .onFocusChanged { if (it.isFocused) focused = i },
             )
         }
     }

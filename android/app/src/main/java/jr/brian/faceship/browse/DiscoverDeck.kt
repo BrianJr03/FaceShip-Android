@@ -15,10 +15,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -29,10 +26,14 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import jr.brian.faceship.R
+import jr.brian.faceship.deck.ControlDeck
+import jr.brian.faceship.deck.DeckTab
 import jr.brian.faceship.dual.TouchActionButton
 import jr.brian.faceship.home.ModsIntent
+import jr.brian.faceship.home.ModsUiState
 import jr.brian.faceship.mods.GbArchiveFormat
 import jr.brian.faceship.mods.GbCategory
 import jr.brian.faceship.mods.GbFile
@@ -46,15 +47,21 @@ import jr.brian.faceship.ui.components.glassFill
 import jr.brian.faceship.ui.focus.LocalDeckGamepad
 import jr.brian.faceship.ui.focus.deckControl
 import jr.brian.faceship.ui.focus.isBackKey
+import jr.brian.faceship.ui.theme.FsDeckPreviews
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
 
-/** The deck's Discover tab wired to the same [browse] and [details] as the top screen. */
+/**
+ * The deck's Discover tab wired to the same [browse] and [details] as the top screen. Whether its
+ * keyboard is open ([typing]) lives in the deck's state, so the deck can make room for it.
+ */
 @Composable
 fun DiscoverDeckRoute(
     browse: BrowseViewModel,
     details: ModDetailsViewModel,
     onModsIntent: (ModsIntent) -> Unit,
+    typing: Boolean,
+    onTypingChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val browseState by browse.state.collectAsStateWithLifecycle()
@@ -65,16 +72,18 @@ fun DiscoverDeckRoute(
         onBrowseIntent = browse::onIntent,
         onDetailsIntent = details::onIntent,
         onReady = { answerReady(it, detailsState, details::onIntent, onModsIntent) },
+        typing = typing,
+        onTypingChange = onTypingChange,
         modifier = modifier,
     )
 }
 
 /**
- * The search box (its keyboard opens in place of the rest), the list's order, and Install for the
- * mod in focus on the showcase, with its progress and the Turn on offer. The Install card keeps
- * its place at the bottom of the panel and the filters above it scroll, so the card is never cut
- * off by the deck's Import and Play row. Touch only on the bottom screen; in the rail the gamepad
- * reaches it too, and B closes the keyboard.
+ * The search box (while [typing], its keyboard takes the rest of the panel), the list's order and
+ * categories at their full height, then Install for the mod in focus on the showcase, with its
+ * progress and the Turn on offer, in the space left (it scrolls when that is short), so it never
+ * goes under the deck's Import and Play row. Touch only on the bottom screen; in the rail the
+ * gamepad reaches it too, and B closes the keyboard.
  */
 @Composable
 fun DiscoverDeck(
@@ -84,13 +93,14 @@ fun DiscoverDeck(
     onDetailsIntent: (ModDetailsIntent) -> Unit,
     onReady: (ReadyAnswer) -> Unit,
     modifier: Modifier = Modifier,
+    typing: Boolean = false,
+    onTypingChange: (Boolean) -> Unit = {},
 ) {
-    var typing by rememberSaveable { mutableStateOf(false) }
     val searchBox = remember { FocusRequester() }
     val gamepad = LocalDeckGamepad.current
     // In the rail, focus goes back to the box when the keyboard closes under it.
     val closeKeyboard = {
-        typing = false
+        onTypingChange(false)
         if (gamepad) runCatching { searchBox.requestFocus() }
     }
     Column(
@@ -100,12 +110,12 @@ fun DiscoverDeck(
                 if (event.type == KeyEventType.KeyDown) closeKeyboard()
                 true
             },
-        verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.md),
+        verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm),
     ) {
         DeckSearchBox(
             query = browse.query,
             typing = typing,
-            onClick = { typing = !typing },
+            onClick = { onTypingChange(!typing) },
             modifier = Modifier.focusRequester(searchBox),
         )
         if (typing) {
@@ -120,16 +130,12 @@ fun DiscoverDeck(
                 },
             )
         } else {
-            DeckFilters(
-                browse = browse,
-                onIntent = onBrowseIntent,
-                modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
-            )
+            DeckFilters(browse = browse, onIntent = onBrowseIntent)
             DeckInstallCard(
                 state = details,
                 onIntent = onDetailsIntent,
                 onReady = onReady,
-                modifier = Modifier.verticalScroll(rememberScrollState()),
+                modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
             )
         }
     }
@@ -137,7 +143,7 @@ fun DiscoverDeck(
 
 @Composable
 private fun DeckFilters(browse: BrowseUiState, onIntent: (BrowseIntent) -> Unit, modifier: Modifier = Modifier) {
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.md)) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm)) {
         SortChips(state = browse, onIntent = onIntent)
         if (browse.showCategories) {
             CategoryChips(
@@ -282,28 +288,36 @@ private fun DeckCardContent(card: DeckCard, install: InstallStatus, onIntent: (M
     }
 }
 
+/** Name and file beside Install, one line each, so Install shows beside the filters on the deck. */
 @Composable
 private fun DeckReadyToInstall(card: DeckCard.Ready, install: InstallStatus, onIntent: (ModDetailsIntent) -> Unit) {
     val last = install.takeIf { it.fileId == card.file.id } ?: InstallStatus.Idle
     val installed = last is InstallStatus.Installed
     Column(verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm)) {
-        CardTitle(card.details.name)
-        CardText(
-            stringResource(
-                R.string.discover_file_size,
-                card.file.name,
-                Formatter.formatShortFileSize(LocalContext.current, card.file.sizeBytes),
-            ),
-        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(FsTheme.spacing.md),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.xs)) {
+                CardTitle(card.details.name, maxLines = 1)
+                CardText(
+                    stringResource(
+                        R.string.discover_file_size,
+                        card.file.name,
+                        Formatter.formatShortFileSize(LocalContext.current, card.file.sizeBytes),
+                    ),
+                    maxLines = 1,
+                )
+            }
+            TouchActionButton(
+                text = stringResource(if (installed) R.string.details_installed_short else R.string.details_install),
+                onClick = { onIntent(ModDetailsIntent.InstallDeckCard) },
+                enabled = !installed,
+                primary = true,
+                compact = true,
+            )
+        }
         InstallProgress(last)
-        TouchActionButton(
-            text = stringResource(if (installed) R.string.details_installed_short else R.string.details_install),
-            onClick = { onIntent(ModDetailsIntent.InstallDeckCard) },
-            enabled = !installed,
-            primary = true,
-            compact = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
     }
 }
 
@@ -316,16 +330,24 @@ private fun CardWithText(title: String, text: String, warning: Boolean = false) 
 }
 
 @Composable
-private fun CardTitle(text: String) {
-    Text(text = text, style = FsTheme.typography.title, color = FsTheme.colors.textPrimary)
+private fun CardTitle(text: String, maxLines: Int = Int.MAX_VALUE) {
+    Text(
+        text = text,
+        style = FsTheme.typography.title,
+        color = FsTheme.colors.textPrimary,
+        maxLines = maxLines,
+        overflow = TextOverflow.Ellipsis,
+    )
 }
 
 @Composable
-private fun CardText(text: String, warning: Boolean = false) {
+private fun CardText(text: String, warning: Boolean = false, maxLines: Int = Int.MAX_VALUE) {
     Text(
         text = text,
         style = FsTheme.typography.body,
         color = if (warning) FsTheme.colors.warning else FsTheme.colors.textSecondary,
+        maxLines = maxLines,
+        overflow = TextOverflow.Ellipsis,
     )
 }
 
@@ -421,6 +443,70 @@ private fun DiscoverDeckReadyPreview() {
             onDetailsIntent = {},
             onReady = {},
             modifier = Modifier.background(FsTheme.colors.background).padding(FsTheme.spacing.xl),
+        )
+    }
+}
+
+/** The Thor's deck: search, both sort chips, the categories and Install all show at once. */
+@FsDeckPreviews
+@Composable
+private fun DiscoverDeckOnThorPreview() {
+    FsTheme {
+        val mod = previewMod(
+            id = 1,
+            name = stringResource(R.string.preview_mod_name),
+            author = stringResource(R.string.preview_gb_author),
+            category = stringResource(R.string.preview_gb_category),
+        )
+        val file = previewFile(1, stringResource(R.string.preview_gb_file_zip), GbArchiveFormat.ZIP)
+        ControlDeck(
+            tab = DeckTab.Discover,
+            mods = ModsUiState(loading = false),
+            onSelectTab = {},
+            onModsIntent = {},
+            discover = { modifier ->
+                DiscoverDeck(
+                    browse = BrowseUiState(
+                        status = BrowseStatus.Ready,
+                        categories = listOf(
+                            GbCategory(1, stringResource(R.string.preview_gb_category_files), 25),
+                            GbCategory(2, stringResource(R.string.preview_gb_category_maps), 18),
+                            GbCategory(3, stringResource(R.string.preview_gb_category_skins), 6),
+                        ),
+                    ),
+                    details = ModDetailsUiState(focused = mod, focusedDetails = previewDetails(mod, file)),
+                    onBrowseIntent = {},
+                    onDetailsIntent = {},
+                    onReady = {},
+                    modifier = modifier,
+                )
+            },
+        )
+    }
+}
+
+/** Typing on the Thor's deck: Import and Play step aside so the field and every key fit. */
+@FsDeckPreviews
+@Composable
+private fun DiscoverDeckTypingOnThorPreview() {
+    FsTheme {
+        ControlDeck(
+            tab = DeckTab.Discover,
+            mods = ModsUiState(loading = false),
+            onSelectTab = {},
+            onModsIntent = {},
+            typing = true,
+            discover = { modifier ->
+                DiscoverDeck(
+                    browse = BrowseUiState(status = BrowseStatus.Ready, query = stringResource(R.string.preview_gb_query)),
+                    details = ModDetailsUiState(),
+                    onBrowseIntent = {},
+                    onDetailsIntent = {},
+                    onReady = {},
+                    typing = true,
+                    modifier = modifier,
+                )
+            },
         )
     }
 }

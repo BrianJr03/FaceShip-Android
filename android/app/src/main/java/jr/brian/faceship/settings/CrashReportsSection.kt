@@ -26,7 +26,6 @@ import jr.brian.faceship.ui.components.FsButton
 import jr.brian.faceship.ui.components.FsButtonStyle
 import jr.brian.faceship.ui.components.FsFocusRow
 import jr.brian.faceship.ui.components.FsRowText
-import jr.brian.faceship.ui.focus.bringIntoViewOnFocus
 import jr.brian.faceship.ui.theme.FsTheme
 import kotlinx.coroutines.flow.Flow
 
@@ -91,13 +90,11 @@ private fun CrashReportRow(report: CrashReportFile, confirming: Boolean, onShare
             text = stringResource(R.string.settings_crash_share),
             onClick = onShare,
             style = FsButtonStyle.Secondary,
-            modifier = Modifier.bringIntoViewOnFocus(),
         )
         FsButton(
             text = stringResource(if (confirming) R.string.settings_crash_confirm_delete else R.string.settings_crash_delete),
             onClick = onDelete,
             style = FsButtonStyle.Secondary,
-            modifier = Modifier.bringIntoViewOnFocus(),
         )
     }
 }

@@ -132,4 +132,7 @@ sealed interface ModsEffect {
     data object StartGame : ModsEffect
 
     data object PickZip : ModsEffect
+
+    /** An import made mods: the deck goes to Loadout, where they and the Installed message show. */
+    data object Imported : ModsEffect
 }

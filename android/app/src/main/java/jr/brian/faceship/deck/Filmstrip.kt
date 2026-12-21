@@ -42,6 +42,7 @@ import jr.brian.faceship.ui.components.FsFill
 import jr.brian.faceship.ui.components.fsFill
 import jr.brian.faceship.ui.components.glassFill
 import jr.brian.faceship.ui.focus.focusControl
+import jr.brian.faceship.ui.focus.focusEdgeRoom
 import jr.brian.faceship.ui.focus.fsFocusIndication
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
@@ -79,7 +80,7 @@ fun Filmstrip(
             runCatching { requesters[selected]?.requestFocus() }
         }
     }
-    val ring = FsTheme.focus.ringGap + FsTheme.focus.ringWidth + FsTheme.spacing.sm
+    val ring = focusEdgeRoom()
     LazyRow(
         state = listState,
         horizontalArrangement = Arrangement.spacedBy(FsTheme.spacing.lg),

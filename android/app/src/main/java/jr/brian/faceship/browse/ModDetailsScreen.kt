@@ -43,7 +43,9 @@ import jr.brian.faceship.mods.GbModDetails
 import jr.brian.faceship.mods.GbScreenshot
 import jr.brian.faceship.ui.components.NebulaBackground
 import jr.brian.faceship.ui.focus.bringIntoViewOnFocus
+import jr.brian.faceship.ui.focus.focusEdgeRoom
 import jr.brian.faceship.ui.focus.fsFocusIndication
+import jr.brian.faceship.ui.focus.fsScreenPadding
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
 import kotlinx.coroutines.launch
@@ -84,7 +86,7 @@ fun ModDetailsScreen(
     NebulaBackground(modifier = modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
-            contentPadding = screenPadding(),
+            contentPadding = fsScreenPadding(),
             verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm),
             modifier = Modifier
                 .fillMaxSize()
@@ -187,7 +189,10 @@ private fun LazyListScope.screenshots(shots: List<GbScreenshot>) {
     item(key = KEY_SHOTS) {
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(FsTheme.spacing.md),
-            contentPadding = PaddingValues(FsTheme.focus.ringGap + FsTheme.focus.ringWidth),
+            contentPadding = PaddingValues(
+                horizontal = focusEdgeRoom(),
+                vertical = FsTheme.focus.ringGap + FsTheme.focus.ringWidth,
+            ),
         ) {
             itemsIndexed(shots, key = { index, shot -> "$index:${shot.smallUrl}" }) { index, shot ->
                 Screenshot(shot = shot, index = index, count = shots.size)

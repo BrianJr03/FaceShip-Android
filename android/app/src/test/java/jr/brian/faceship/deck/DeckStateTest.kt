@@ -5,7 +5,9 @@ import androidx.lifecycle.SavedStateHandle
 import jr.brian.faceship.home.ModItem
 import jr.brian.faceship.home.ModsUiState
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DeckStateTest {
@@ -29,6 +31,19 @@ class DeckStateTest {
         val settings = DeckUiState().reduce(DeckIntent.Previous)
         assertEquals(DeckTab.Settings, settings.tab)
         assertEquals(DeckTab.Discover, settings.reduce(DeckIntent.Previous).tab)
+    }
+
+    @Test
+    fun theKeyboardOpensOnlyOnDiscoverAndClosesWithATabChange() {
+        val discover = DeckUiState(tab = DeckTab.Discover)
+        val typing = discover.reduce(DeckIntent.Typing(true))
+        assertTrue(typing.typing)
+        assertFalse(DeckUiState().reduce(DeckIntent.Typing(true)).typing)
+        assertFalse(typing.reduce(DeckIntent.Typing(false)).typing)
+        assertFalse(typing.reduce(DeckIntent.Next).typing)
+        assertFalse(typing.reduce(DeckIntent.Previous).typing)
+        assertFalse(typing.reduce(DeckIntent.Select(DeckTab.Loadout)).typing)
+        assertTrue(typing.reduce(DeckIntent.Select(DeckTab.Discover)).typing)
     }
 
     @Test

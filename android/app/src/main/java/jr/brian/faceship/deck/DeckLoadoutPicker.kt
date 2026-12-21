@@ -40,7 +40,6 @@ import jr.brian.faceship.ui.components.FsButton
 import jr.brian.faceship.ui.components.FsButtonStyle
 import jr.brian.faceship.ui.components.FsFocusRow
 import jr.brian.faceship.ui.components.FsIconButton
-import jr.brian.faceship.ui.focus.bringIntoViewOnFocus
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
 
@@ -179,7 +178,6 @@ private fun LoadoutPickerRow(
                 text = stringResource(R.string.loadout_save_new),
                 onClick = onSaveNew,
                 style = FsButtonStyle.Secondary,
-                modifier = Modifier.bringIntoViewOnFocus(),
             )
         }
         if (maxWidth < RailMinWidth) {
@@ -282,13 +280,11 @@ private fun LoadoutRow(
             icon = painterResource(R.drawable.ic_edit),
             contentDescription = stringResource(R.string.loadout_rename_action, loadout.name),
             onClick = onRename,
-            modifier = Modifier.bringIntoViewOnFocus(),
         )
         FsIconButton(
             icon = painterResource(R.drawable.ic_delete),
             contentDescription = stringResource(R.string.loadout_delete_action, loadout.name),
             onClick = onDelete,
-            modifier = Modifier.bringIntoViewOnFocus(),
         )
     }
 }
@@ -307,12 +303,10 @@ private fun LoadoutDeleteRow(name: String, onDelete: () -> Unit, onCancel: () ->
             text = stringResource(R.string.loadout_cancel),
             onClick = onCancel,
             style = FsButtonStyle.Secondary,
-            modifier = Modifier.bringIntoViewOnFocus(),
         )
         FsButton(
             text = stringResource(R.string.loadout_delete),
             onClick = onDelete,
-            modifier = Modifier.bringIntoViewOnFocus(),
         )
     }
 }
@@ -324,7 +318,6 @@ private fun LoadoutNoticeRow(text: String, onDismiss: () -> Unit, modifier: Modi
             text = stringResource(R.string.action_ok),
             onClick = onDismiss,
             style = FsButtonStyle.Secondary,
-            modifier = Modifier.bringIntoViewOnFocus(),
         )
     }
 }

@@ -35,7 +35,6 @@ import jr.brian.faceship.ui.components.FsButton
 import jr.brian.faceship.ui.components.FsButtonStyle
 import jr.brian.faceship.ui.components.NebulaBackground
 import jr.brian.faceship.ui.components.PlayButton
-import jr.brian.faceship.ui.focus.bringIntoViewOnFocus
 import jr.brian.faceship.ui.theme.FsBesideRailPreviews
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
@@ -190,7 +189,6 @@ private fun HeroActions(
             onPlay = { onIntent(ModsIntent.Play) },
             enabled = state.gameFilesPresent,
             modifier = Modifier
-                .bringIntoViewOnFocus()
                 .then(if (state.gameFilesPresent) Modifier.focusRequester(playFocus) else Modifier),
         )
         if (mod != null) {
@@ -198,7 +196,6 @@ private fun HeroActions(
                 text = stringResource(if (mod.enabled) R.string.loadout_turn_off else R.string.loadout_turn_on),
                 onClick = { onIntent(ModsIntent.Toggle(mod.name)) },
                 style = FsButtonStyle.Secondary,
-                modifier = Modifier.bringIntoViewOnFocus(),
             )
         }
     }

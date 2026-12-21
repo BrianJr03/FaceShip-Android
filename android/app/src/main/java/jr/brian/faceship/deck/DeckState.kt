@@ -12,8 +12,12 @@ enum class DeckTab(@param:StringRes val labelRes: Int) {
     Settings(R.string.deck_tab_settings),
 }
 
+/**
+ * The selected [tab], and whether Discover's search keyboard is open ([typing]), when the deck's
+ * Import and Play row steps aside so the field and every key fit.
+ */
 @Immutable
-data class DeckUiState(val tab: DeckTab = DeckTab.Loadout)
+data class DeckUiState(val tab: DeckTab = DeckTab.Loadout, val typing: Boolean = false)
 
 sealed interface DeckIntent {
     data class Select(val tab: DeckTab) : DeckIntent
@@ -23,12 +27,16 @@ sealed interface DeckIntent {
 
     /** L1: the previous tab, wrapping from the first to the last. */
     data object Previous : DeckIntent
+
+    /** Discover's search keyboard opened or closed. */
+    data class Typing(val on: Boolean) : DeckIntent
 }
 
 fun DeckUiState.reduce(intent: DeckIntent): DeckUiState = when (intent) {
-    is DeckIntent.Select -> copy(tab = intent.tab)
-    DeckIntent.Next -> copy(tab = tab.step(1))
-    DeckIntent.Previous -> copy(tab = tab.step(-1))
+    is DeckIntent.Select -> copy(tab = intent.tab, typing = typing && intent.tab == tab)
+    DeckIntent.Next -> copy(tab = tab.step(1), typing = false)
+    DeckIntent.Previous -> copy(tab = tab.step(-1), typing = false)
+    is DeckIntent.Typing -> copy(typing = intent.on && tab == DeckTab.Discover)
 }
 
 private fun DeckTab.step(by: Int): DeckTab {

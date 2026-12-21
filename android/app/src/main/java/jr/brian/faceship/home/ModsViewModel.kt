@@ -235,7 +235,17 @@ class ModsViewModel @Inject constructor(
                     },
                     onFailure = { HomeMessage.ImportFailed(it.reason()) },
                 )
-                _state.update { it.copy(importing = false, mods = items(), carrying = carried, message = message) }
+                val first = (message as? HomeMessage.Installed)?.mods?.firstOrNull()
+                _state.update {
+                    it.copy(
+                        importing = false,
+                        mods = items(),
+                        carrying = carried,
+                        message = message,
+                        selectedMod = first ?: it.selectedMod,
+                    )
+                }
+                if (first != null) _effects.send(ModsEffect.Imported)
             }
         }
     }

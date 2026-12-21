@@ -31,8 +31,8 @@ import jr.brian.faceship.mods.GbCategory
 import jr.brian.faceship.ui.components.FsFill
 import jr.brian.faceship.ui.components.fsFill
 import jr.brian.faceship.ui.focus.LocalDeckGamepad
-import jr.brian.faceship.ui.focus.bringIntoViewOnFocus
 import jr.brian.faceship.ui.focus.focusControl
+import jr.brian.faceship.ui.focus.focusEdgeRoom
 import jr.brian.faceship.ui.focus.fsFocusIndication
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
@@ -58,7 +58,7 @@ fun CategoryChips(
             .fillMaxWidth()
             .semantics { contentDescription = label }
             .horizontalScroll(rememberScrollState())
-            .padding(ringRoom),
+            .padding(horizontal = focusEdgeRoom(), vertical = ringRoom),
         horizontalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm),
     ) {
         categories.forEach { category ->
@@ -91,7 +91,6 @@ internal fun FilterChip(
     }
     val focus = if (gamepad) {
         Modifier
-            .bringIntoViewOnFocus()
             .fsFocusIndication(source, FsTheme.shapes.pill, FsTheme.focus.scaleControl)
             .focusControl(onActivate = onClick, interactionSource = source)
     } else {

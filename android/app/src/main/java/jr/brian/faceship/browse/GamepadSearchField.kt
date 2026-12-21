@@ -41,6 +41,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import jr.brian.faceship.R
 import jr.brian.faceship.ui.components.FsIconButton
+import jr.brian.faceship.ui.focus.bringIntoViewOnFocus
 import jr.brian.faceship.ui.focus.focusControl
 import jr.brian.faceship.ui.focus.fsFocusIndication
 import jr.brian.faceship.ui.theme.FsPreviews
@@ -150,6 +151,7 @@ private fun SearchBox(
             modifier = Modifier
                 .fillMaxWidth()
                 .focusRequester(fieldRequester)
+                .bringIntoViewOnFocus()
                 // Reachable only while editing, so the D-pad never gets stuck moving the cursor.
                 .focusProperties { canFocus = editing }
                 .onFocusChanged {

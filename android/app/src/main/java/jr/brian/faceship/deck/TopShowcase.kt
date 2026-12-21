@@ -28,6 +28,7 @@ import jr.brian.faceship.settings.SettingsIntent
 import jr.brian.faceship.settings.SettingsList
 import jr.brian.faceship.settings.SettingsUiState
 import jr.brian.faceship.ui.components.NebulaBackground
+import jr.brian.faceship.ui.focus.listEndMargin
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
 import kotlinx.coroutines.flow.Flow
@@ -94,7 +95,12 @@ fun SettingsShowcase(
                 state = state,
                 onIntent = onIntent,
                 firstRow = first,
-                contentPadding = PaddingValues(FsTheme.spacing.xl),
+                contentPadding = PaddingValues(
+                    start = FsTheme.spacing.xl,
+                    top = FsTheme.spacing.xl,
+                    end = FsTheme.spacing.xl,
+                    bottom = listEndMargin(),
+                ),
                 modifier = Modifier.fillMaxWidth(),
             )
         }

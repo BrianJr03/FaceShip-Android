@@ -14,6 +14,12 @@ class FocusClearanceTest {
     }
 
     @Test
+    fun `side room grows both ends of a tile in a row`() {
+        val rect = focusClearance(Size(200f, 120f), above = 30f, below = 90f, side = 14f)
+        assertEquals(Rect(left = -14f, top = -30f, right = 214f, bottom = 210f), rect)
+    }
+
+    @Test
     fun `no clearance asks for the bare bounds`() {
         val rect = focusClearance(Size(400f, 120f), 0f, 0f)
         assertEquals(0f, rect.top, 0f)

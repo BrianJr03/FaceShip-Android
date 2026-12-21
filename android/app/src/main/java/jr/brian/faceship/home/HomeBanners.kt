@@ -19,7 +19,6 @@ import jr.brian.faceship.ui.components.FsButton
 import jr.brian.faceship.ui.components.FsButtonStyle
 import jr.brian.faceship.ui.components.StatusBanner
 import jr.brian.faceship.ui.components.StatusTone
-import jr.brian.faceship.ui.focus.bringIntoViewOnFocus
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
 
@@ -124,14 +123,13 @@ private fun MessageBannerContent(
                 FsButton(
                     text = primary.first,
                     onClick = primary.second,
-                    modifier = Modifier.focusRequester(focus).bringIntoViewOnFocus(),
+                    modifier = Modifier.focusRequester(focus),
                 )
                 if (secondary != null) {
                     FsButton(
                         text = secondary.first,
                         onClick = secondary.second,
                         style = FsButtonStyle.Secondary,
-                        modifier = Modifier.bringIntoViewOnFocus(),
                     )
                 }
             }

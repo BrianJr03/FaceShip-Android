@@ -24,7 +24,6 @@ import jr.brian.faceship.mods.GbFileBlocker
 import jr.brian.faceship.ui.components.FsButton
 import jr.brian.faceship.ui.components.FsButtonStyle
 import jr.brian.faceship.ui.components.FsCard
-import jr.brian.faceship.ui.focus.bringIntoViewOnFocus
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
 
@@ -68,7 +67,7 @@ fun GbFileRow(
                     install = install,
                     onIntent = onIntent,
                     fileId = file.id,
-                    modifier = (buttonFocus?.let { Modifier.focusRequester(it) } ?: Modifier).bringIntoViewOnFocus(),
+                    modifier = buttonFocus?.let { Modifier.focusRequester(it) } ?: Modifier,
                 )
             }
         }

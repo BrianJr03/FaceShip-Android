@@ -48,8 +48,7 @@ fun Modifier.deckControl(
             )
     }
     val source = remember { MutableInteractionSource() }
-    bringIntoViewOnFocus()
-        .fsFocusIndication(source, shape, FsTheme.focus.scaleRow)
+    fsFocusIndication(source, shape, FsTheme.focus.scaleRow)
         .clip(shape)
         .focusControl(onActivate = { if (enabled) onActivate() }, interactionSource = source)
         // focusControl owns focus; the clickable is for touch only.

@@ -1,14 +1,8 @@
 package jr.brian.faceship.deck
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.calculateEndPadding
-import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -29,7 +23,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import jr.brian.faceship.R
@@ -48,6 +41,7 @@ import jr.brian.faceship.safemode.SafeModeUiState
 import jr.brian.faceship.safemode.SafeModeViewModel
 import jr.brian.faceship.safemode.crashSuggestion
 import jr.brian.faceship.ui.components.NebulaBackground
+import jr.brian.faceship.ui.focus.fsScreenPadding
 import jr.brian.faceship.ui.theme.FsBesideRailPreviews
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
@@ -106,7 +100,7 @@ fun LoadoutShowcase(
     NebulaBackground(planet = true, modifier = modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
-            contentPadding = screenPadding(),
+            contentPadding = fsScreenPadding(),
             verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.lg),
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
@@ -211,20 +205,6 @@ private fun LoadoutFocusEffects(state: ModsUiState, primary: FocusRequester, lis
             }
         }
     }
-}
-
-/** The safe drawing insets plus the screen margin, so the list scrolls under the system bars. */
-@Composable
-private fun screenPadding(): PaddingValues {
-    val insets = WindowInsets.safeDrawing.asPaddingValues()
-    val direction = LocalLayoutDirection.current
-    val margin = FsTheme.spacing.xl
-    return PaddingValues(
-        start = insets.calculateStartPadding(direction) + margin,
-        top = insets.calculateTopPadding() + margin,
-        end = insets.calculateEndPadding(direction) + margin,
-        bottom = insets.calculateBottomPadding() + margin,
-    )
 }
 
 @Composable

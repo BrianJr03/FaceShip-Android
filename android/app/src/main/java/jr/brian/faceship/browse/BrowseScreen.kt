@@ -2,16 +2,10 @@ package jr.brian.faceship.browse
 
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.calculateEndPadding
-import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridItemScope
@@ -33,7 +27,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
@@ -48,6 +41,7 @@ import jr.brian.faceship.ui.components.NebulaBackground
 import jr.brian.faceship.ui.components.StatusBanner
 import jr.brian.faceship.ui.components.StatusTone
 import jr.brian.faceship.ui.focus.bringIntoViewOnFocus
+import jr.brian.faceship.ui.focus.fsScreenPadding
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -102,7 +96,7 @@ fun BrowseScreen(
         LazyVerticalGrid(
             columns = GridCells.Adaptive(FsTheme.spacing.xxxl * CARD_WIDTH_STEPS),
             state = gridState,
-            contentPadding = screenPadding(),
+            contentPadding = fsScreenPadding(),
             horizontalArrangement = Arrangement.spacedBy(FsTheme.spacing.md),
             verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.md),
             modifier = Modifier.fillMaxSize(),
@@ -303,7 +297,7 @@ fun ProblemState(problem: BrowseProblem, onRetry: () -> Unit, modifier: Modifier
             FsButton(
                 text = stringResource(R.string.action_try_again),
                 onClick = onRetry,
-                modifier = Modifier.focusRequester(retryFocus).bringIntoViewOnFocus(),
+                modifier = Modifier.focusRequester(retryFocus),
             )
         },
     )
@@ -324,7 +318,6 @@ private fun ResultsFooter(state: BrowseUiState, onIntent: (BrowseIntent) -> Unit
                     text = stringResource(R.string.action_try_again),
                     onClick = { onIntent(BrowseIntent.Retry) },
                     style = FsButtonStyle.Secondary,
-                    modifier = Modifier.bringIntoViewOnFocus(),
                 )
             },
         )
@@ -350,20 +343,6 @@ fun LoadingRow(text: String, modifier: Modifier = Modifier) {
         CircularProgressIndicator(color = FsTheme.colors.accent, strokeWidth = FsTheme.focus.ringWidth)
         Text(text = text, style = FsTheme.typography.body, color = FsTheme.colors.textSecondary)
     }
-}
-
-/** The safe drawing insets plus the screen margin, so the grid scrolls under the system bars. */
-@Composable
-internal fun screenPadding(): PaddingValues {
-    val insets = WindowInsets.safeDrawing.asPaddingValues()
-    val direction = LocalLayoutDirection.current
-    val margin = FsTheme.spacing.xl
-    return PaddingValues(
-        start = insets.calculateStartPadding(direction) + margin,
-        top = insets.calculateTopPadding() + margin,
-        end = insets.calculateEndPadding(direction) + margin,
-        bottom = insets.calculateBottomPadding() + margin,
-    )
 }
 
 @FsPreviews

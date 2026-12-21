@@ -102,7 +102,6 @@ fun LoadoutNameEditor(
                 text = stringResource(R.string.loadout_cancel),
                 onClick = onCancel,
                 style = FsButtonStyle.Secondary,
-                modifier = Modifier.bringIntoViewOnFocus(),
             )
         }
         notice?.let {
@@ -153,7 +152,6 @@ private fun LoadoutNameField(
     Box(
         modifier = modifier
             .heightIn(min = FsTheme.focus.minTarget)
-            .bringIntoViewOnFocus()
             .fsFocusIndication(source, shape, FsTheme.focus.scaleRow)
             .clip(shape)
             .background(colors.surfaceHigh)
@@ -180,6 +178,7 @@ private fun LoadoutNameField(
             modifier = Modifier
                 .fillMaxWidth()
                 .focusRequester(field)
+                .bringIntoViewOnFocus()
                 // Reachable only while editing, so the D-pad never gets stuck moving the cursor.
                 .focusProperties { canFocus = editing }
                 .onFocusChanged {

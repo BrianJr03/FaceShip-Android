@@ -149,6 +149,35 @@ class ModsViewModelTest {
     }
 
     @Test
+    fun `an import that made mods selects the first and sends the deck to Loadout`() = runTest(dispatcher) {
+        val repo = FakeModRepository(listOf("a"), enabled = listOf("a"))
+        repo.installResult = Result.success(listOf("new"))
+        val vm = loaded(repo)
+        val effect = async { vm.effects.first() }
+
+        vm.onIntent(ModsIntent.Import("content://picked"))
+        advanceUntilIdle()
+
+        assertEquals("new", vm.state.value.selectedMod)
+        assertEquals(ModsEffect.Imported, effect.await())
+    }
+
+    @Test
+    fun `a failed import stays where it is`() = runTest(dispatcher) {
+        val repo = FakeModRepository(listOf("a"), enabled = listOf("a"))
+        repo.installResult = Result.failure(IllegalStateException("not a zip"))
+        val vm = loaded(repo)
+        val effects = mutableListOf<ModsEffect>()
+        backgroundScope.launch { vm.effects.collect { effects += it } }
+
+        vm.onIntent(ModsIntent.Import("content://picked"))
+        advanceUntilIdle()
+
+        assertNull(vm.state.value.selectedMod)
+        assertTrue(effects.isEmpty())
+    }
+
+    @Test
     fun `a failed import shows the reason`() = runTest(dispatcher) {
         val repo = FakeModRepository()
         repo.installResult = Result.failure(ModBridgeException("not a zip"))

@@ -4,12 +4,17 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -30,6 +35,8 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.util.lerp
@@ -90,9 +97,11 @@ fun animateFocusFill(focused: Boolean, rest: Color, focusedColor: Color): State<
 
 /**
  * Scrolls the control into view when D-pad focus lands on it inside a scrolling container, and
- * again whenever [key] changes while it has focus (a row that moved in its list). It asks for
- * room above and below it too (the safe drawing insets plus the screen margin), so the focus
- * ring, the scale lift and its card's edge stay clear of the system bars at either end of a list.
+ * again whenever [key] changes while it has focus (a row that moved in its list). It asks for the
+ * same room around it that [fsScreenPadding] leaves at a list's ends (the safe drawing insets plus
+ * the screen margin, more below), and [focusEdgeRoom] at the sides of a row, so the focus ring,
+ * the scale lift and its card's edge stay clear of the system bars at either end of a list.
+ * [focusControl] applies it, so every gamepad control has it.
  */
 fun Modifier.bringIntoViewOnFocus(key: Any? = null): Modifier = composed {
     val requester = remember { BringIntoViewRequester() }
@@ -100,17 +109,48 @@ fun Modifier.bringIntoViewOnFocus(key: Any? = null): Modifier = composed {
     var size by remember { mutableStateOf(IntSize.Zero) }
     val density = LocalDensity.current
     val insets = WindowInsets.safeDrawing
-    val margin = with(density) { FsTheme.spacing.xl.toPx() }
-    val above = insets.getTop(density) + margin
-    val below = insets.getBottom(density) + margin
+    val spacing = FsTheme.spacing
+    val above = insets.getTop(density) + with(density) { spacing.xl.toPx() }
+    val below = insets.getBottom(density) + with(density) { listEndMargin().toPx() }
+    val side = with(density) { focusEdgeRoom().toPx() }
     LaunchedEffect(focused, key) {
-        if (focused) requester.bringIntoView(focusClearance(size.toSize(), above, below))
+        if (focused) requester.bringIntoView(focusClearance(size.toSize(), above, below, side))
     }
     bringIntoViewRequester(requester)
         .onSizeChanged { size = it }
         .onFocusChanged { focused = it.hasFocus }
 }
 
-/** The control's bounds ([size]) grown by [above] and [below], in its own coordinates. */
-internal fun focusClearance(size: Size, above: Float, below: Float): Rect =
-    Rect(left = 0f, top = -above, right = size.width, bottom = size.height + below)
+/**
+ * Room at the start and end of a horizontal row of focusable tiles or chips: the focus ring plus
+ * the scale lift, so the first and last ones are never clipped by the row.
+ */
+@Composable
+@ReadOnlyComposable
+fun focusEdgeRoom(): Dp = FsTheme.focus.ringGap + FsTheme.focus.ringWidth + FsTheme.spacing.sm
+
+/** The margin after a list's last item, a bit more than at the top so it never sits on the edge. */
+@Composable
+@ReadOnlyComposable
+fun listEndMargin(): Dp = FsTheme.spacing.xxxl
+
+/**
+ * Content padding for a full-screen scrolling list: the safe drawing insets plus the screen margin
+ * ([listEndMargin] at the bottom), the same room [bringIntoViewOnFocus] asks for.
+ */
+@Composable
+fun fsScreenPadding(): PaddingValues {
+    val insets = WindowInsets.safeDrawing.asPaddingValues()
+    val direction = LocalLayoutDirection.current
+    val margin = FsTheme.spacing.xl
+    return PaddingValues(
+        start = insets.calculateStartPadding(direction) + margin,
+        top = insets.calculateTopPadding() + margin,
+        end = insets.calculateEndPadding(direction) + margin,
+        bottom = insets.calculateBottomPadding() + listEndMargin(),
+    )
+}
+
+/** The control's bounds ([size]) grown by [above], [below] and [side], in its own coordinates. */
+internal fun focusClearance(size: Size, above: Float, below: Float, side: Float = 0f): Rect =
+    Rect(left = 0f - side, top = 0f - above, right = size.width + side, bottom = size.height + below)

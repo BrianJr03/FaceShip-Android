@@ -36,7 +36,6 @@ import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import jr.brian.faceship.R
 import jr.brian.faceship.ui.focus.animateFocusFill
-import jr.brian.faceship.ui.focus.bringIntoViewOnFocus
 import jr.brian.faceship.ui.focus.focusControl
 import jr.brian.faceship.ui.focus.fsFocusIndication
 import jr.brian.faceship.ui.theme.FsPreviews
@@ -87,7 +86,6 @@ fun FsFocusRow(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = FsTheme.focus.minTarget)
-            .bringIntoViewOnFocus()
             .fsFocusIndication(source, shape, FsTheme.focus.scaleRow)
             .clip(shape)
             .background(fill)
