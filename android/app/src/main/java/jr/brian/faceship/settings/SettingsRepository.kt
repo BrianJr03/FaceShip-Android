@@ -1,6 +1,8 @@
 package jr.brian.faceship.settings
 
+import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
+import jr.brian.faceship.R
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -28,12 +30,25 @@ enum class DriverChoice(val key: String) {
     }
 }
 
+/** How big the ship (or planet) draws on the top screen; [key] is what the preferences store. */
+enum class ShipSize(val key: String, @param:StringRes val labelRes: Int) {
+    Small("small", R.string.settings_ship_size_small),
+    Medium("medium", R.string.settings_ship_size_medium),
+    Large("large", R.string.settings_ship_size_large),
+    ;
+
+    companion object {
+        fun fromKey(key: String?): ShipSize = entries.firstOrNull { it.key == key } ?: Large
+    }
+}
+
 /** The player's app settings. Defaults apply until a value is saved. */
 @Immutable
 data class AppSettings(
     val animateStars: Boolean = true,
     /** Null: the ship's own corner. */
     val shipPosition: ShipPosition? = null,
+    val shipSize: ShipSize = ShipSize.Large,
     val driver: DriverChoice = DriverChoice.Package,
     /** False keeps the bottom screen off on a dual-screen device: one-screen layouts at home and in game. */
     val useSecondScreen: Boolean = true,
@@ -48,6 +63,8 @@ interface SettingsRepository {
 
     /** Saves [position] (clamped on screen), or forgets it with null. */
     suspend fun setShipPosition(position: ShipPosition?): Result<Unit>
+
+    suspend fun setShipSize(size: ShipSize): Result<Unit>
 
     suspend fun setDriver(choice: DriverChoice): Result<Unit>
 

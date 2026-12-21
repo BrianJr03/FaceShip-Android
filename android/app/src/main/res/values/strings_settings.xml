@@ -6,7 +6,7 @@
     <string name="settings_use_second_screen_title">Use the second screen</string>
     <string name="settings_use_second_screen_description">The deck and run info on the bottom screen. Off keeps everything on the top screen and leaves the bottom one free</string>
     <string name="settings_section_appearance">Appearance</string>
-    <!-- Marks the chosen driver or theme. -->
+    <!-- Marks the chosen driver, theme or ship size. -->
     <string name="settings_in_use">In use</string>
     <string name="settings_theme_title">Theme</string>
     <string name="settings_theme_observatory">Observatory</string>
@@ -20,6 +20,10 @@
     <string name="settings_animate_stars_title">Animate background stars</string>
     <string name="settings_animate_stars_description">Stars twinkle and slowly drift behind every screen</string>
     <string name="settings_animate_stars_reduced">Stars stay still while system animations are off</string>
+    <string name="settings_ship_size_title">Ship size</string>
+    <string name="settings_ship_size_small">Small</string>
+    <string name="settings_ship_size_medium">Medium</string>
+    <string name="settings_ship_size_large">Large</string>
     <string name="settings_reset_ship_title">Reset ship position</string>
     <string name="settings_reset_ship_description">Drag the ship anywhere on the top screen; this puts it back in the corner</string>
 

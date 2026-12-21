@@ -31,6 +31,7 @@ enum class SettingsNotice(@param:StringRes val messageRes: Int) {
 data class SettingsUiState(
     val animateStars: Boolean = AppSettings().animateStars,
     val shipPosition: ShipPosition? = AppSettings().shipPosition,
+    val shipSize: ShipSize = AppSettings().shipSize,
     val driver: DriverChoice = AppSettings().driver,
     val useSecondScreen: Boolean = AppSettings().useSecondScreen,
     val theme: ThemeChoice = AppSettings().theme,
@@ -63,6 +64,8 @@ sealed interface SettingsIntent {
     data class MoveShip(val x: Float, val y: Float) : SettingsIntent
 
     data object ResetShipPosition : SettingsIntent
+
+    data class SetShipSize(val size: ShipSize) : SettingsIntent
 
     /** Looks at the game's files again (the player may have copied some in). */
     data object Refresh : SettingsIntent
@@ -129,6 +132,7 @@ class SettingsViewModel @Inject constructor(
         SettingsUiState(
             animateStars = settings.animateStars,
             shipPosition = settings.shipPosition,
+            shipSize = settings.shipSize,
             driver = settings.driver,
             useSecondScreen = settings.useSecondScreen,
             theme = settings.theme,
@@ -154,6 +158,7 @@ class SettingsViewModel @Inject constructor(
                 viewModelScope.launch { repository.setShipPosition(position) }
             }
             SettingsIntent.ResetShipPosition -> viewModelScope.launch { repository.setShipPosition(null) }
+            is SettingsIntent.SetShipSize -> viewModelScope.launch { repository.setShipSize(intent.size) }
             SettingsIntent.Refresh -> refresh()
             is SettingsIntent.SetDriver -> viewModelScope.launch { repository.setDriver(intent.choice) }
             is SettingsIntent.SetTheme -> viewModelScope.launch { repository.setTheme(intent.choice) }

@@ -71,6 +71,7 @@ fun SettingsList(
                 checked = state.animateStars,
                 onCheckedChange = { onIntent(SettingsIntent.SetAnimateStars(it)) },
             )
+            ShipSizeRows(current = state.shipSize, onIntent = onIntent)
             FsFocusRow(onClick = { onIntent(SettingsIntent.ResetShipPosition) }) {
                 FsRowText(
                     title = stringResource(R.string.settings_reset_ship_title),

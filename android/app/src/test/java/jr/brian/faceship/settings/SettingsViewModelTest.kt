@@ -56,6 +56,18 @@ class SettingsViewModelTest {
     }
 
     @Test
+    fun `choosing a ship size saves it and keeps the spot`() = runTest(dispatcher) {
+        val vm = viewModel()
+        assertEquals(ShipSize.Large, vm.state.value.shipSize)
+        vm.onIntent(SettingsIntent.MoveShip(1f, 1f))
+
+        vm.onIntent(SettingsIntent.SetShipSize(ShipSize.Small))
+        assertEquals(ShipSize.Small, vm.state.value.shipSize)
+        assertEquals(ShipSize.Small, viewModel().state.value.shipSize)
+        assertEquals(ShipPosition(1f, 1f), vm.state.value.shipPosition)
+    }
+
+    @Test
     fun `a move that is not a number changes nothing`() = runTest(dispatcher) {
         val vm = viewModel()
         vm.onIntent(SettingsIntent.MoveShip(0.5f, 0.5f))

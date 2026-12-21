@@ -92,4 +92,7 @@ data class FsSky(
     val shipGlowAlpha: Float = 0.32f,
     /** How far the ship bobs up and down while the stars move. */
     val shipBob: Dp = 3.dp,
+    /** The Small and Medium ship size settings as shares of the full marks ([ship], [planetLarge]). */
+    val shipScaleSmall: Float = 0.5f,
+    val shipScaleMedium: Float = 0.75f,
 )

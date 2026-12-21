@@ -47,21 +47,23 @@ fun rememberShipPainter(): Painter? {
 
 /**
  * The screen's corner mark: the player's [ShipHero] when make-icon.sh drew it, else the
- * [PlanetMark]. Give it the corner's placement (alignment, insets, padding) only; each mark sizes
- * itself so it keeps the planet's clearance from the status bar and the content below.
+ * [PlanetMark], at [scale] of its full size. Give it the corner's placement (alignment, insets,
+ * padding) only; each mark sizes itself so it keeps the planet's clearance from the status bar
+ * and the content below.
  */
 @Composable
-fun HeroMark(modifier: Modifier = Modifier) {
+fun HeroMark(modifier: Modifier = Modifier, scale: Float = 1f) {
     val sky = FsTheme.sky
     val ship = rememberShipPainter()
     if (ship != null) {
-        ShipHero(ship = ship, modifier = modifier.size(sky.ship))
+        ShipHero(ship = ship, modifier = modifier.size(sky.ship * scale))
     } else {
+        val planet = sky.planetLarge * scale
         // The planet's empty margins slide past the placement, so the sphere sits where the ship would.
         PlanetMark(
             modifier = modifier
-                .offset(x = sky.planetLarge * PLANET_MARGIN_SIDE, y = -sky.planetLarge * PLANET_MARGIN_TOP)
-                .size(sky.planetLarge),
+                .offset(x = planet * PLANET_MARGIN_SIDE, y = -planet * PLANET_MARGIN_TOP)
+                .size(planet),
         )
     }
 }
@@ -111,6 +113,19 @@ fun ShipHero(
 private fun HeroMarkPreview() {
     FsTheme {
         HeroMark(
+            modifier = Modifier
+                .background(FsTheme.colors.background)
+                .padding(FsTheme.spacing.xl),
+        )
+    }
+}
+
+@FsPreviews
+@Composable
+private fun HeroMarkSmallPreview() {
+    FsTheme {
+        HeroMark(
+            scale = FsTheme.sky.shipScaleSmall,
             modifier = Modifier
                 .background(FsTheme.colors.background)
                 .padding(FsTheme.spacing.xl),

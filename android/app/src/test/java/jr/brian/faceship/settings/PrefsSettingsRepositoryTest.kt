@@ -100,6 +100,43 @@ class PrefsSettingsRepositoryTest {
     }
 
     @Test
+    fun `the ship is Large until another size is chosen`() = runTest(dispatcher) {
+        assertEquals(ShipSize.Large, repository().settings.first().shipSize)
+
+        assertTrue(repository().setShipSize(ShipSize.Small).isSuccess)
+        assertEquals(ShipSize.Small, repository().settings.first().shipSize)
+        assertEquals("small", prefs.getString(PrefsSettingsRepository.KEY_SHIP_SIZE, null))
+    }
+
+    @Test
+    fun `a ship size lives in the backed up settings file beside the ship position`() = runTest(dispatcher) {
+        val repository = repository()
+        repository.setShipPosition(ShipPosition(0.9f, 0.9f))
+        repository.setShipSize(ShipSize.Medium)
+
+        val read = repository().settings.first()
+        assertEquals(ShipSize.Medium, read.shipSize)
+        assertEquals(ShipPosition(0.9f, 0.9f), read.shipPosition)
+        assertEquals("settings", PrefsSettingsRepository.PREFS)
+    }
+
+    @Test
+    fun `an unknown stored ship size reads as Large`() = runTest(dispatcher) {
+        prefs.edit().putString(PrefsSettingsRepository.KEY_SHIP_SIZE, "huge").commit()
+
+        assertEquals(ShipSize.Large, repository().settings.first().shipSize)
+    }
+
+    @Test
+    fun `a failed ship size save keeps the old size`() = runTest(dispatcher) {
+        prefs.failCommits = true
+        val repository = repository()
+
+        assertTrue(repository.setShipSize(ShipSize.Small).isFailure)
+        assertEquals(ShipSize.Large, repository.settings.first().shipSize)
+    }
+
+    @Test
     fun `the driver package is used until the system driver is chosen`() = runTest(dispatcher) {
         assertEquals(DriverChoice.Package, repository().settings.first().driver)
 

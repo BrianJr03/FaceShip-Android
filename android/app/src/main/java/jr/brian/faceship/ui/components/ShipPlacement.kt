@@ -24,15 +24,45 @@ import androidx.compose.ui.input.pointer.positionChangeIgnoreConsumed
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.LayoutDirection
+import jr.brian.faceship.settings.ShipSize
+import jr.brian.faceship.ui.theme.FsSky
 import jr.brian.faceship.ui.theme.FsTheme
 import kotlin.math.roundToInt
 
 /**
  * Where the [HeroMark] sits on screens that draw it: [position] is the saved spot as shares (0 to 1)
- * of the room it can move in, or null for the bottom end corner; [onMoved] saves a spot when a drag ends.
+ * of the room it can move in, or null for the bottom end corner; [size] is the player's ship size;
+ * [onMoved] saves a spot when a drag ends.
  */
 @Immutable
-data class ShipPlacement(val position: Offset? = null, val onMoved: (Offset) -> Unit = {})
+data class ShipPlacement(
+    val position: Offset? = null,
+    val size: ShipSize = ShipSize.Large,
+    val onMoved: (Offset) -> Unit = {},
+)
+
+/** The [HeroMark]'s scale for [size]: Large is the full mark. */
+fun FsSky.shipScale(size: ShipSize): Float = when (size) {
+    ShipSize.Small -> shipScaleSmall
+    ShipSize.Medium -> shipScaleMedium
+    ShipSize.Large -> 1f
+}
+
+/**
+ * Where the mark's top left can go on a [screen] for a mark of [mark] size: the screen less the
+ * mark, never negative. A saved share times this room keeps any size fully on screen.
+ */
+internal fun shipRoom(screen: Size, mark: Size) = Size(
+    width = (screen.width - mark.width).coerceAtLeast(0f),
+    height = (screen.height - mark.height).coerceAtLeast(0f),
+)
+
+/** [topLeft] kept inside [room]. */
+internal fun clampToRoom(topLeft: Offset, room: Size) =
+    Offset(topLeft.x.coerceIn(0f, room.width), topLeft.y.coerceIn(0f, room.height))
+
+/** A saved [share] of [room] as the mark's top left, clamped so an old or odd share stays on screen. */
+internal fun shareToTopLeft(share: Offset, room: Size) = clampToRoom(Offset(share.x * room.width, share.y * room.height), room)
 
 val LocalShipPlacement = staticCompositionLocalOf { ShipPlacement() }
 
@@ -48,7 +78,7 @@ internal class ShipDrag {
     var bounds: Rect = Rect.Zero
     var room: Size = Size.Zero
 
-    fun clamp(topLeft: Offset) = Offset(topLeft.x.coerceIn(0f, room.width), topLeft.y.coerceIn(0f, room.height))
+    fun clamp(topLeft: Offset) = clampToRoom(topLeft, room)
 
     fun share(topLeft: Offset) = Offset(
         x = if (room.width > 0f) topLeft.x / room.width else 0f,
@@ -105,15 +135,17 @@ internal fun Modifier.shipDragGesture(drag: ShipDrag, onMoved: () -> (Offset) ->
  */
 @Composable
 internal fun ShipLayer(drag: ShipDrag, modifier: Modifier = Modifier) {
-    val saved = LocalShipPlacement.current.position
+    val placement = LocalShipPlacement.current
+    val saved = placement.position
+    val scale = FsTheme.sky.shipScale(placement.size)
     val insets = WindowInsets.safeDrawing
     val gap = FsTheme.spacing.sm
-    Layout(content = { HeroMark() }, modifier = modifier) { measurables, constraints ->
+    Layout(content = { HeroMark(scale = scale) }, modifier = modifier) { measurables, constraints ->
         val mark = measurables.single().measure(Constraints())
         layout(constraints.maxWidth, constraints.maxHeight) {
-            val room = Size(
-                width = (constraints.maxWidth - mark.width).coerceAtLeast(0).toFloat(),
-                height = (constraints.maxHeight - mark.height).coerceAtLeast(0).toFloat(),
+            val room = shipRoom(
+                screen = Size(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat()),
+                mark = Size(mark.width.toFloat(), mark.height.toFloat()),
             )
             drag.room = room
             val pad = gap.toPx()
@@ -126,7 +158,7 @@ internal fun ShipLayer(drag: ShipDrag, modifier: Modifier = Modifier) {
                 y = room.height - insets.getBottom(this@Layout) - pad,
             )
             val share = drag.held ?: saved
-            val topLeft = drag.clamp(drag.dragging ?: share?.let { Offset(it.x * room.width, it.y * room.height) } ?: corner)
+            val topLeft = drag.clamp(drag.dragging ?: share?.let { shareToTopLeft(it, room) } ?: corner)
             drag.bounds = Rect(topLeft, Size(mark.width.toFloat(), mark.height.toFloat()))
             mark.place(topLeft.x.roundToInt(), topLeft.y.roundToInt())
         }

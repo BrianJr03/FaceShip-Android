@@ -61,6 +61,14 @@ class PrefsSettingsRepository internal constructor(
         }
     }
 
+    override suspend fun setShipSize(size: ShipSize): Result<Unit> = withContext(io) {
+        runCatching {
+            val store = prefs.value
+            store.edit(commit = true) { putString(KEY_SHIP_SIZE, size.key) }
+            check(store.read().shipSize == size) { "settings not saved" }
+        }
+    }
+
     override suspend fun setDriver(choice: DriverChoice): Result<Unit> = withContext(io) {
         runCatching {
             val store = prefs.value
@@ -90,6 +98,7 @@ class PrefsSettingsRepository internal constructor(
         return AppSettings(
             animateStars = getBoolean(KEY_ANIMATE_STARS, defaults.animateStars),
             shipPosition = readShipPosition(),
+            shipSize = ShipSize.fromKey(getString(KEY_SHIP_SIZE, null)),
             driver = DriverChoice.fromKey(getString(KEY_DRIVER, null)),
             useSecondScreen = getBoolean(KEY_USE_SECOND_SCREEN, defaults.useSecondScreen),
             theme = ThemeChoice.fromKey(getString(KEY_THEME, null)),
@@ -110,5 +119,6 @@ class PrefsSettingsRepository internal constructor(
         const val KEY_THEME = "theme"
         const val KEY_SHIP_X = "ship_x"
         const val KEY_SHIP_Y = "ship_y"
+        const val KEY_SHIP_SIZE = "ship_size"
     }
 }

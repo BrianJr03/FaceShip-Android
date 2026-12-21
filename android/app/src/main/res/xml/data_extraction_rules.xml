@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Only the player's choices: settings (stars, ship, driver, second screen) and saved
+<!-- Only the player's choices: settings (stars, ship spot and size, driver, second screen) and saved
      loadouts. Include rules leave out everything else: safe_mode crash detection, files,
      databases and the game's data on external storage. Keep in step with full_backup_content.xml. -->
 <data-extraction-rules>

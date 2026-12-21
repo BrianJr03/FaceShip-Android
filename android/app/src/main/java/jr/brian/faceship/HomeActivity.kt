@@ -201,9 +201,11 @@ class HomeActivity : ComponentActivity() {
     private fun ShipPlacementProvider(content: @Composable () -> Unit) {
         val settingsState by settings.state.collectAsStateWithLifecycle()
         val position = settingsState.shipPosition
-        val placement = remember(position) {
+        val size = settingsState.shipSize
+        val placement = remember(position, size) {
             ShipPlacement(
                 position = position?.let { Offset(it.x, it.y) },
+                size = size,
                 onMoved = { settings.onIntent(SettingsIntent.MoveShip(it.x, it.y)) },
             )
         }
