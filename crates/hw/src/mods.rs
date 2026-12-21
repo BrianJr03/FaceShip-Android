@@ -175,7 +175,32 @@ fn make(disc: &Path, mods: &[PathBuf]) -> Result<Layout, String> {
     if !sb4_disc::set_replaced(disc.join("files"), hosts.clone()) {
         eprintln!("[mods] the disc's replaced files were said already");
     }
+    for line in applied_lines(mods, &hosts, &applied.memory) {
+        eprintln!("{line}");
+    }
     Ok(Layout { fst: Arc::new(fst), hosts, memory: applied.memory, save: applied.save })
+}
+
+/// One line a mod for the log: how many of its files the game reads and of its memory patches,
+/// or that nothing of it is used.
+fn applied_lines(mods: &[PathBuf], hosts: &HashMap<String, PathBuf>, memory: &[Memory]) -> Vec<String> {
+    mods.iter()
+        .map(|dir| {
+            // As riivolution names a mod in its own lines.
+            let name = dir.file_name().map_or_else(|| dir.display().to_string(), |n| n.to_string_lossy().into_owned());
+            let files = hosts.values().filter(|host| host.starts_with(dir)).count();
+            let patches = memory.iter().filter(|m| m.from.strip_prefix(name.as_str()).is_some_and(|rest| rest.starts_with(": "))).count();
+            match (files, patches) {
+                (0, 0) => format!("[mods] not applied: {name}, nothing of it could be used"),
+                (files, 0) => format!("[mods] applied: {name}, {files} file{}", plural(files)),
+                (files, patches) => format!("[mods] applied: {name}, {files} file{}, {patches} memory patch{}", plural(files), if patches == 1 { "" } else { "es" }),
+            }
+        })
+        .collect()
+}
+
+fn plural(n: usize) -> &'static str {
+    if n == 1 { "" } else { "s" }
 }
 
 #[cfg(test)]
@@ -228,6 +253,47 @@ mod tests {
         assert!(layout.hosts["ObjectData/New.arc"].ends_with("M/new.arc"));
         // The one under a file of the disc, which the table cannot hold, is all that is left out.
         assert!(!files.iter().any(|f| f.contains("Bad.arc")), "{files:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn each_mod_is_said_with_the_files_of_it_used() {
+        let dir = std::env::temp_dir().join(format!("sb4-mods-applied-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let disc = dir.join("disc");
+        write(&disc.join("sys/fst.bin"), &table());
+        let one = dir.join("one");
+        write(
+            &one.join("riivolution/one.xml"),
+            br#"<wiidisc version="1" root="/M">
+  <id game="SB4" />
+  <options><section name="M"><option name="On"><choice name="Yes"><patch id="p" /></choice></option></section></options>
+  <patch id="p">
+    <file external="old.arc" disc="/ObjectData/Old.arc" />
+    <file external="check.txt" disc="/check.txt" create="true" />
+  </patch>
+</wiidisc>"#,
+        );
+        write(&one.join("M/old.arc"), b"old");
+        write(&one.join("M/check.txt"), b"check");
+        // It names a file it does not have: nothing of it is used.
+        let two = dir.join("two");
+        write(
+            &two.join("riivolution/two.xml"),
+            br#"<wiidisc version="1" root="/M">
+  <options><section name="M"><option name="On"><choice name="Yes"><patch id="p" /></choice></option></section></options>
+  <patch id="p"><file external="gone.arc" disc="/top.bin" /></patch>
+</wiidisc>"#,
+        );
+
+        let mods = [one, two];
+        let layout = make(&disc, &mods).unwrap();
+        let files: Vec<String> = Fst::parse(&layout.fst).unwrap().files.into_iter().map(|f| f.path).collect();
+        assert!(files.contains(&"check.txt".to_string()), "{files:?}");
+        assert_eq!(
+            applied_lines(&mods, &layout.hosts, &layout.memory),
+            vec!["[mods] applied: one, 2 files".to_string(), "[mods] not applied: two, nothing of it could be used".to_string()]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
