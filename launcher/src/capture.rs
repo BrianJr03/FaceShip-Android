@@ -393,6 +393,11 @@ fn unmap_button(button: PadButton) -> Button {
         PadButton::DPadDown => Button::DPadDown,
         PadButton::DPadLeft => Button::DPadLeft,
         PadButton::DPadRight => Button::DPadRight,
+        // gilrs has none of these: only SDL reads them (a Steam Controller's back buttons and
+        // trackpad clicks), and without SDL they are never held.
+        PadButton::LeftPaddle1 | PadButton::RightPaddle1 | PadButton::LeftPaddle2 | PadButton::RightPaddle2 | PadButton::LeftPad | PadButton::RightPad => {
+            Button::Unknown
+        }
     }
 }
 
@@ -940,7 +945,11 @@ mod tests {
     #[test]
     fn every_button_and_axis_maps_both_ways() {
         for &button in PadButton::ALL {
-            assert_eq!(map_button(unmap_button(button)), Some(button));
+            match unmap_button(button) {
+                // Only SDL reads it.
+                Button::Unknown => assert!(PadButton::ALL.iter().position(|&b| b == button) >= PadButton::ALL.iter().position(|&b| b == PadButton::LeftPaddle1)),
+                gilrs => assert_eq!(map_button(gilrs), Some(button)),
+            }
         }
         for &axis in PadAxis::ALL {
             assert_eq!(map_axis(unmap_axis(axis)), Some(axis));

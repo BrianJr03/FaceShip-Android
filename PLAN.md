@@ -5988,6 +5988,47 @@ and for a second player a remote alone on channel 1 (see *Co-Star Mode*).
   as far on screen down as across, times the pointer speed setting; its click puts the
   pointer back in the middle unless it is bound. The pointer setting's `right_stick` is called
   "Gamepad" on the page: the gamepad's turning and touchpad move that pointer too (below).
+- **Steam Controller** (`sdl.rs`, `lib.rs`'s `BACK_BUTTONS`): SDL 3.4's own driver
+  (`SDL_hidapi_steam_triton.c`) reads Valve's controller of 2026 over HID, wired (`28DE:1302`)
+  or through its wireless puck (`28DE:1304`), switches its keyboard-and-mouse "lizard mode" off
+  while it is open, and gives its gyro, accelerometer, two trackpads and rumble; nothing of
+  Steam's is needed. It is a pad of SDL's type `STEAM`, drawn with the Xbox prompts (its A, B,
+  X, Y, View and Menu sit where an Xbox pad's do). Its right trackpad, under the thumb that
+  points, is the touchpad that drags the pointer (the left one is SDL's first). Its back
+  buttons are the bindable `LeftPaddle1` (L4), `RightPaddle1` (R4), `LeftPaddle2` (L5) and
+  `RightPaddle2` (R5), and its trackpads' clicks `LeftPad` and `RightPad` (SDL's touchpad
+  button and, on Valve's pads alone, `MISC2`); a PlayStation pad's touchpad click is `LeftPad`
+  too. Every action has only a main and an alternate binding, and the default layout's
+  alternates for A and the spin are taken, so a back button bound to nothing does a thing of
+  its own: R4 jumps, R5 spins, L4 crouches and L5 puts the camera behind Mario, and the right
+  trackpad, which points, is pressed in for A (the left one does nothing until bound), as the right
+  stick's click puts the pointer in the middle until it is bound. Started by Steam, a game is
+  given `SDL_GAMECONTROLLER_IGNORE_DEVICES`, which hides the controller from SDL: Steam Input's
+  virtual Xbox pad is read through XInput then, and the controller is not read twice (Steam's
+  known practice and SDL's documented hint, not yet seen with this game).
+  `cargo run -p sb4-input --example pad_watch` prints what the game makes of the pad in hand.
+  - *Trackpads* (`sdl.rs`'s `triton`, `motion.rs`): the pads have no switch under them, and the
+    controller's own click bit takes a hard press (about 3950 of the report's 32768; a thumb
+    resting or drawn reads up to 1100, a press meant as a click 8000 to 20000), so a pad clicks
+    in at 3000 and out at 1800. The haptics are the game's to drive, through HID output reports
+    on a second handle to SDL's device (`SDL_GetGamepadPath`, `SDL_hid_open_path`), as Steam
+    drives them: read off the USB in Steam's desktop layout (USBPcap), Steam sends only
+    `0x82` (haptic command) effect 1, a tick, at -9 dB as the thumb is drawn and at 0 dB as a
+    pad is clicked in and let out. On this controller side 1 is the right pad and 2 the left
+    (felt by hand; the header's note for Valve's older pads says the other). The ticks follow
+    the thumb every 0.02 pad widths, and the pointer's glide: a thumb lifted moving faster than
+    0.6 widths a second leaves it gliding on, its speed falling to 1/e in a fifth of a second,
+    until it is slow or the pad is touched again (Steam's trackball).
+  - *Grips* (`pad_speaker.rs`): report `0x86` puts each grip (channels 2 and 5) in a sound
+    mode, and `0x88` carries 31 mu-law samples for each, every 3.875 ms at 8 kHz on the cable or
+    7.75 ms at 4 kHz otherwise (RenHDrum's finding, `src/valve/grip.rs`, MIT or Apache-2.0).
+    A thread of the controller's own keeps that pace and plays the Wii Remote's speaker there,
+    taken from the PC's speakers (setting `pad_speaker`, on by default, while the pad is played
+    on), resampled from the game's 6 kHz by a windowed sinc, and under it the remote's motor as
+    one steady 160 Hz wave. The trackpads' own tones (`0x83`) restarted every 100 ms felt loose
+    and rattly, SDL's rumble (`0x80`) coarse; the feature-report haptics of Valve's older pads
+    (`0x8F`, `0xEA`) are refused. Felt wired with Steam closed (Dec 2026); not yet through the
+    puck, nor beside Steam.
 - **Motion and touchpad** (`crates/input/src/motion.rs`, `sdl.rs`; the Controls page's "Motion
   and touchpad"): a PlayStation or Switch pad's motion sensors and touchpad do what the Wii
   Remote's did. They are read through SDL 3, loaded at run time from `SDL3.dll` beside the

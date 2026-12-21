@@ -39,8 +39,14 @@ copy the setup program made updates itself from its launcher (see [Updates](#upd
 - **HD textures.** An optional pack of the game's own textures upscaled 4x per side, made on your
   PC from your game files. Texture packs in the Dolphin emulator's format work too, and the
   game can dump its textures to make one.
-- **Controls.** Keyboard and mouse, XInput gamepads, and PlayStation and Switch pads through SDL 3
-  (pointing by turning the pad or by its touchpad, a shake for the spin, vibration). Every action
+- **Controls.** Keyboard and mouse, XInput gamepads, and PlayStation, Switch and Steam
+  Controller pads through SDL 3 (pointing by turning the pad or by its touchpad, a shake for the
+  spin, vibration). A Steam Controller is read as it is, wired or by its wireless puck, with no
+  need to add the game to Steam: its gyro and right trackpad point, its back buttons jump (R4),
+  spin (R5), crouch (L4) and put the camera behind Mario (L5) until they are bound to something
+  else, and its right trackpad's click is A, where it points. Its trackpads tick and click
+  under the thumb as Steam's do, the pointer glides on after a flick, and its grips play the
+  vibration and the Wii Remote's speaker sounds, as the remote did in your hand. Every action
   can be rebound, with button prompts for the pad in use. A second player can join on a second
   pad, the mouse or a VR headset's controllers (Co-Star Mode). A real Wii Remote paired with the
   computer can be played as on the console, with its Nunchuk, its pointer by a sensor bar, its
@@ -322,8 +328,10 @@ still running.
 
 **Gamepads.** Last, `sb4 build` puts `SDL3.dll` beside the game. It is from
 [SDL](https://github.com/libsdl-org/SDL) 3.4.22, the official Windows release, downloaded once
-into `sdl/` and checked against a pinned SHA-256, under the zlib licence. Through it, PlayStation
-and Switch pads point by turning and by their touchpad, spin with a shake, and vibrate. If the
+into `sdl/` and checked against a pinned SHA-256, under the zlib licence. Through it, PlayStation,
+Switch and Steam Controller pads point by turning and by their touchpad, spin with a shake, and
+vibrate, a Steam Controller's back buttons and trackpad clicks are read, and its trackpads'
+haptics and its grips (vibration and the Wii Remote's speaker) are played. If the
 download fails, the build still finishes and those pads are read without these features;
 `sb4 sdl` tries again on its own.
 

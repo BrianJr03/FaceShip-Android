@@ -1783,6 +1783,10 @@ pub struct InputSettings {
     pub rumble: bool,
     /// How hard it shakes, 0.1 to 1.0.
     pub rumble_strength: f32,
+    /// The Wii Remote's speaker plays from a gamepad that can play sound in the hands, as the
+    /// remote's did (a Steam Controller of 2026, from its grips), instead of the PC's speakers,
+    /// while that gamepad is played on.
+    pub pad_speaker: bool,
     /// What plays the second player (the Co-Star Luma), if anything. (Before the bindings: in
     /// the file a plain value comes before the tables.)
     pub co_star: CoStar,
@@ -1834,6 +1838,7 @@ impl Default for InputSettings {
             motion_tilt: true,
             rumble: true,
             rumble_strength: 1.0,
+            pad_speaker: true,
             co_star: CoStar::Off,
             wii_remote: false,
             wii_remote_sensitivity: 1.0,

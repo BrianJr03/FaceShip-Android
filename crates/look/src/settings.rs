@@ -2130,6 +2130,13 @@ impl Pages<'_> {
             |v| format!("{:.0}%", v * 100.0),
             rumble,
         );
+        page::switch_row(ui, cx, rows, "Wii Remote sounds from the controller", "pad_speaker", &mut self.settings.input.pad_speaker);
+        rows.note(
+            ui,
+            cx,
+            "A Steam Controller plays the sounds of the Wii Remote's speaker from its grips, as the remote did in your hand, instead of from the PC's speakers.",
+            color::DIM,
+        );
         rows.space(8.0);
 
         rows.heading(ui, cx, "Wii Remote");

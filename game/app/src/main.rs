@@ -750,7 +750,10 @@ static SOUND: OnceLock<Arc<Sound>> = OnceLock::new();
 /// mono samples at `rate`, each times `gain`. The dump file takes the first player's as they are.
 fn speaker_push(chan: u32, samples: &[i16], rate: u32, gain: f32) {
     let Some(sound) = SOUND.get() else { return };
-    if let Some(output) = &*sound.output.lock().unwrap() {
+    // From the controller in the player's hands, where it can play them; else from the PC's
+    // speakers.
+    let in_hand = !sound.silent && sb4_input::pad_speaker::push(chan, samples, rate, gain);
+    if !in_hand && let Some(output) = &*sound.output.lock().unwrap() {
         output.push_speaker(chan as usize, samples, rate, gain);
     }
     if chan != 0 {
@@ -777,11 +780,15 @@ fn speaker_push(chan: u32, samples: &[i16], rate: u32, gain: f32) {
 
 /// How many of the samples of the remote on channel `chan` are queued on the host, not yet played.
 fn speaker_backlog(chan: u32) -> usize {
+    if let Some(queued) = sb4_input::pad_speaker::backlog(chan) {
+        return queued;
+    }
     SOUND.get().and_then(|sound| sound.output.lock().unwrap().as_ref().map(|output| output.speaker_backlog(chan as usize))).unwrap_or(0)
 }
 
 /// Stops the sound of the remote on channel `chan` (its speaker was switched off or muted).
 fn speaker_clear(chan: u32) {
+    sb4_input::pad_speaker::clear(chan);
     if let Some(sound) = SOUND.get()
         && let Some(output) = &*sound.output.lock().unwrap()
     {

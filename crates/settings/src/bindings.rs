@@ -130,6 +130,17 @@ named_enum! {
         DPadDown => "D-Pad Down",
         DPadLeft => "D-Pad Left",
         DPadRight => "D-Pad Right",
+        // The buttons on the back of a Steam Controller (L4 and R4 the upper pair, L5 and R5 the
+        // lower), an Xbox Elite's paddles or a DualSense Edge's back buttons, as SDL names them
+        // (`SDL_GAMEPAD_BUTTON_LEFT_PADDLE1` and so on). Only pads SDL reads have them.
+        LeftPaddle1 => "L4",
+        RightPaddle1 => "R4",
+        LeftPaddle2 => "L5",
+        RightPaddle2 => "R5",
+        // A trackpad pressed in: a Steam Controller's left and right ones, or a PlayStation
+        // pad's touchpad (its only one, the left here).
+        LeftPad => "L Pad Click",
+        RightPad => "R Pad Click",
     }
 }
 
@@ -381,7 +392,9 @@ impl PadButton {
             (PadKind::Switch, B::Mode) => "Home",
             (PadKind::Switch, B::LeftThumb) => "L Stick Click",
             (PadKind::Switch, B::RightThumb) => "R Stick Click",
+            (PadKind::PlayStation, B::LeftPad) => "Touchpad",
             (_, B::DPadUp | B::DPadDown | B::DPadLeft | B::DPadRight) => self.label(),
+            (_, B::LeftPaddle1 | B::RightPaddle1 | B::LeftPaddle2 | B::RightPaddle2 | B::LeftPad | B::RightPad) => self.label(),
         }
     }
 }

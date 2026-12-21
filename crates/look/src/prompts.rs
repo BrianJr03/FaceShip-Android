@@ -989,6 +989,19 @@ impl Art {
                 }
             }),
             (_, B::LeftTrigger | B::RightTrigger) => self.key((label, None), self.cell.0, 0.62),
+            // The buttons on the back, lettered as a Steam Controller's are (L4, R4, L5, R5).
+            (_, B::LeftPaddle1 | B::RightPaddle1 | B::LeftPaddle2 | B::RightPaddle2) => self.key((label, None), self.cell.0, 0.62),
+            // A trackpad's click, as a stick's is drawn: a PlayStation pad's one touchpad's "TP".
+            (_, B::LeftPad | B::RightPad) => {
+                let text = match (kind, button) {
+                    (PadKind::PlayStation, B::LeftPad) => "TP",
+                    (_, B::LeftPad) => "LP",
+                    _ => "RP",
+                };
+                self.on_round(|art, to, center, cap| {
+                    art.letters.write(to, text, center, cap * 0.74, cap * 1.5, art.ink);
+                })
+            }
             (_, B::LeftTrigger2 | B::RightTrigger2) => {
                 let mut out = self.trigger.art.clone();
                 let room = out.width as f32 - self.px(7.0);

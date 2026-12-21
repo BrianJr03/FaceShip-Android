@@ -11,6 +11,7 @@ pub mod motion;
 #[cfg(all(any(windows, target_os = "macos"), not(test)))]
 mod other;
 pub mod scancode;
+pub mod pad_speaker;
 mod sdl;
 /// The gamepads SDL reads (all of them on Linux, XInput's left out on Windows), for the launcher
 /// as for the game.
@@ -430,6 +431,29 @@ fn map(settings: &InputSettings, desk: &Desk, pad: Option<&Pad>) -> Remote {
     map_picking(settings, desk, pad, false)
 }
 
+/// What the buttons on a gamepad's back do while the player has bound them to nothing (a Steam
+/// Controller's L4, R4, L5 and R5, a DualSense Edge's): with the right thumb on the stick or
+/// the trackpad that points, the upper right one jumps and the lower right one spins, and on
+/// the left the upper one crouches and the lower one puts the camera behind Mario. The right
+/// trackpad, which points, is pressed in for A, as the Wii Remote's A is pressed where it
+/// points. Bound to an action or to fast-forward, a button does that alone, as the right
+/// stick's click stops putting the pointer in the middle once it is bound.
+pub const BACK_BUTTONS: [(PadButton, Action); 5] = [
+    (PadButton::RightPaddle1, Action::A),
+    (PadButton::RightPaddle2, Action::Shake),
+    (PadButton::LeftPaddle1, Action::Z),
+    (PadButton::LeftPaddle2, Action::C),
+    (PadButton::RightPad, Action::A),
+];
+
+/// Whether a button that is bound to nothing ([`BACK_BUTTONS`]) holds `action`.
+fn back_button_held(settings: &InputSettings, pad: &Pad, action: Action) -> bool {
+    BACK_BUTTONS.iter().any(|&(button, does)| {
+        let bind = GamepadBind::Button(button);
+        does == action && pad.button(button) && settings.gamepad.user_of(bind).is_none() && settings.fast_forward_button.0 != Some(bind)
+    })
+}
+
 /// The mouse's left and right buttons.
 const LEFT_CLICK: Option<InputBind> = Some(InputBind::Mouse(MouseButton::Left));
 const RIGHT_CLICK: Option<InputBind> = Some(InputBind::Mouse(MouseButton::Right));
@@ -473,7 +497,9 @@ fn map_picking(settings: &InputSettings, desk: &Desk, pad: Option<&Pad>, picking
         settings.keyboard.both(a).into_iter().filter(|&b| !(picking && (b == LEFT_CLICK || b == RIGHT_CLICK))).map(|b| keyboard_value(desk, b, mouse)).fold(0.0, f32::max)
     };
     let padv = |a: Action| {
-        pad.map_or(0.0, |p| settings.gamepad.both(a).into_iter().map(|b| gamepad_value(p, b, settings)).fold(0.0, f32::max))
+        let back = pad.is_some_and(|p| back_button_held(settings, p, a));
+        let bound = pad.map_or(0.0, |p| settings.gamepad.both(a).into_iter().map(|b| gamepad_value(p, b, settings)).fold(0.0, f32::max));
+        if back { 1.0 } else { bound }
     };
 
     let mut remote = Remote::default();
@@ -1000,6 +1026,17 @@ impl Host {
         }
         let pad = self.read_pad(true);
         let felt = self.feel.read(self.motion.as_ref(), dt);
+        // The remote's sounds come from the gamepad's grips while it is played on (on one that can
+        // play them).
+        pad_speaker::set_wanted(self.settings.pad_speaker && self.tracker.on_gamepad());
+        // The thumb drawn across the trackpad, or the pointer gliding on after it, ticks under
+        // the thumb (on a pad with haptics there: a Steam Controller's).
+        #[cfg(not(test))]
+        if self.settings.touchpad_pointer
+            && let Some(Pads { others: Others::Sdl(sdl), .. }) = self.pads.as_ref()
+        {
+            sdl.trackpad_travel(felt.travel);
+        }
         let mut remote = map_picking(&self.settings, &self.desk, pad.as_ref(), menu_pick());
         remote.buttons |= std::mem::take(&mut self.tapped) | self.held;
         remote.shake |= std::mem::take(&mut self.tapped_shake) || felt.shake && self.settings.motion_shake;
@@ -2018,6 +2055,28 @@ mod tests {
         let mut s = s;
         s.gamepad.set_slot(Action::A, sb4_settings::Slot::Alt, None);
         assert_eq!(map(&s, &Desk::default(), Some(&pad)).buttons, button::B);
+    }
+
+    #[test]
+    fn the_buttons_on_the_back_jump_spin_crouch_and_turn_the_camera_until_they_are_bound() {
+        let s = InputSettings::default();
+        let held = |buttons: &[PadButton]| {
+            let mut pad = Pad::default();
+            buttons.iter().for_each(|&b| pad.set_button(b, true));
+            pad
+        };
+        let r = map(&s, &Desk::default(), Some(&held(&[PadButton::RightPaddle1, PadButton::LeftPaddle1, PadButton::LeftPaddle2])));
+        assert_eq!((r.buttons, r.shake), (button::A | button::Z | button::C, false));
+        assert!(map(&s, &Desk::default(), Some(&held(&[PadButton::RightPaddle2]))).shake);
+        // The right trackpad pressed in is A, where it points.
+        assert_eq!(map(&s, &Desk::default(), Some(&held(&[PadButton::RightPad]))).buttons, button::A);
+        // R4 bound to the 1 button: it is that alone, and no longer jumps.
+        let mut s = s;
+        s.gamepad.set(Action::One, Some(GamepadBind::Button(PadButton::RightPaddle1)));
+        assert_eq!(map(&s, &Desk::default(), Some(&held(&[PadButton::RightPaddle1]))).buttons, button::ONE);
+        // Held to fast-forward, R5 no longer spins.
+        s.fast_forward_button = sb4_settings::Bound(Some(GamepadBind::Button(PadButton::RightPaddle2)));
+        assert!(!map(&s, &Desk::default(), Some(&held(&[PadButton::RightPaddle2]))).shake);
     }
 
     fn plugged(kind: PadKind, pad: Pad) -> Connected {
