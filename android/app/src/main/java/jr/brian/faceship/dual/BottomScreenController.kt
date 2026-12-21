@@ -23,11 +23,14 @@ import androidx.lifecycle.LifecycleOwner
  * A lifecycle observer for a ComponentActivity (Home); a plain Activity (SDL's, in the :game
  * process) calls [start] and [stop] from its onStart and onStop instead.
  *
- * [onShowingChanged] hears every change of [showing]. Main thread only.
+ * [onShowingChanged] hears every change of [showing]. [onSecondDisplayChanged] hears whether a
+ * bottom display exists, turned off or not, on each [start] and as displays change while started.
+ * Main thread only.
  */
 class BottomScreenController(
     private val activity: Activity,
     private val onShowingChanged: (Boolean) -> Unit = {},
+    private val onSecondDisplayChanged: (Boolean) -> Unit = {},
     private val presentation: (Display) -> Presentation,
 ) : DefaultLifecycleObserver, DisplayManager.DisplayListener {
 
@@ -47,7 +50,7 @@ class BottomScreenController(
 
     /**
      * False keeps the bottom screen off even with a second display, so the app lays out for one
-     * screen (a debug extra now; a setting later).
+     * screen (the "Use the second screen" setting, or the debug single_screen extra).
      */
     var enabled: Boolean = true
         set(value) {
@@ -60,6 +63,7 @@ class BottomScreenController(
         started = true
         displays.registerDisplayListener(this, main)
         tracker.refresh()
+        onSecondDisplayChanged(tracker.layout is ScreenLayout.Dual)
         apply()
     }
 
@@ -80,11 +84,13 @@ class BottomScreenController(
     override fun onDisplayChanged(displayId: Int) = Unit
 
     private fun onDisplaysChanged() {
-        if (tracker.refresh()) apply()
+        if (!tracker.refresh()) return
+        onSecondDisplayChanged(tracker.layout is ScreenLayout.Dual)
+        apply()
     }
 
     private fun apply() {
-        val layout = tracker.layout.takeIf { enabled } ?: ScreenLayout.Single
+        val layout = tracker.layout.usedWhen(enabled)
         if (layout is ScreenLayout.Dual && layout.bottomDisplayId == shown?.display?.displayId) return
         dismiss()
         if (started && layout is ScreenLayout.Dual && !activity.isFinishing) show(layout.bottomDisplayId)

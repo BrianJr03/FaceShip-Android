@@ -17,6 +17,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import coil3.compose.setSingletonImageLoaderFactory
 import dagger.hilt.android.AndroidEntryPoint
 import jr.brian.faceship.browse.BrowseRoute
@@ -45,6 +46,7 @@ import jr.brian.faceship.home.ModsIntent
 import jr.brian.faceship.home.ModsViewModel
 import jr.brian.faceship.loadouts.LoadoutsViewModel
 import jr.brian.faceship.safemode.SafeModeViewModel
+import jr.brian.faceship.settings.ScreenSetting
 import jr.brian.faceship.settings.SettingsIntent
 import jr.brian.faceship.settings.SettingsViewModel
 import jr.brian.faceship.ui.components.LocalShipPlacement
@@ -52,6 +54,7 @@ import jr.brian.faceship.ui.components.ShipPlacement
 import jr.brian.faceship.ui.focus.ActivationFallback
 import jr.brian.faceship.ui.focus.LocalActivationFallback
 import jr.brian.faceship.ui.theme.FsTheme
+import kotlinx.coroutines.launch
 
 /**
  * The launcher. Lives in the main process and never loads the game's libraries. With two screens
@@ -108,9 +111,14 @@ class HomeActivity : ComponentActivity() {
             onShowingChanged = { showing ->
                 if (showing || lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) deckShowing = showing
             },
+            onSecondDisplayChanged = { present -> settings.onIntent(SettingsIntent.SecondScreenPresent(present)) },
         )
-        bottomScreen.enabled = !forcedSingleScreen()
+        // Read now so a saved Off never shows the bottom screen for a frame; the flow keeps it current.
+        bottomScreen.enabled = secondScreenEnabled(ScreenSetting.useSecondScreen(this))
         lifecycle.addObserver(bottomScreen)
+        lifecycleScope.launch {
+            settings.useSecondScreen.collect { bottomScreen.enabled = secondScreenEnabled(it) }
+        }
         // Ahead of the views, so a text field or list never swallows the deck's buttons.
         window.callback = DeckKeyCallback(window.callback, ::onDeckKey)
         if (savedInstanceState == null && BuildConfig.DEV_EXTRAS &&
@@ -143,6 +151,9 @@ class HomeActivity : ComponentActivity() {
     private fun onRailFocusIntent(intent: RailFocusIntent) {
         railFocus = railFocus.reduce(intent)
     }
+
+    private fun secondScreenEnabled(useSecondScreen: Boolean): Boolean =
+        ScreenSetting.secondScreenEnabled(useSecondScreen, forcedSingleScreen())
 
     /** adb: am start -n jr.brian.faceship/.HomeActivity --ez single_screen true */
     private fun forcedSingleScreen(): Boolean =

@@ -10,6 +10,9 @@ sealed interface ScreenLayout {
     data class Dual(val bottomDisplayId: Int) : ScreenLayout
 }
 
+/** What to lay out for: this layout, or [ScreenLayout.Single] while the bottom screen is turned off. */
+fun ScreenLayout.usedWhen(enabled: Boolean): ScreenLayout = if (enabled) this else ScreenLayout.Single
+
 /**
  * Resolves the Thor's two displays as Command Panel does: top is always the default display (0),
  * the bottom is the first other display (4 on the Thor). Anything else is a single screen.

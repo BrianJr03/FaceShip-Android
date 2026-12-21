@@ -22,6 +22,7 @@ import jr.brian.faceship.R
 import jr.brian.faceship.ui.components.FsCard
 import jr.brian.faceship.ui.components.FsFocusRow
 import jr.brian.faceship.ui.components.FsRowText
+import jr.brian.faceship.ui.components.FsSwitchRow
 import jr.brian.faceship.ui.theme.FsTheme
 
 /** A titled card of rows. */
@@ -65,6 +66,22 @@ internal fun GameFilesSection(state: SettingsUiState, onIntent: (SettingsIntent)
         ) {
             FsRowText(title = title, description = description)
         }
+    }
+}
+
+/**
+ * Only on a device with a second display. Off takes the bottom screen down at once and docks the
+ * deck beside the showcase; the game reads it as it starts.
+ */
+@Composable
+internal fun ScreensSection(useSecondScreen: Boolean, onIntent: (SettingsIntent) -> Unit) {
+    SettingsSection(title = stringResource(R.string.settings_section_screens)) {
+        FsSwitchRow(
+            title = stringResource(R.string.settings_use_second_screen_title),
+            description = stringResource(R.string.settings_use_second_screen_description),
+            checked = useSecondScreen,
+            onCheckedChange = { onIntent(SettingsIntent.SetUseSecondScreen(it)) },
+        )
     }
 }
 

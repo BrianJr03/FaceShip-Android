@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -30,6 +32,9 @@ data class SettingsUiState(
     val animateStars: Boolean = AppSettings().animateStars,
     val shipPosition: ShipPosition? = AppSettings().shipPosition,
     val driver: DriverChoice = AppSettings().driver,
+    val useSecondScreen: Boolean = AppSettings().useSecondScreen,
+    /** The device has a second display right now; the Screens section shows only then. */
+    val hasSecondScreen: Boolean = false,
     /** Null until the files were first looked at. */
     val files: GameDataStatus? = null,
     val filesFailed: Boolean = false,
@@ -51,6 +56,11 @@ sealed interface SettingsIntent {
 
     data class SetDriver(val choice: DriverChoice) : SettingsIntent
 
+    data class SetUseSecondScreen(val on: Boolean) : SettingsIntent
+
+    /** From the home screen as displays come and go: whether a second display is there. */
+    data class SecondScreenPresent(val present: Boolean) : SettingsIntent
+
     data class ShareCrashReport(val name: String) : SettingsIntent
 
     /** The first press asks to confirm; the second on the same report deletes it. */
@@ -68,6 +78,7 @@ private data class FilesState(
     val failed: Boolean = false,
     val confirmDelete: String? = null,
     val notice: SettingsNotice? = null,
+    val hasSecondScreen: Boolean = false,
 )
 
 /**
@@ -86,11 +97,16 @@ class SettingsViewModel @Inject constructor(
 
     val effects: Flow<SettingsEffect> = effectChannel.receiveAsFlow()
 
+    /** The saved "Use the second screen" choice, then each change; no default before the first read. */
+    val useSecondScreen: Flow<Boolean> = repository.settings.map { it.useSecondScreen }.distinctUntilChanged()
+
     val state: StateFlow<SettingsUiState> = combine(repository.settings, filesState) { settings, files ->
         SettingsUiState(
             animateStars = settings.animateStars,
             shipPosition = settings.shipPosition,
             driver = settings.driver,
+            useSecondScreen = settings.useSecondScreen,
+            hasSecondScreen = files.hasSecondScreen,
             files = files.files,
             filesFailed = files.failed,
             confirmDelete = files.confirmDelete,
@@ -103,7 +119,7 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun onIntent(intent: SettingsIntent) {
-        if (intent !is SettingsIntent.DeleteCrashReport) filesState.update { it.copy(confirmDelete = null) }
+        if (intent !is SettingsIntent.DeleteCrashReport && intent !is SettingsIntent.SecondScreenPresent) filesState.update { it.copy(confirmDelete = null) }
         when (intent) {
             // A failed save leaves the switch where it was, which is the feedback.
             is SettingsIntent.SetAnimateStars -> viewModelScope.launch { repository.setAnimateStars(intent.on) }
@@ -113,6 +129,8 @@ class SettingsViewModel @Inject constructor(
             SettingsIntent.ResetShipPosition -> viewModelScope.launch { repository.setShipPosition(null) }
             SettingsIntent.Refresh -> refresh()
             is SettingsIntent.SetDriver -> viewModelScope.launch { repository.setDriver(intent.choice) }
+            is SettingsIntent.SetUseSecondScreen -> viewModelScope.launch { repository.setUseSecondScreen(intent.on) }
+            is SettingsIntent.SecondScreenPresent -> filesState.update { it.copy(hasSecondScreen = intent.present) }
             is SettingsIntent.ShareCrashReport -> share(intent.name)
             is SettingsIntent.DeleteCrashReport -> delete(intent.name)
         }

@@ -69,12 +69,21 @@ class PrefsSettingsRepository internal constructor(
         }
     }
 
+    override suspend fun setUseSecondScreen(on: Boolean): Result<Unit> = withContext(io) {
+        runCatching {
+            val store = prefs.value
+            store.edit(commit = true) { putBoolean(KEY_USE_SECOND_SCREEN, on) }
+            check(store.read().useSecondScreen == on) { "settings not saved" }
+        }
+    }
+
     private fun SharedPreferences.read(): AppSettings {
         val defaults = AppSettings()
         return AppSettings(
             animateStars = getBoolean(KEY_ANIMATE_STARS, defaults.animateStars),
             shipPosition = readShipPosition(),
             driver = DriverChoice.fromKey(getString(KEY_DRIVER, null)),
+            useSecondScreen = getBoolean(KEY_USE_SECOND_SCREEN, defaults.useSecondScreen),
         )
     }
 
@@ -84,9 +93,10 @@ class PrefsSettingsRepository internal constructor(
     }
 
     internal companion object {
-        /** Also read by the `:game` process through [GameDriverSetting]. */
+        /** Also read by the `:game` process through [GameDriverSetting] and [ScreenSetting]. */
         const val PREFS = "settings"
         const val KEY_DRIVER = "driver"
+        const val KEY_USE_SECOND_SCREEN = "use_second_screen"
         const val KEY_ANIMATE_STARS = "animate_stars"
         const val KEY_SHIP_X = "ship_x"
         const val KEY_SHIP_Y = "ship_y"

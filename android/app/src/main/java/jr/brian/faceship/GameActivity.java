@@ -20,6 +20,7 @@ import java.util.List;
 
 import jr.brian.faceship.ingame.InGameScreenController;
 import jr.brian.faceship.settings.GameDriverSetting;
+import jr.brian.faceship.settings.ScreenSetting;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -59,7 +60,8 @@ public class GameActivity extends SDLActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         boolean noMods = getIntent() != null && getIntent().getBooleanExtra(EXTRA_NO_MODS, false);
-        boolean singleScreen = BuildConfig.DEV_EXTRAS && getIntent() != null && getIntent().getBooleanExtra(EXTRA_SINGLE_SCREEN, false);
+        boolean forcedSingleScreen = BuildConfig.DEV_EXTRAS && getIntent() != null && getIntent().getBooleanExtra(EXTRA_SINGLE_SCREEN, false);
+        boolean singleScreen = !ScreenSetting.secondScreenEnabled(ScreenSetting.useSecondScreen(this), forcedSingleScreen);
         bottomScreen = new InGameScreenController(this, noMods, singleScreen, this::quitToMods);
     }
 

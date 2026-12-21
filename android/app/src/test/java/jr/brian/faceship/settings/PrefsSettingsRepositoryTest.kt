@@ -7,6 +7,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -111,5 +112,23 @@ class PrefsSettingsRepositoryTest {
         prefs.edit().putString("driver", "vendor").commit()
 
         assertEquals(DriverChoice.Package, repository().settings.first().driver)
+    }
+
+    @Test
+    fun `the second screen is used until it is turned off`() = runTest(dispatcher) {
+        assertTrue(repository().settings.first().useSecondScreen)
+
+        assertTrue(repository().setUseSecondScreen(false).isSuccess)
+        assertFalse(repository().settings.first().useSecondScreen)
+        assertFalse(prefs.getBoolean(PrefsSettingsRepository.KEY_USE_SECOND_SCREEN, true))
+    }
+
+    @Test
+    fun `a failed second screen save keeps it on`() = runTest(dispatcher) {
+        prefs.failCommits = true
+        val repository = repository()
+
+        assertTrue(repository.setUseSecondScreen(false).isFailure)
+        assertTrue(repository.settings.first().useSecondScreen)
     }
 }

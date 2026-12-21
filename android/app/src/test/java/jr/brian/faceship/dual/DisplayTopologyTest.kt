@@ -53,4 +53,11 @@ class DisplayTopologyTest {
         assertTrue(tracker.refresh())
         assertEquals(ScreenLayout.Dual(5), tracker.layout)
     }
+
+    @Test
+    fun `a turned off bottom screen lays out for one screen`() {
+        assertEquals(ScreenLayout.Dual(4), ScreenLayout.Dual(4).usedWhen(enabled = true))
+        assertEquals(ScreenLayout.Single, ScreenLayout.Dual(4).usedWhen(enabled = false))
+        assertEquals(ScreenLayout.Single, ScreenLayout.Single.usedWhen(enabled = true))
+    }
 }

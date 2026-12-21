@@ -158,4 +158,37 @@ class SettingsViewModelTest {
         vm.onIntent(SettingsIntent.ShareCrashReport(FakeGameDataRepository.REPORT))
         assertEquals(SettingsNotice.ShareFailed, vm.state.value.notice)
     }
+
+    @Test
+    fun `the second screen switch saves and both screens follow it`() = runTest(dispatcher) {
+        val vm = viewModel()
+        assertTrue(vm.state.value.useSecondScreen)
+        assertTrue(vm.useSecondScreen.first())
+
+        vm.onIntent(SettingsIntent.SetUseSecondScreen(false))
+        assertFalse(vm.state.value.useSecondScreen)
+        assertFalse(vm.useSecondScreen.first())
+        assertFalse(viewModel().state.value.useSecondScreen)
+    }
+
+    @Test
+    fun `the screens section shows only while a second display is there`() = runTest(dispatcher) {
+        val vm = viewModel()
+        assertFalse(vm.state.value.hasSecondScreen)
+
+        vm.onIntent(SettingsIntent.SecondScreenPresent(true))
+        assertTrue(vm.state.value.hasSecondScreen)
+
+        vm.onIntent(SettingsIntent.SecondScreenPresent(false))
+        assertFalse(vm.state.value.hasSecondScreen)
+    }
+
+    @Test
+    fun `a display change keeps a pending delete confirmation`() = runTest(dispatcher) {
+        val vm = viewModel()
+        vm.onIntent(SettingsIntent.DeleteCrashReport(FakeGameDataRepository.REPORT))
+
+        vm.onIntent(SettingsIntent.SecondScreenPresent(true))
+        assertEquals(FakeGameDataRepository.REPORT, vm.state.value.confirmDelete)
+    }
 }

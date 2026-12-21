@@ -35,6 +35,8 @@ data class AppSettings(
     /** Null: the ship's own corner. */
     val shipPosition: ShipPosition? = null,
     val driver: DriverChoice = DriverChoice.Package,
+    /** False keeps the bottom screen off on a dual-screen device: one-screen layouts at home and in game. */
+    val useSecondScreen: Boolean = true,
 )
 
 interface SettingsRepository {
@@ -47,4 +49,6 @@ interface SettingsRepository {
     suspend fun setShipPosition(position: ShipPosition?): Result<Unit>
 
     suspend fun setDriver(choice: DriverChoice): Result<Unit>
+
+    suspend fun setUseSecondScreen(on: Boolean): Result<Unit>
 }

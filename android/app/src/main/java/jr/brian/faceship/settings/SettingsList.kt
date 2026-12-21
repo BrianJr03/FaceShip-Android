@@ -40,6 +40,7 @@ fun SettingsList(
         verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.xl),
     ) {
         GameFilesSection(state = state, onIntent = onIntent, firstRow = firstRow)
+        if (state.hasSecondScreen) ScreensSection(useSecondScreen = state.useSecondScreen, onIntent = onIntent)
         state.files?.let { files ->
             DriverSection(files = files, choice = state.driver, onIntent = onIntent)
             HdPackSection(pack = files.hdPack, onIntent = onIntent)
@@ -104,6 +105,7 @@ private fun SettingsListPreview() {
         SettingsList(
             state = SettingsUiState(
                 animateStars = true,
+                hasSecondScreen = true,
                 files = previewFiles(installed = true),
                 confirmDelete = PREVIEW_REPORT_OLDER,
             ),
@@ -121,6 +123,8 @@ private fun SettingsListEmptyPreview() {
         SettingsList(
             state = SettingsUiState(
                 animateStars = false,
+                useSecondScreen = false,
+                hasSecondScreen = true,
                 files = previewFiles(installed = false),
                 notice = SettingsNotice.DeleteFailed,
             ),
