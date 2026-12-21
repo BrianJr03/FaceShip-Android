@@ -277,7 +277,10 @@ port widens the game by changing that one number rather than every projection:
   painting all of it over before anything reads it now counts as a clear (`painted_over_first`).
   On the Ally X at 120 Hz: 120 pictures a second for 120 shown, the card's time 461 to 421 ms a
   second with FSR, 768 to 516 at 1080p with 4x MSAA. The storybook, which reads its copies across
-  frames, is still drawn again, as it must be.
+  frames, is still drawn again, as it must be. A picture held against depth, also this frame's
+  own, paints nothing where it fails its test, and does not count as painting it over (a review
+  on Windows found it counted once any depth was written; no place in the game was found that
+  does so).
 - **Frames between tried again on Linux too** (`Pace::probes`, as on a Mac): the 890M's clock is
   low as the game starts, and nearly every run gave frames between up in its first seconds and
   never took them up again. Now at 120 Hz with FSR, or 4x MSAA at 1080p: 120 shown a second

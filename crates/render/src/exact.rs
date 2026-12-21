@@ -85,7 +85,9 @@ fn painted_over_first(next: &Frame) -> bool {
                 if drops || !crate::renderer::covers_picture(next, draw, source) {
                     continue;
                 }
-                colour |= !reads_colour && b >> 3 & 3 == 3;
+                // (Only a draw that cannot fail its depth test writes every pixel it covers: one
+                // held against depth already written, be it this frame's own, may write none.)
+                colour |= !reads_colour && !reads_depth && b >> 3 & 3 == 3;
                 depth |= tested && !reads_depth && z >> 4 & 1 != 0;
             }
             Command::CopyToTexture(_) | Command::ReadCopy(_) | Command::Present { .. } => return false,

@@ -11867,6 +11867,13 @@ mod tests {
         assert!(needed(vec![copy, over.clone(), present.clone()]), "copied before it is painted over");
         assert!(needed(vec![half, present.clone()]), "half of it");
         assert!(needed(vec![blended, present.clone()]), "blended over it");
+        // Depth written first, and then a picture over it all that is held against that depth:
+        // where it fails the test it paints nothing, so it does not count as painting it over.
+        assert!(needed(vec![depth_only.clone(), tested.clone(), present.clone()]), "held against this frame's own depth");
+        let depth_cleared = Command::Clear(sb4_gx::frame::Clear { rect: Rect { x: 0, y: 0, width: 640, height: 456 }, color: [0; 4], clear_color: false, clear_alpha: false, depth: Some(1.0) });
+        assert!(needed(vec![depth_cleared.clone(), tested.clone(), present.clone()]), "held against a depth just cleared");
+        // The same picture not held against it paints it all over, after either.
+        assert!(!needed(vec![depth_cleared, colour_only.clone(), after.clone(), present.clone()]), "depth cleared, then colour all over");
         assert!(needed(vec![tested, present.clone()]), "held against the depth there");
         assert!(needed(vec![colour_only, after, present.clone()]), "its depth is left");
         // An alpha test that can drop a pixel leaves some of it.
