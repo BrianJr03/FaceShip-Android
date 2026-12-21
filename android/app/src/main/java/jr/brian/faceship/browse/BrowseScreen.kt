@@ -153,7 +153,8 @@ private fun SearchRow(
     modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = modifier.fillMaxWidth(),
+        // Its clearance above is the grid's top padding, so focus here scrolls the grid fully up.
+        modifier = modifier.fillMaxWidth().bringIntoViewOnFocus(),
         horizontalArrangement = Arrangement.spacedBy(FsTheme.spacing.md),
         verticalAlignment = Alignment.CenterVertically,
     ) {
