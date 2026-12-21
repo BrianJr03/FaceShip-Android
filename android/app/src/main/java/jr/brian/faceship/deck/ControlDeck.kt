@@ -47,6 +47,7 @@ import jr.brian.faceship.settings.SettingsUiState
 import jr.brian.faceship.settings.SettingsViewModel
 import jr.brian.faceship.ui.components.EmptyState
 import jr.brian.faceship.ui.components.NebulaBackground
+import jr.brian.faceship.ui.focus.focusEdgeRoom
 import jr.brian.faceship.ui.theme.FsDeckPreviews
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsRailPreviews
@@ -187,7 +188,12 @@ private fun DeckPanel(
             modifier = modifier.fillMaxHeight(),
         )
         DeckTab.Discover -> discover(modifier)
-        DeckTab.Settings -> SettingsList(state = settings, onIntent = onSettingsIntent, modifier = modifier)
+        DeckTab.Settings -> SettingsList(
+            state = settings,
+            onIntent = onSettingsIntent,
+            contentPadding = PaddingValues(vertical = focusEdgeRoom()),
+            modifier = modifier,
+        )
     }
 }
 

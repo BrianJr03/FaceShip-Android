@@ -25,3 +25,6 @@ All notable changes to FaceShip Android (the Android app in `android/`) are list
 - Full screen: the status and navigation bars stay hidden on the home screen, in the game and in the pause and crash report screens; swipe in from the edge to see them for a moment. On the AYN Thor's bottom screen the system may keep showing its gesture bar, and the deck's buttons stay clear of it.
 - Five themes applied to both screens at once: Observatory, Dawn, Deep space, OLED black, and Galaxy, which draws its sky and Star Pointer from your own game files once they're in place.
 - Star Pointer on focus, under the Galaxy theme in Settings: turn it off to mark the gamepad focus with the glow alone.
+
+### Fixed
+- Mods that are off now start at the left of their row in the Loadout list, so their names have room, and the highlight around the first and last items in the Loadout and Settings lists is no longer cut off.

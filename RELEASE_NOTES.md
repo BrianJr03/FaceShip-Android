@@ -23,4 +23,8 @@ The first release of FaceShip Android, a home screen and mod manager for FaceShi
 - **Five themes:** Observatory, Dawn, Deep space, OLED black and Galaxy, which draws its sky, Starship and Star Pointer from your own game files on the device. The Star Pointer can be turned off in Settings.
 - **Settings:** game files and HD pack status, the Vulkan driver (the system's or a Turnip package), crash reports, themes, and open source licenses (Settings > About).
 
+### Fixes
+
+- Mods that are off now start at the left of their row in the Loadout list, so their names have room, and the highlight around the first and last items in the Loadout and Settings lists is no longer cut off.
+
 Check the download with the `.sha256` file next to the APK.

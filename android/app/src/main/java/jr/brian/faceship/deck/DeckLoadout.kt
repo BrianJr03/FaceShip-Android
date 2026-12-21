@@ -5,6 +5,7 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -57,6 +58,7 @@ import jr.brian.faceship.ui.components.FsCard
 import jr.brian.faceship.ui.components.FsSwitch
 import jr.brian.faceship.ui.focus.LocalDeckGamepad
 import jr.brian.faceship.ui.focus.deckControl
+import jr.brian.faceship.ui.focus.focusEdgeRoom
 import jr.brian.faceship.ui.theme.FsDeckPreviews
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsRailPreviews
@@ -108,6 +110,7 @@ fun DeckLoadout(
         }
         LazyColumn(
             verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.xs),
+            contentPadding = PaddingValues(vertical = focusEdgeRoom()),
             modifier = Modifier.fillMaxWidth(),
         ) {
             if (!state.loading && !state.gameFilesPresent) {
@@ -222,7 +225,7 @@ private fun DeckNote(text: String, modifier: Modifier = Modifier) {
 }
 
 /**
- * Handle (while on), place, cover, name and switch. Touch only on the bottom screen; in the rail the row
+ * Handle and place (while on), cover, name and switch; an off row starts with its cover. Touch only on the bottom screen; in the rail the row
  * takes gamepad focus (which selects its mod) and A turns it on or off.
  */
 @Composable
@@ -252,26 +255,14 @@ private fun DeckModRow(
             )
             .clip(shape)
             .background(if (selected) colors.glassHigh else Color.Transparent)
-            .semantics { this.selected = selected },
+            .semantics { this.selected = selected }
+            .then(if (position == null) Modifier.padding(start = FsTheme.spacing.sm) else Modifier),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm),
     ) {
-        val handleDescription = stringResource(R.string.loadout_drag_handle, mod.name)
-        Box(
-            modifier = Modifier
-                .size(minTarget)
-                .then(if (position != null) handle.semantics { contentDescription = handleDescription } else Modifier),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (position != null) {
-                Icon(painter = painterResource(R.drawable.ic_drag_handle), contentDescription = null, tint = colors.textSecondary)
-            }
+        if (position != null) {
+            DragHandle(position = position, name = mod.name, selected = selected, handle = handle)
         }
-        Text(
-            text = position?.let { stringResource(R.string.loadout_tile_position, it) }.orEmpty(),
-            style = FsTheme.typography.title,
-            color = if (selected) colors.accent else colors.textSecondary,
-        )
         ModArt(
             name = mod.name,
             thumbnailUrl = mod.thumbnailUrl,
@@ -304,6 +295,26 @@ private fun DeckModRow(
             FsSwitch(checked = mod.enabled)
         }
     }
+}
+
+/** The drag handle and the mod's place in the load order, for a row that is on. */
+@Composable
+private fun DragHandle(position: Int, name: String, selected: Boolean, handle: Modifier) {
+    val colors = FsTheme.colors
+    val handleDescription = stringResource(R.string.loadout_drag_handle, name)
+    Box(
+        modifier = handle
+            .size(FsTheme.focus.minTarget)
+            .semantics { contentDescription = handleDescription },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(painter = painterResource(R.drawable.ic_drag_handle), contentDescription = null, tint = colors.textSecondary)
+    }
+    Text(
+        text = stringResource(R.string.loadout_tile_position, position),
+        style = FsTheme.typography.title,
+        color = if (selected) colors.accent else colors.textSecondary,
+    )
 }
 
 /**

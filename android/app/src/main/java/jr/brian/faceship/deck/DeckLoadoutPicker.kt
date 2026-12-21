@@ -40,6 +40,7 @@ import jr.brian.faceship.ui.components.FsButton
 import jr.brian.faceship.ui.components.FsButtonStyle
 import jr.brian.faceship.ui.components.FsFocusRow
 import jr.brian.faceship.ui.components.FsIconButton
+import jr.brian.faceship.ui.focus.focusEdgeRoom
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
 
@@ -121,7 +122,7 @@ fun LoadoutNaming(
     val enabled = mods.mods.filter { it.enabled }.map { it.name }
     val notice = loadouts.notice?.let { noticeText(it) }
     val onCancel = { onIntent(LoadoutsIntent.CancelEdit) }
-    val scrolling = modifier.verticalScroll(rememberScrollState())
+    val scrolling = modifier.verticalScroll(rememberScrollState()).padding(vertical = focusEdgeRoom())
     when (val editor = loadouts.editor) {
         LoadoutEditor.New -> LoadoutNameEditor(
             editorKey = KEY_NEW,
