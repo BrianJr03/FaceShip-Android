@@ -709,6 +709,8 @@ pub struct Art {
 
 const WHITE: [u8; 3] = [246, 247, 250];
 const OUTLINE: [u8; 3] = [0, 0, 0];
+/// A Steam Controller's trackpads in its picture: a shade under the body's white.
+const TRACKPAD: [u8; 3] = [208, 214, 224];
 /// The blue the game lights a D-pad arm with.
 const LIT: [u8; 3] = [16, 160, 255];
 
@@ -1207,37 +1209,51 @@ impl Art {
         out
     }
 
-    /// The Steam Controller itself, drawn as the other pads are, after the layout of Steam's own
-    /// outline of it: a wide body with short grips, the D-pad and the face buttons at the top
-    /// corners, the two sticks between them, and its two square trackpads below the sticks.
+    /// The Steam Controller itself, drawn as the other pads are, after Steam's own outline of
+    /// it: a wide body whose underside arches up between its short grips, the D-pad and the
+    /// face buttons at the top corners, the small sticks between them with the Steam button
+    /// in the middle, and its two big square trackpads, turned a little outward, below.
     fn steam_pad_itself(&self) -> Bitmap {
         let (w, h) = (self.px(30.0), self.px(21.0));
         let mut out = Bitmap::new(w.ceil() as u32, h.ceil() as u32);
         let line = self.px(1.7);
+        let round = |p: (f32, f32), at: (f32, f32), r: f32| ((p.0 - at.0).powi(2) + (p.1 - at.1).powi(2)).sqrt() - r;
         let body = |p: (f32, f32)| {
-            let bar = rounded_box(p, (w * 0.5, h * 0.45), (w * 0.5 - line, h * 0.4), h * 0.3);
-            let grip = |x: f32| rounded_box(p, (x, h * 0.7), (w * 0.15, h * 0.3 - line * 0.5), w * 0.13);
-            bar.min(grip(w * 0.18)).min(grip(w * 0.82))
+            let bar = rounded_box(p, (w * 0.5, h * 0.43), (w * 0.5 - line, h * 0.37), h * 0.25);
+            let grip = |x: f32| rounded_box(p, (x, h * 0.7), (w * 0.14, h * 0.27 - line * 0.5), w * 0.13);
+            let arch = round(p, (w * 0.5, h * 1.32), h * 0.5);
+            bar.min(grip(w * 0.16)).min(grip(w * 0.84)).max(-arch)
         };
         out.fill(WHITE, body);
         out.stroke(OUTLINE, line, body);
-        let mark = line * 0.9;
-        let arm = w * 0.06;
+        let mark = line * 0.85;
+        // The trackpads first, under everything else: pale, outlined, each turned outward.
+        let pad = w * 0.09;
+        for (x, turn) in [(0.32_f32, -0.1_f32), (0.68, 0.1)] {
+            let center = (w * x, h * 0.63);
+            let (sin, cos) = turn.sin_cos();
+            let square = move |p: (f32, f32)| {
+                let (dx, dy) = (p.0 - center.0, p.1 - center.1);
+                rounded_box((center.0 + dx * cos + dy * sin, center.1 - dx * sin + dy * cos), center, (pad, pad), pad * 0.3)
+            };
+            out.fill(TRACKPAD, square);
+            out.stroke(self.ink, mark * 0.5, square);
+        }
+        let arm = w * 0.055;
         let cross = (w * 0.17, h * 0.27);
         out.stroke(self.ink, mark, |p| {
             segment(p, (cross.0 - arm, cross.1), (cross.0 + arm, cross.1)).min(segment(p, (cross.0, cross.1 - arm), (cross.0, cross.1 + arm)))
         });
         for (dx, dy) in [(0.0, -1.0), (0.0, 1.0), (-1.0, 0.0), (1.0, 0.0)] {
             let at = (w * 0.83 + dx * arm, h * 0.27 + dy * arm);
-            out.fill(self.ink, |p| ((p.0 - at.0).powi(2) + (p.1 - at.1).powi(2)).sqrt() - mark * 0.5);
+            out.fill(self.ink, |p| round(p, at, mark * 0.5));
         }
-        for x in [0.38, 0.62] {
-            out.stroke(self.ink, mark * 0.8, |p| ((p.0 - w * x).powi(2) + (p.1 - h * 0.3).powi(2)).sqrt() - w * 0.05);
+        for x in [0.37, 0.63] {
+            out.stroke(self.ink, mark * 0.6, |p| round(p, (w * x, h * 0.29), w * 0.045));
         }
-        // The trackpads: square, a little apart from each other, over the bottom of the body.
-        let pad = self.px(2.3);
-        for x in [0.34, 0.66] {
-            out.stroke(self.ink, mark * 0.7, |p| rounded_box(p, (w * x, h * 0.67), (pad, pad), pad * 0.35));
+        // The Steam button, where there are pixels enough for it to stand apart from the sticks.
+        if self.scale > 1 {
+            out.fill(self.ink, |p| round(p, (w * 0.5, h * 0.27), mark * 0.45));
         }
         out
     }
