@@ -205,6 +205,11 @@ struct Emits {
 // by each place's weight), its own colour without the game's glows on it (three), the weights'
 // sum, and, for a glow, the draw it lies on, plus one (0: none).
 @group(0) @binding(26) var<storage, read_write> gathered: array<atomic<u32>>;
+// What the layer seen through (`cs_layer`) is traced again by, `cs_layer_pick` and `cs_layer_fix`:
+// the number of pixels picked, what an indirect dispatch of 64 threads a group reads (a group for
+// each 64), the traced pixels' results (`LAYER_WORDS` words each, in the order of the quarter of
+// the pixels `cs_layer` traces), then the picked pixels, as their place in the picture.
+@group(0) @binding(27) var<storage, read_write> layer_work: array<atomic<u32>>;
 // What the surface each pixel shows is made of does to its light (see `cs_direct`), for the
 // denoiser's last pass, which puts the light together: every pixel's, with no noise, so that the
 // relief and the grain of a surface are as sharp as its texture, whatever is smoothed of the
@@ -233,7 +238,7 @@ const MASK_SOLID: u32 = 1u;
 const MASK_CUT: u32 = 2u;
 const MASK_SKY: u32 = 4u;
 const MASK_SEE_THROUGH: u32 = 8u;
-// What rays meet: all but the sky and the game's glows (see `glow_light`).
+// What rays meet: all but the sky and the game's glows (see `glow_light_to`).
 const MASK_SCENE: u32 = MASK_SOLID | MASK_CUT | MASK_SEE_THROUGH;
 const MASK_SOLIDS: u32 = MASK_SOLID | MASK_CUT;
 const MASK_GLOWS: u32 = 16u;
@@ -1164,7 +1169,9 @@ fn made_coordinate(prim: u32, corner: u32, coordinate: u32) -> vec3<f32> {
 fn material_at(s: Surface, prim: u32, bary: vec2<f32>, dir: vec3<f32>, width: f32) -> Material {
     var m: Material;
     let has = rec.material[1];
-    m.told = (has & 0x1000000u) != 0u;
+    // (Not where the debug value 524288 leaves the materials out, to time them in one run beside
+    // the same frames with them: see `SB4_PT_CYCLE`.)
+    m.told = (has & 0x1000000u) != 0u && ((trace.flags >> 8u) & 32768u) == 0u;
     m.normal = s.normal;
     m.roughness = f32(rec.material[2] & 255u) / 255.0;
     m.metallic = f32((rec.material[2] >> 8u) & 255u) / 255.0;
@@ -1384,7 +1391,7 @@ fn gathered_colors(r: u32) -> array<vec3<f32>, 2> {
 // and a light.
 //
 // The glows that lie on a surface told to give light are marked (`glow_mark`): their light is in
-// the colour that surface gives, and `glow_light` leaves them out, or it would be counted twice.
+// the colour that surface gives, and `glow_light_to` leaves them out, or it would be counted twice.
 //
 // In two passes. `cs_material`: a group of threads a draw, a place on it each, which add what
 // they find to `gathered` (emptied before); `cs_material_end`: a thread a draw, which makes
@@ -1487,7 +1494,7 @@ fn cs_material_end(@builtin(global_invocation_id) id: vec3<u32>) {
     let colors = gathered_colors(r);
     let gives = glows_on_the_whole(colors[0]);
     emits[r] = Emits(vec4<f32>(gives, colors[0]), vec4<f32>(colors[0] - colors[1], 0.0));
-    // (And listed, for `given_light` to pick from.)
+    // (And listed, for `given_light_to` to pick from.)
     if (gives > 0.0 && records[r].corners >= 3u) {
         let k = atomicAdd(&gathered[givers_at()], 1u);
         atomicStore(&gathered[givers_at() + 1u + k], r);
@@ -1549,6 +1556,8 @@ var<private> copies_only: bool = false;
 // What the nearest surface seen through reflects (see `see_through_light`), and its distance in
 // front of the camera (a; 0 where there is none).
 var<private> see_through_shine: vec4<f32>;
+// The draws of the surface seen through and of the one that shows a copy of the screen, or NO_RECORD.
+var<private> see_through_records: vec2<u32>;
 // What shades a light: what is seen through too for what the camera sees, only what is solid
 // for the surfaces paths meet (each of their shadow rays met grass cards and particles, which
 // doubled the time the light took).
@@ -1752,8 +1761,33 @@ fn shoot_between(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32, flag
     return solid;
 }
 
+// A point picked to light a surface by (`glow_light_to`, `given_light_to`), with what its light is
+// but for what is in the way: the shadow ray `shadowed` casts to it is the same for both, and is
+// cast from one place in `cs_bounce` (it is a large part of the pass: see `direct_light`).
+struct Lighter {
+    found: bool,
+    from_here: vec3<f32>,
+    dir: vec3<f32>,
+    reach: f32,
+    light: vec3<f32>,
+}
+
+fn no_lighter() -> Lighter {
+    return Lighter(false, vec3<f32>(0.0), vec3<f32>(0.0), 0.0, vec3<f32>(0.0));
+}
+
+// The light of a picked point on surface `s`, with what is in the way of it (through what is seen
+// through, as a bounce goes; from `s.near` on).
+fn shadowed(l: Lighter, s: Surface) -> vec3<f32> {
+    if (!l.found) {
+        return vec3<f32>(0.0);
+    }
+    let through = light_through(l.from_here, l.dir, 0.0, l.reach, MASK_SOLIDS, s.near);
+    return at_most(l.light * through, MOST_LIGHT);
+}
+
 // How many points on the game's glows each surface the camera sees weighs, to pick the one it
-// is lit by (see `glow_light`).
+// is lit by (see `glow_light_to`).
 const GLOW_TRIES: u32 = 8u;
 const PI: f32 = 3.14159265;
 
@@ -1768,13 +1802,13 @@ const PI: f32 = 3.14159265;
 // `OPEN_DISTANCE` give none. (Before, the paths' first bounce found glows by chance, as it went
 // through them: their light came out in specks, which the denoisers took for noise, and only what
 // the bounce met first shaded it.)
-fn glow_light(s: Surface, origin: vec3<f32>, width: f32) -> vec3<f32> {
+fn glow_light_to(s: Surface, origin: vec3<f32>, width: f32) -> Lighter {
     let first = trace.glow_record;
     // (The glows alone: the records after them are other things. Taken for glows, they lit what was
     // near them by their colour.)
     let draws = min(trace.glows, trace.records - min(first, trace.records));
     if (draws == 0u) {
-        return vec3<f32>(0.0);
+        return no_lighter();
     }
     var total = 0.0;
     var picked = 0u;
@@ -1821,42 +1855,41 @@ fn glow_light(s: Surface, origin: vec3<f32>, width: f32) -> vec3<f32> {
         }
     }
     if (!(total > 0.0)) {
-        return vec3<f32>(0.0);
+        return no_lighter();
     }
     let dist = length(picked_to);
     let dir = picked_to / dist;
     let color = candidate_color(Hit(true, dist, picked, picked_prim, picked_bary, true), dir, width);
     if (!alpha_passes(color.a)) {
-        return vec3<f32>(0.0);
+        return no_lighter();
     }
     let light = to_linear(color.rgb) * select(1.0, color.a, (rec.flags & 32u) != 0u);
     // (Through what is seen through, as a bounce goes; a thin surface from the side the glow is.)
     var from_here = origin;
     if (dot(dir, s.face) <= 0.0) {
         if (!s.thin) {
-            return vec3<f32>(0.0);
+            return no_lighter();
         }
         from_here = s.position - s.face * ray_offset(s.position);
     }
-    let through = light_through(from_here, dir, 0.0, dist, MASK_SOLIDS, s.near);
-    return at_most(light * through * (total / f32(GLOW_TRIES)) / PI, MOST_LIGHT);
+    return Lighter(true, from_here, dir, dist, light * (total / f32(GLOW_TRIES)) / PI);
 }
 
 // How many points on the surfaces that give light of their own each surface the camera sees
-// weighs, to pick the one it is lit by (see `given_light`).
+// weighs, to pick the one it is lit by (see `given_light_to`).
 const GIVEN_TRIES: u32 = 8u;
 
 // The light of the surfaces that give light of their own (lava, embers: see `cs_material`) on
 // surface `s`, which the camera sees, as a part of its light in the open, for its colour to
-// multiply, as `glow_light` has the game's glows: one point on one of them a pixel, with a shadow
+// multiply, as `glow_light_to` has the game's glows: one point on one of them a pixel, with a shadow
 // ray to it, picked from `GIVEN_TRIES` (each a draw of the list at random, one of its triangles,
 // a point on it) by the light each would give with nothing in the way, by the colour its draw
 // gives on the whole, and weighed so that the light comes out right on average. From as far off as
 // it is: light falls off as the distance squared, and no more. (Before, a path's first bounce
 // found them by chance, within `OPEN_DISTANCE` and less towards its end: the stone by a sea of
 // lava was lit by it in specks, and the light came and went with how far off the lava was.)
-fn given_light(s: Surface, origin: vec3<f32>) -> vec3<f32> {
-    return given_light_by(s, origin, GIVEN_TRIES);
+fn given_light_by(s: Surface, origin: vec3<f32>, tries: u32) -> vec3<f32> {
+    return shadowed(given_light_to(s, origin, tries), s);
 }
 
 // How many points a surface seen in a reflection weighs (see `light_along`): fewer, as what is
@@ -1870,11 +1903,11 @@ const REFLECTED_GIVEN_TRIES: u32 = 2u;
 // draw on all of what its water and ice reflect.
 var<private> reflections_given: bool = false;
 
-fn given_light_by(s: Surface, origin: vec3<f32>, tries: u32) -> vec3<f32> {
+fn given_light_to(s: Surface, origin: vec3<f32>, tries: u32) -> Lighter {
     let at = givers_at();
     let draws = min(atomicLoad(&gathered[at]), trace.records);
     if (draws == 0u) {
-        return vec3<f32>(0.0);
+        return no_lighter();
     }
     var total = 0.0;
     var picked = 0u;
@@ -1901,7 +1934,7 @@ fn given_light_by(s: Surface, origin: vec3<f32>, tries: u32) -> vec3<f32> {
         let dir = to * inverseSqrt(d2);
         let facing = dot(s.normal, dir);
         let cosine = select(max(facing, 0.0), abs(facing), s.thin);
-        // (As `glow_light`'s, by how bright the draw is too.)
+        // (As `glow_light_to`'s, by how bright the draw is too.)
         let w = bright * cosine * abs(dot(n, dir)) * 0.5 / d2 * f32(draws) * f32(tris);
         total += w;
         if (w > 0.0 && rand() * total < w) {
@@ -1911,7 +1944,7 @@ fn given_light_by(s: Surface, origin: vec3<f32>, tries: u32) -> vec3<f32> {
         }
     }
     if (!(total > 0.0)) {
-        return vec3<f32>(0.0);
+        return no_lighter();
     }
     let dist = length(picked_to);
     let dir = picked_to / dist;
@@ -1922,13 +1955,12 @@ fn given_light_by(s: Surface, origin: vec3<f32>, tries: u32) -> vec3<f32> {
     var from_here = origin;
     if (dot(dir, s.face) <= 0.0) {
         if (!s.thin) {
-            return vec3<f32>(0.0);
+            return no_lighter();
         }
         from_here = s.position - s.face * ray_offset(s.position);
     }
     // (Short of the point, whose own surface is solid.)
-    let through = light_through(from_here, dir, 0.0, max(dist - 2.0 * ray_offset(s.position + picked_to), 0.0), MASK_SOLIDS, s.near);
-    return at_most(light * through * (total / f32(tries)) / (picked_bright * PI), MOST_LIGHT);
+    return Lighter(true, from_here, dir, max(dist - 2.0 * ray_offset(s.position + picked_to), 0.0), light * (total / f32(tries)) / (picked_bright * PI));
 }
 
 // How much of a light gets through to `origin + dir * t_max`: none past what is solid; through
@@ -2331,10 +2363,19 @@ fn direct_light(s: Surface, view: vec3<f32>) -> Direct {
         }
         if ((!afar || i == key) && end > start) {
             nearest = i == key;
-            through = light_through(from_here, dir, start, end, mask, select(s.near, 0.0, start > 0.0));
-            if (looks_past && blocked && blocked_by_player && all(through <= vec3<f32>(0.0))) {
-                player_out = true;
-                through = past_player * light_through(from_here, dir, start, end, mask, select(s.near, 0.0, start > 0.0));
+            // (Once more where Mario's shadow is what shaded it and is to go over to the game's:
+            // one call in a loop, not two, as the driver puts all of a function's code at each
+            // place it is called, and this one's is a large part of the pass.)
+            for (var again = 0u; again < 2u; again++) {
+                through = light_through(from_here, dir, start, end, mask, select(s.near, 0.0, start > 0.0));
+                if (again == 0u && looks_past && blocked && blocked_by_player && all(through <= vec3<f32>(0.0))) {
+                    player_out = true;
+                } else {
+                    break;
+                }
+            }
+            if (player_out) {
+                through *= past_player;
                 player_out = false;
             }
             if (nearest && blocked && all(through <= vec3<f32>(0.0))) {
@@ -2567,7 +2608,7 @@ fn sky(dir: vec3<f32>) -> vec3<f32> {
 // taken to get a share of `ambient` from further on.
 //
 // What gives light of its own (see `cs_material`) gives it here as where a path meets it, with
-// what the game's glows on it add, and what it hit is lit by those that do (`given_light`, by
+// what the game's glows on it add, and what it hit is lit by those that do (`given_light_to`, by
 // fewer points) as what the camera sees is: lava seen in ice is as bright as lava, and the rock
 // over it, seen in the ice, as orange as where it is seen straight on. (Before, a reflection
 // showed lava as its colour alone, and what stood by it as if there were none.)
@@ -2590,17 +2631,17 @@ fn light_along(h: Hit, dir: vec3<f32>, width: f32, ambient: vec3<f32>) -> vec3<f
     // they meet, which changes `rec`.)
     let given_too = reflections_given && ((trace.flags >> 8u) & 2u) == 0u && gives < 0.999;
     let origin = s.lifted + s.face * ray_offset(s.position);
-    if (!s.lit) {
-        var given = vec3<f32>(0.0);
-        if (given_too) {
-            given = given_light_by(s, origin, REFLECTED_GIVEN_TRIES);
-        }
-        return max(c, own) + c * given;
+    // (One call of each, not one in each branch: see `direct_light`.)
+    var lights = vec3<f32>(0.0);
+    if (s.lit) {
+        lights = direct_light(s, -dir).diffuse;
     }
-    let lights = direct_light(s, -dir).diffuse;
     var given = vec3<f32>(0.0);
     if (given_too) {
         given = given_light_by(s, origin, REFLECTED_GIVEN_TRIES);
+    }
+    if (!s.lit) {
+        return max(c, own) + c * given;
     }
     return c * (lights + ambient * END_AMBIENT + given) + own;
 }
@@ -2715,6 +2756,7 @@ fn see_through_light(dir: vec3<f32>, t_max: f32) -> vec4<f32> {
     let layer = find_layer(dir, t_max);
     let h = layer.seen;
     let c = layer.copy;
+    see_through_records = vec2<u32>(select(NO_RECORD, h.record, h.found), select(NO_RECORD, c.record, c.found));
     if (c.found) {
         reflection(c, dir, ICE_HEAD_ON);
     } else if (h.found) {
@@ -3030,14 +3072,97 @@ fn cs_direct(@builtin(global_invocation_id) id: vec3<u32>) {
     textureStore(out_direct, id.xy, vec4<f32>(direct, 1.0));
 }
 
-// The layer seen through (see `see_through_light`) for the pixel at every `LAYER_STEP`th place each
-// way, at the distance `cs_direct` found its first surface: the raster pass gathers it for the
-// pixels between from these. (A pass of its own, so that each group of threads is all
-// of pixels that need it: among all the pixels, the few that were traced cost as much as them all, a
-// group taking as long as the longest ray in it.)
+// The layer seen through (see `see_through_light`) is traced for one pixel in four (every second
+// place each way: `cs_layer`), and for the others only where the traced pixels round them do not
+// agree (`cs_layer_pick` picks them, `cs_layer_fix` traces them): the raster pass gathers the
+// light of the others from the pixels round each (`traced_light` in uber.wgsl). Traced for every
+// pixel, the layer was 0.8 to 3.2 ms of a picture of Cosmic Cove's pool on a Radeon RX 7900 XT;
+// traced for every fourth alone, a surface seen edge-on (the pool's far shore) was further off
+// from one row to the next than the gather takes for one surface, so the rows between were lit as
+// in the open, a dashed line of light, and so were the pixels round what stands in the water.
+const LAYER_STEP: u32 = 2u;
+// The words of `layer_work` before the traced pixels' results (the first four are told below; the
+// rest are for counts a shader made to find what to pick, see `SB4_PT_LAYER` in trace.rs), and the
+// words of each.
+const LAYER_HEAD: u32 = 16u;
+const LAYER_WORDS: u32 = 8u;
+// How far the light, and what it reflects, of the traced pixels round one pixel may differ, at the
+// most in any colour, for it to be gathered from them (0-1: the edge of a shadow on the water, of
+// a reflection, lies between them where they do).
+const LAYER_LIGHT_STEP: f32 = 0.05;
+const LAYER_SHINE_STEP: f32 = 0.05;
+
+fn layer_across() -> u32 {
+    return (trace.width + 1u) / 2u;
+}
+
+fn layer_down() -> u32 {
+    return (trace.height + 1u) / 2u;
+}
+
+// Where the result of the traced pixel `c` (a place in the quarter of the pixels) is in `layer_work`.
+fn layer_result_at(c: vec2<u32>) -> u32 {
+    return LAYER_HEAD + (c.y * layer_across() + c.x) * LAYER_WORDS;
+}
+
+// Where the list of the pixels picked is.
+fn layer_list_at() -> u32 {
+    return LAYER_HEAD + layer_across() * layer_down() * LAYER_WORDS;
+}
+
+// How far in front of the camera what the pixel's first surface is lies, 1e30 where it is the sky.
+fn solid_depth(p: vec2<u32>) -> f32 {
+    let m = met[p.y * trace.width + p.x];
+    if (m.record == NO_RECORD) {
+        return 1e30;
+    }
+    let ndc = (vec2<f32>(p) + 0.5 - vec2<f32>(trace.view_x, trace.view_y)) / vec2<f32>(trace.view_w, trace.view_h) * 2.0 - 1.0
+        - vec2<f32>(trace.jitter_x, trace.jitter_y);
+    return m.t / length(vec3<f32>((ndc.x + trace.p1) / trace.p0, (-ndc.y + trace.p3) / trace.p2, -1.0));
+}
+
+// Traces the layer at the pixel `p` and stores it; where `keep`, for the others to be told whether
+// they agree with it (see `layer_disagrees`). What the surface seen through reflects has alpha -1
+// where it reflects nothing: not traced is 0.
+fn trace_layer(p: vec2<u32>, keep: bool) {
+    let first = met[p.y * trace.width + p.x];
+    let dir = camera_ray(p);
+    let layer = see_through_light(dir, select(first.t, 1e30, first.record == NO_RECORD));
+    var shine = see_through_shine;
+    if (shine.a <= 0.0) {
+        shine = vec4<f32>(0.0, 0.0, 0.0, -1.0);
+    }
+    textureStore(out_see_through, p, layer);
+    textureStore(out_see_through, vec2<u32>(p.x + trace.width, p.y), shine);
+    if (keep) {
+        let at = layer_result_at(p / LAYER_STEP);
+        atomicStore(&layer_work[at], bitcast<u32>(layer.a));
+        atomicStore(&layer_work[at + 1u], see_through_records.x);
+        atomicStore(&layer_work[at + 2u], see_through_records.y);
+        atomicStore(&layer_work[at + 3u], pack2x16float(layer.rg));
+        atomicStore(&layer_work[at + 4u], pack2x16float(vec2<f32>(layer.b, shine.r)));
+        atomicStore(&layer_work[at + 5u], pack2x16float(shine.gb));
+        atomicStore(&layer_work[at + 6u], select(0u, 1u, see_through_shine.a > 0.0));
+        atomicStore(&layer_work[at + 7u], bitcast<u32>(solid_depth(p)));
+    }
+}
+
+// The layer seen through for the pixel at every `LAYER_STEP`th place each way, at the distance
+// `cs_direct` found its first surface. (A pass of its own, so that each group of threads is all
+// of pixels that need it: among all the pixels, the few that were traced cost as much as them all,
+// a group taking as long as the longest ray in it.) It also begins the list of the pixels to trace
+// again (`cs_layer_pick`), and gives the others no layer for the raster pass, which they are given
+// from the pixels round them if they are not traced.
 @compute @workgroup_size(8, 8)
 fn cs_layer(@builtin(global_invocation_id) id: vec3<u32>) {
-    let p = id.xy * u32(LAYER_STEP);
+    if (id.x == 0u && id.y == 0u) {
+        // (The number picked, and the groups of the dispatch that traces them.)
+        atomicStore(&layer_work[0], 0u);
+        atomicStore(&layer_work[1], 0u);
+        atomicStore(&layer_work[2], 1u);
+        atomicStore(&layer_work[3], 1u);
+    }
+    let p = id.xy * LAYER_STEP;
     if (p.x >= trace.width || p.y >= trace.height) {
         return;
     }
@@ -3047,11 +3172,150 @@ fn cs_layer(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     shadow_mask = select(MASK_SCENE, MASK_SOLIDS, (skip & 4u) != 0u);
     light_point = vec2<f32>(0.5);
-    let first = met[p.y * trace.width + p.x];
-    let dir = camera_ray(p);
-    let layer = see_through_light(dir, select(first.t, 1e30, first.record == NO_RECORD));
-    textureStore(out_see_through, p, layer);
-    textureStore(out_see_through, vec2<u32>(p.x + trace.width, p.y), see_through_shine);
+    trace_layer(p, true);
+    for (var k = 1u; k < LAYER_STEP * LAYER_STEP; k++) {
+        let q = p + vec2<u32>(k % LAYER_STEP, k / LAYER_STEP);
+        if (q.x < trace.width && q.y < trace.height) {
+            textureStore(out_see_through, q, vec4<f32>(0.0));
+            textureStore(out_see_through, vec2<u32>(q.x + trace.width, q.y), vec4<f32>(0.0));
+        }
+    }
+}
+
+// Whether the layer is to be traced at the pixel `q`, which `cs_layer` did not trace: when the
+// traced pixels round it (two beside it, or four) differ in what they found, or the pixel's own
+// first surface may be one that lies where the layer does.
+// They differ by the draw they met, the sheet that shows a copy of the screen, whether there is
+// anything, how far it is in front of the camera (more than the raster pass gathers over: the
+// slope of a surface seen edge-on), its light and what it reflects.
+fn layer_disagrees(q: vec2<u32>) -> bool {
+    let across = layer_across();
+    let down = layer_down();
+    let base = q / LAYER_STEP;
+    let wide = (q.x % LAYER_STEP) != 0u;
+    let tall = (q.y % LAYER_STEP) != 0u;
+    var n = 0u;
+    var found = 0u;
+    var shined = 0u;
+    var a_lo = 1e30;
+    var a_hi = 0.0;
+    var light_lo = vec3<f32>(1e30);
+    var light_hi = vec3<f32>(-1e30);
+    var shine_lo = vec3<f32>(1e30);
+    var shine_hi = vec3<f32>(-1e30);
+    var records = vec2<u32>(0u);
+    var same = true;
+    var nearest_solid = 1e30;
+    for (var k = 0u; k < 4u; k++) {
+        let o = vec2<u32>(k & 1u, k >> 1u);
+        let c = base + o;
+        if ((o.x == 1u && !wide) || (o.y == 1u && !tall) || c.x >= across || c.y >= down) {
+            continue;
+        }
+        let at = layer_result_at(c);
+        let a = bitcast<f32>(atomicLoad(&layer_work[at]));
+        let mine = vec2<u32>(atomicLoad(&layer_work[at + 1u]), atomicLoad(&layer_work[at + 2u]));
+        let lr = unpack2x16float(atomicLoad(&layer_work[at + 3u]));
+        let lb = unpack2x16float(atomicLoad(&layer_work[at + 4u]));
+        let sg = unpack2x16float(atomicLoad(&layer_work[at + 5u]));
+        if (n == 0u) {
+            records = mine;
+        } else if (any(mine != records)) {
+            same = false;
+        }
+        n++;
+        if (a > 0.0) {
+            found++;
+            a_lo = min(a_lo, a);
+            a_hi = max(a_hi, a);
+            let light = vec3<f32>(lr, lb.x);
+            light_lo = min(light_lo, light);
+            light_hi = max(light_hi, light);
+        }
+        if (atomicLoad(&layer_work[at + 6u]) != 0u) {
+            shined++;
+            let shine = vec3<f32>(lb.y, sg);
+            shine_lo = min(shine_lo, shine);
+            shine_hi = max(shine_hi, shine);
+        }
+        nearest_solid = min(nearest_solid, bitcast<f32>(atomicLoad(&layer_work[at + 7u])));
+    }
+    if (!same || (found != 0u && found != n) || (shined != 0u && shined != n)) {
+        return true;
+    }
+    if (shined == n && any(shine_hi - shine_lo > vec3<f32>(LAYER_SHINE_STEP))) {
+        return true;
+    }
+    let w = solid_depth(q);
+    if (found == n) {
+        let mid = (a_lo + a_hi) * 0.5;
+        // (What the raster pass gathers over: see `traced_light`.)
+        let near = mid * 0.03 + 0.5;
+        if (a_hi - a_lo > near * 0.5 || any(light_hi - light_lo > vec3<f32>(LAYER_LIGHT_STEP))) {
+            return true;
+        }
+        // The layer lies in front of what the pixel shows, or it does not, and then it has none
+        // (nothing was traced for it, which is right): within a gather's reach of what the pixel
+        // shows, which of the two it is cannot be told from the traced pixels.
+        return w < mid + near && w >= mid - near;
+    }
+    // None round it: but they looked as far as what each of them shows, and the pixel may show
+    // what is further.
+    return nearest_solid < w - (w * 0.03 + 0.5);
+}
+
+var<workgroup> picked: array<u32, 192>;
+var<workgroup> picked_count: atomic<u32>;
+var<workgroup> picked_base: u32;
+
+// Picks the pixels the layer is traced for, after `cs_layer`: those that `layer_disagrees` about,
+// a thread for each four pixels (a group of 16 by 16), put in `layer_work`'s list by the group in
+// one run, and the groups of `cs_layer_fix` made as many as they need.
+@compute @workgroup_size(8, 8)
+fn cs_layer_pick(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) local: u32) {
+    let skip = trace.flags >> 8u;
+    let on = (skip & 1u) == 0u && (trace.flags & 64u) != 0u;
+    if (local == 0u) {
+        atomicStore(&picked_count, 0u);
+    }
+    workgroupBarrier();
+    let p = id.xy * LAYER_STEP;
+    if (on && p.x < trace.width && p.y < trace.height) {
+        for (var k = 1u; k < LAYER_STEP * LAYER_STEP; k++) {
+            let q = p + vec2<u32>(k % LAYER_STEP, k / LAYER_STEP);
+            if (q.x < trace.width && q.y < trace.height && layer_disagrees(q)) {
+                let slot = atomicAdd(&picked_count, 1u);
+                picked[slot] = q.y * trace.width + q.x;
+            }
+        }
+    }
+    workgroupBarrier();
+    let n = atomicLoad(&picked_count);
+    if (local == 0u && n > 0u) {
+        let first = atomicAdd(&layer_work[0], n);
+        picked_base = first;
+        atomicMax(&layer_work[1], (first + n + 63u) / 64u);
+    }
+    workgroupBarrier();
+    let list = layer_list_at() + picked_base;
+    for (var i = local; i < n; i += 64u) {
+        atomicStore(&layer_work[list + i], picked[i]);
+    }
+}
+
+// The layer for the pixels `cs_layer_pick` picked, a thread each, packed so that every group of
+// threads is all of pixels that need it.
+@compute @workgroup_size(64)
+fn cs_layer_fix(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= atomicLoad(&layer_work[0])) {
+        return;
+    }
+    let code = atomicLoad(&layer_work[layer_list_at() + id.x]);
+    let p = vec2<u32>(code % trace.width, code / trace.width);
+    let skip = trace.flags >> 8u;
+    shadow_mask = select(MASK_SCENE, MASK_SOLIDS, (skip & 4u) != 0u);
+    light_point = vec2<f32>(0.5);
+    trace_layer(p, false);
 }
 
 // The light from around, the game's glows and what shiny surfaces reflect, for one pixel of each
@@ -3113,17 +3377,21 @@ fn cs_bounce(@builtin(global_invocation_id) id: vec3<u32>) {
     let origin = s.lifted + s.face * ray_offset(s.position);
     not_by = select(NO_RECORD, hit.record, (rec.flags & 128u) != 0u);
 
-    // The light of the game's glows near it (see `glow_light`) and of the surfaces that glow (see
+    // The light of the game's glows near it (see `glow_light_to`) and of the surfaces that glow (see
     // below): a light of its own, on top of the game's, which its colour multiplies.
     var glow = vec3<f32>(0.0);
-    if ((skip & 2u) == 0u && (trace.flags & 128u) != 0u) {
-        glow = glow_light(s, origin, width);
-    }
-    // (And of what gives light of its own: see `given_light`. The paths below leave its light at
+    // (And of what gives light of its own: see `given_light_to`. The paths below leave its light at
     // their first surface to it.)
     let given = (skip & 2u) == 0u;
-    if (given) {
-        glow += given_light(s, origin);
+    // (The shadow ray of both from one place: see `Lighter`.)
+    for (var k = 0u; k < 2u; k++) {
+        var lighter = no_lighter();
+        if (k == 0u && given && (trace.flags & 128u) != 0u) {
+            lighter = glow_light_to(s, origin, width);
+        } else if (k == 1u && given) {
+            lighter = given_light_to(s, origin, GIVEN_TRIES);
+        }
+        glow += shadowed(lighter, s);
     }
     var glows_met = vec3<f32>(0.0);
     // What a surface the pack tells of reflects of the light around it where it is too rough to
@@ -3242,7 +3510,7 @@ fn cs_bounce(@builtin(global_invocation_id) id: vec3<u32>) {
             // `GLOW_FROM` counts.) By a path's first surface alone, as its light is found by chance.
             var own = vec3<f32>(0.0);
             if (!t.lit) {
-                // (What `given_light` lit the first surface by, all of it, is not counted again
+                // (What `given_light_to` lit the first surface by, all of it, is not counted again
                 // where its path meets it by chance; nor taken for a lit window.)
                 // (As `cs_material_end` lists them: a share, 0-1, not a glow's mark.)
                 let listed = given && emits[h.record].whole.x > 0.0 && emits[h.record].whole.x <= 1.0;
@@ -3264,7 +3532,7 @@ fn cs_bounce(@builtin(global_invocation_id) id: vec3<u32>) {
             glowing += at_most(carried * own * keep, MOST_LIGHT);
             // (What is met, as lit as it is seen: its colour by its light, as a part of its light
             // in the open, and that light where the game lights it; and its own, all of it, lava
-            // that `given_light` lights the surface by too: that is its diffuse light, this its
+            // that `given_light_to` lights the surface by too: that is its diffuse light, this its
             // reflection.)
             if (sheen_here) {
                 var shines = own;

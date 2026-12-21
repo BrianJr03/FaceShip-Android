@@ -1733,7 +1733,8 @@ HD pack, the same inputs: the build before the merge beside the merged one), put
   Every sheet as near as the one met is looked at now, in the order `before` has them: 58
   pixels, which is what two runs of one build differ by. (The 12 sheets were not it: 64 changed
   nothing.)
-- **The layer is traced for every pixel** (`LAYER_STEP` is 1, in uber.wgsl and trace.rs; the
+- **The layer is traced for every pixel** (superseded by the eighteenth pass: one pixel in four, and
+  again where the traced ones round a pixel disagree; `LAYER_STEP` is 1 in uber.wgsl and trace.rs; the
   branch has 2). For one pixel in four, the rows between the traced ones found no traced pixel
   of a surface seen edge-on (the pool's far shore: a dashed line of light) nor round what stands
   in the water: 432 pixels against the 58, for 0.11 ms less of the 2.44 ms a picture takes the
@@ -2308,7 +2309,7 @@ screen), the card to itself. Main showed 60 pictures a second in Cosmic Cove's p
   where it was measured, without vsync, low latency, frame generation or a headset, and only while pictures go between
   traced ones; `SB4_PRESENT_APART` is 0 to leave it out and 1 to have it elsewhere (Linux's Radeons have the queue it needs;
   not run there).
-- **The tracer itself had become slower**: see below.
+- **The tracer itself had become slower**: see *Eighteenth pass, the tracer*.
 
 What it came to in Starship Mario (one run of 20 s each):
 
@@ -2318,6 +2319,79 @@ What it came to in Starship Mario (one run of 20 s each):
 | Now, FSR 3.1 | 174 | 5.7 and 7.0 |
 | Main, FSR 4 | 60 | 16.7 and 18.7 |
 | Now, FSR 4 | 160 | 5.7 and 12.9 |
+
+### Eighteenth pass, the tracer: the layer seen through, and the tracer's code
+
+The fast build of 17 December (branch `perf`, b715d73) took 9.5 to 9.7 ms of the card for a traced
+picture of Cosmic Cove's pool (RX 7900 XT, 3424x1346, FSR 3.1 Quality, the owner's settings, `place.sh`
+pool, the median of the traced pictures after game frame 3500); main took 14.3. Both were timed again
+in turns with this branch's, twice each, with one game program on the card (the programs counted every
+8 s, `runs/<name>/procs.txt`): the card's state had changed by then, old 12.0 and 12.1, main 15.6 and
+15.7, this branch 12.3 and 12.0 (the hub, Starship Mario: old 7.9 and 7.9, main 8.6 and 8.7, here 8.1; a
+first run 11.4 in which something else must have been on the card). So: **the same as the fast build
+(+0.0 to +0.3 ms), 3.4 ms under main; not the 9.5 ms asked for**, which the card was too slow to show in
+that hour, and which its first runs (old 9.5 against this branch's 10.1 to 10.6 before the last
+changes below) would put near 9.7 (not measured so). Two runs of one build differ by 0.1 to 0.3 ms; the per-pass lines
+of the trace timer (`SB4_TRACE_TIMER`) change with the place in the run and are compared only between
+ways of one run (`SB4_PT_CYCLE`).
+
+- **The layer seen through** (`cs_layer`, `cs_layer_pick`, `cs_layer_fix`; `layer_disagrees` in
+  pathtrace.wgsl; `traced_light` in uber.wgsl). `cs_layer` traces one pixel in four (`LAYER_STEP` 2) and
+  keeps each result (draw met, the sheet that shows a copy of the screen, whether anything, depth, light,
+  what it reflects, how far the pixel's first surface is: eight words) in `layer_work`, a part of the
+  pixels' buffer (`layer_work_at`). `cs_layer_pick` looks at each of the others with the two or four
+  traced pixels round it: they differ if the draws or sheets differ, if one found something and not the
+  other, if what they reflect or their light differs by more than 0.05 in any colour, if their depths
+  differ by more than half what the raster pass gathers over (3% and a half unit: the slope of a
+  surface seen edge-on), or if the pixel's own first surface lies within a gather's reach of the
+  layer's depth (the foam on the ground; whether it is in front is not told by the traced ones); where
+  none found anything, if a traced pixel's first surface is nearer than the pixel's own (they did not
+  look as far). Those pixels go into a list (one `atomicAdd` a group of 16 by 16, `atomicMax` on the
+  indirect dispatch's group count) and `cs_layer_fix` traces them in 64-thread groups, so that every
+  thread of a wave has a ray to trace. The raster pass gathers three by three round each pixel as
+  before; an untraced pixel has alpha 0 in the picture and takes what its reflection is from those
+  round it (a traced pixel that reflects nothing has alpha -1). In the pool `cs_layer_pick` picks 45 to
+  55 thousand pixels of 2.05 million (3%; the reasons by count: depth spread 40 to 75%, another draw or
+  sheet 30%, reflection 8%, the first surface within reach 8%, light under 1%): the layer goes from
+  3.5 to 1.6 ms (traced for every fourth pixel alone it was 0.85 to 0.9, the old build's 0.35 to 1.1).
+  Looked at beside main's, full size, in the pool from above and under water, its far shore, the foam,
+  the splash and the spray: no dashed light, no specks; but see below for what could be counted.
+- **The nearest-sheet rule stays** (every sheet in one place looked at, `LAYER_SAME_PLACE` 4): with
+  the rule cut to one sheet (side by side in one run, `SB4_PT_SHADER_B`) the layer was 1.73 ms against
+  1.74: the loop ends after the first call where the sheets are few. It costs nothing to keep.
+- **What the direct and bounce passes had gained was code, not work** (as the eleventh pass found for
+  registers: here lines of AMD's disassembly, `SB4_PT_STATS=<folder>`):
+
+  | | direct | bounce | layer |
+  |---|---|---|---|
+  | 17 Dec (b715d73) | 13.5k lines, 96 B scratch | 49k, 480 B | 44.5k, 144 B |
+  | main | 20.9k, 576 B | 85k, 1232 B | 64.8k, 384 B |
+  | now | 14.9k, 384 B | 59k, 928 B | 46k, ~370 B |
+
+  Every call of `light_through` puts its ray queries and texture stages in place (some 6,000 lines),
+  and `direct_light` had two (the second for Mario's shadow gone over to the game's), `light_along` two
+  calls of `given_light_by`, and `cs_bounce` called `glow_light` and `given_light` each with a shadow
+  ray of its own. They are one call each now, in a loop or a `Lighter` (`glow_light_to`,
+  `given_light_to`, `shadowed`), the same maths in the same order. Side by side in one run
+  (`SB4_PT_CYCLE=0,b0`, before in the `b` pipelines): direct 4.25 to 3.44, layer 1.54 to 1.39, bounce
+  1.97 to 1.47 ms (1.5 ms of the card).
+- **The materials** cost 0.28 ms now (direct 3.66 to 3.59, bounce 1.53 to 1.32 with them left out by
+  the new debug value 524288, in one run), of 0.77 in main: the same code size.
+- **Not found**: the shadow rays of what the camera sees took 1.1 ms of the pool's direct pass
+  (3.66 with, 2.54 with what is seen through left out of them, debug 64) and the same on the card's
+  slower days. A try that took the sheets that show a copy of the screen out of every ray but the layer's
+  (a part and a mask of their own) changed none of it (the water's sheets that shade are not those), and
+  was left out.
+- **Development aids**: `SB4_PT_LAYER=1` says every 300 pictures how many pixels were traced again
+  (words 4 to 15 of `layer_work` are for a shader's own counts, as the one that found the reasons
+  above); debug value 524288 leaves the materials out. The build's two tests: `the_layers_list_has_room_for_every_pixel_it_may_pick` (the buffer's sizes and offsets, and that the shader's constants
+  are trace.rs's).
+- **Not tested**: NVIDIA and Intel cards, Linux and macOS (the new passes use nothing of AMD's; a
+  workgroup's shared list, `atomicMax` and an indirect dispatch are plain Vulkan 1.3), HDR, FSR 4 with
+  it; pictures against main by pixel count: the game's frames are not the same in two runs (Mario's
+  pose, a Koopa, the splash differ by what the PC was doing: one build against itself, mean 0.09 to
+  0.11 of 255 and 48 to 70 pixels more than 24 off in the pool, this branch against main 0.12 to 0.21
+  and 47 to 330), so the edges were looked at in crops and not counted.
 
 ## Graphics API
 
