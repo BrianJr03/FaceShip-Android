@@ -27,7 +27,6 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -42,10 +41,7 @@ import jr.brian.faceship.mods.GbArchiveFormat
 import jr.brian.faceship.mods.GbFileBlocker
 import jr.brian.faceship.mods.GbModDetails
 import jr.brian.faceship.mods.GbScreenshot
-import jr.brian.faceship.ui.components.FsButton
 import jr.brian.faceship.ui.components.NebulaBackground
-import jr.brian.faceship.ui.components.StatusBanner
-import jr.brian.faceship.ui.components.StatusTone
 import jr.brian.faceship.ui.focus.bringIntoViewOnFocus
 import jr.brian.faceship.ui.focus.fsFocusIndication
 import jr.brian.faceship.ui.theme.FsPreviews
@@ -57,7 +53,6 @@ private const val SHOT_HEIGHT_STEPS = 3
 
 private const val KEY_HEADER = "header"
 private const val KEY_STATUS = "status"
-private const val KEY_INSTALLED = "installed"
 private const val KEY_FILES = "files"
 private const val KEY_NO_FILES = "no-files"
 private const val KEY_SHOTS_TITLE = "shots-title"
@@ -68,13 +63,12 @@ private const val KEY_FILE_PREFIX = "file:"
 
 /**
  * A mod's page: files first (focus lands on the first one that installs), then screenshots and
- * the description. After an install, a banner says it is in Home turned off, with [onBackHome].
+ * the description. A finished install hands over to [ReadyToPlayScreen].
  */
 @Composable
 fun ModDetailsScreen(
     state: ModDetailsUiState,
     onIntent: (ModDetailsIntent) -> Unit,
-    onBackHome: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
@@ -99,7 +93,6 @@ fun ModDetailsScreen(
             item(key = KEY_HEADER) { DetailsHeader(state) }
             when {
                 details != null -> {
-                    installedBanner(state.install, details.name, onBackHome)
                     files(state, details, onIntent, firstInstallable, firstInstall)
                     screenshots(details.screenshots)
                     about(details.description)
@@ -157,27 +150,6 @@ private fun DetailsHeader(state: ModDetailsUiState, modifier: Modifier = Modifie
         details?.summary?.takeIf { it.isNotBlank() }?.let { summary ->
             Text(text = summary, style = FsTheme.typography.body, color = FsTheme.colors.textPrimary)
         }
-    }
-}
-
-private fun LazyListScope.installedBanner(install: InstallStatus, name: String, onBackHome: () -> Unit) {
-    if (install !is InstallStatus.Installed) return
-    item(key = KEY_INSTALLED) {
-        val backHome = remember { FocusRequester() }
-        LaunchedEffect(Unit) { runCatching { backHome.requestFocus() } }
-        StatusBanner(
-            tone = StatusTone.Info,
-            title = stringResource(R.string.details_installed_title),
-            message = stringResource(R.string.details_installed_message, name),
-            modifier = Modifier.padding(vertical = FsTheme.spacing.sm),
-            action = {
-                FsButton(
-                    text = stringResource(R.string.details_back_home),
-                    onClick = onBackHome,
-                    modifier = Modifier.focusRequester(backHome).bringIntoViewOnFocus(),
-                )
-            },
-        )
     }
 }
 
@@ -301,7 +273,6 @@ private fun ModDetailsScreenPreview() {
                 install = InstallStatus.Installed(zip.id, listOf(mod.name)),
             ),
             onIntent = {},
-            onBackHome = {},
         )
     }
 }
@@ -321,7 +292,6 @@ private fun ModDetailsOfflinePreview() {
                 problem = BrowseProblem.Offline,
             ),
             onIntent = {},
-            onBackHome = {},
         )
     }
 }

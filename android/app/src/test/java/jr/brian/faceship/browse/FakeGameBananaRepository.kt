@@ -8,6 +8,7 @@ import jr.brian.faceship.mods.GbInstallState
 import jr.brian.faceship.mods.GbMod
 import jr.brian.faceship.mods.GbModDetails
 import jr.brian.faceship.mods.GbPage
+import jr.brian.faceship.mods.GbSort
 import jr.brian.faceship.mods.ModBridgeException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -24,22 +25,33 @@ class FakeGameBananaRepository(
 ) : GameBananaRepository {
 
     val searches = mutableListOf<Pair<String, Int>>()
+    val sorts = mutableListOf<GbSort>()
     var failSearchPages = mutableSetOf<Int>()
     var failDetails = false
     var installSteps = Channel<GbInstallState>(Channel.UNLIMITED)
     var installCanceled = false
     var installs = 0
 
-    override suspend fun search(query: String, page: Int): Result<GbPage> {
+    var detailsCalls = 0
+
+    override suspend fun search(query: String, page: Int, sort: GbSort): Result<GbPage> {
         searches += query to page
+        sorts += sort
         if (page in failSearchPages) return Result.failure(ModBridgeException("server said no"))
         val from = (page - 1) * pageSize
         val ids = (from until minOf(from + pageSize, total)).map { it.toLong() }
         return Result.success(GbPage(ids.map { mod(it) }, total.toLong(), complete = from + pageSize >= total))
     }
 
-    override suspend fun details(modId: Long): Result<GbModDetails> =
-        if (failDetails) Result.failure(ModBridgeException("no page")) else Result.success(detailsOf(modId))
+    /** Mods whose every file is blocked (a 7z only). */
+    val blockedMods = mutableSetOf<Long>()
+
+    override suspend fun details(modId: Long): Result<GbModDetails> {
+        detailsCalls++
+        if (failDetails) return Result.failure(ModBridgeException("no page"))
+        val details = detailsOf(modId)
+        return Result.success(if (modId in blockedMods) details.copy(files = details.files.take(1)) else details)
+    }
 
     override fun install(modId: Long, file: GbFile, displayName: String): Flow<GbInstallState> {
         installs++

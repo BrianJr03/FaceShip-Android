@@ -23,6 +23,9 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import jr.brian.faceship.R
+import jr.brian.faceship.browse.BrowseUiState
+import jr.brian.faceship.browse.DiscoverDeck
+import jr.brian.faceship.browse.ModDetailsUiState
 import jr.brian.faceship.dual.TouchActionButton
 import jr.brian.faceship.home.ModItem
 import jr.brian.faceship.home.ModsIntent
@@ -45,6 +48,7 @@ fun ControlDeckRoute(
     deck: DeckViewModel,
     mods: ModsViewModel,
     settings: SettingsViewModel,
+    discover: @Composable (Modifier) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val deckState by deck.state.collectAsStateWithLifecycle()
@@ -55,6 +59,7 @@ fun ControlDeckRoute(
         mods = modsState,
         onSelectTab = { deck.onIntent(DeckIntent.Select(it)) },
         onModsIntent = mods::onIntent,
+        discover = discover,
         modifier = modifier,
         settings = settingsState,
         onSettingsIntent = settings::onIntent,
@@ -71,6 +76,7 @@ fun ControlDeck(
     mods: ModsUiState,
     onSelectTab: (DeckTab) -> Unit,
     onModsIntent: (ModsIntent) -> Unit,
+    discover: @Composable (Modifier) -> Unit,
     modifier: Modifier = Modifier,
     settings: SettingsUiState = SettingsUiState(),
     onSettingsIntent: (SettingsIntent) -> Unit = {},
@@ -88,6 +94,7 @@ fun ControlDeck(
                 tab = tab,
                 mods = mods,
                 onModsIntent = onModsIntent,
+                discover = discover,
                 settings = settings,
                 onSettingsIntent = onSettingsIntent,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -102,17 +109,14 @@ private fun DeckPanel(
     tab: DeckTab,
     mods: ModsUiState,
     onModsIntent: (ModsIntent) -> Unit,
+    discover: @Composable (Modifier) -> Unit,
     settings: SettingsUiState,
     onSettingsIntent: (SettingsIntent) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     when (tab) {
         DeckTab.Loadout -> DeckLoadout(state = mods, onIntent = onModsIntent, modifier = modifier.fillMaxHeight())
-        DeckTab.Discover -> DeckPlaceholder(
-            title = stringResource(R.string.deck_discover_title),
-            message = stringResource(R.string.deck_discover_message),
-            modifier = modifier,
-        )
+        DeckTab.Discover -> discover(modifier)
         DeckTab.Settings -> SettingsList(state = settings, onIntent = onSettingsIntent, modifier = modifier)
     }
 }
@@ -180,7 +184,7 @@ private fun previewMods(): ModsUiState {
 @Composable
 private fun ControlDeckLoadoutPreview() {
     FsTheme {
-        ControlDeck(tab = DeckTab.Loadout, mods = previewMods(), onSelectTab = {}, onModsIntent = {})
+        ControlDeck(tab = DeckTab.Loadout, mods = previewMods(), onSelectTab = {}, onModsIntent = {}, discover = {})
     }
 }
 
@@ -193,6 +197,16 @@ private fun ControlDeckDiscoverPreview() {
             mods = ModsUiState(loading = false, importing = true),
             onSelectTab = {},
             onModsIntent = {},
+            discover = { modifier ->
+                DiscoverDeck(
+                    browse = BrowseUiState(),
+                    details = ModDetailsUiState(),
+                    onBrowseIntent = {},
+                    onDetailsIntent = {},
+                    onReady = {},
+                    modifier = modifier,
+                )
+            },
         )
     }
 }
@@ -201,6 +215,6 @@ private fun ControlDeckDiscoverPreview() {
 @Composable
 private fun ControlDeckSettingsPreview() {
     FsTheme {
-        ControlDeck(tab = DeckTab.Settings, mods = previewMods(), onSelectTab = {}, onModsIntent = {})
+        ControlDeck(tab = DeckTab.Settings, mods = previewMods(), onSelectTab = {}, onModsIntent = {}, discover = {})
     }
 }

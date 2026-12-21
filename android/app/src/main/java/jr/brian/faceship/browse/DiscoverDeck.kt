@@ -1,0 +1,402 @@
+package jr.brian.faceship.browse
+
+import android.text.format.Formatter
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import jr.brian.faceship.R
+import jr.brian.faceship.dual.TouchActionButton
+import jr.brian.faceship.home.ModsIntent
+import jr.brian.faceship.mods.GbArchiveFormat
+import jr.brian.faceship.mods.GbFile
+import jr.brian.faceship.mods.GbFileBlocker
+import jr.brian.faceship.mods.GbMod
+import jr.brian.faceship.mods.GbModDetails
+import jr.brian.faceship.mods.GbSort
+import jr.brian.faceship.ui.components.FsCard
+import jr.brian.faceship.ui.components.FsFill
+import jr.brian.faceship.ui.components.fsFill
+import jr.brian.faceship.ui.components.glassFill
+import jr.brian.faceship.ui.theme.FsPreviews
+import jr.brian.faceship.ui.theme.FsTheme
+
+/** The deck's Discover tab wired to the same [browse] and [details] as the top screen. */
+@Composable
+fun DiscoverDeckRoute(
+    browse: BrowseViewModel,
+    details: ModDetailsViewModel,
+    onModsIntent: (ModsIntent) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val browseState by browse.state.collectAsStateWithLifecycle()
+    val detailsState by details.state.collectAsStateWithLifecycle()
+    DiscoverDeck(
+        browse = browseState,
+        details = detailsState,
+        onBrowseIntent = browse::onIntent,
+        onDetailsIntent = details::onIntent,
+        onReady = { answerReady(it, detailsState, details::onIntent, onModsIntent) },
+        modifier = modifier,
+    )
+}
+
+/**
+ * Touch only: the search box (its keyboard opens in place of the rest), the list's order, and
+ * Install for the mod in focus on the top screen, with its progress and the Turn on offer.
+ */
+@Composable
+fun DiscoverDeck(
+    browse: BrowseUiState,
+    details: ModDetailsUiState,
+    onBrowseIntent: (BrowseIntent) -> Unit,
+    onDetailsIntent: (ModDetailsIntent) -> Unit,
+    onReady: (ReadyAnswer) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var typing by rememberSaveable { mutableStateOf(false) }
+    Column(
+        modifier = modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.md),
+    ) {
+        DeckSearchBox(query = browse.query, typing = typing, onClick = { typing = !typing })
+        if (typing) {
+            DeckKeyboard(
+                onType = { onBrowseIntent(BrowseIntent.QueryChanged(browse.query + it)) },
+                onDelete = { onBrowseIntent(BrowseIntent.QueryChanged(browse.query.dropLast(1))) },
+                onClear = { onBrowseIntent(BrowseIntent.ClearSearch) },
+                onSearch = {
+                    onBrowseIntent(BrowseIntent.Search)
+                    typing = false
+                },
+            )
+        } else {
+            SortChips(state = browse, onIntent = onBrowseIntent)
+            DeckInstallCard(state = details, onIntent = onDetailsIntent, onReady = onReady)
+        }
+    }
+}
+
+@Composable
+private fun DeckSearchBox(query: String, typing: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val colors = FsTheme.colors
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = FsTheme.focus.minTarget)
+            .fsFill(glassFill(focused = typing), FsTheme.shapes.pill)
+            .focusProperties { canFocus = false }
+            .clickable(
+                onClickLabel = stringResource(
+                    if (typing) R.string.discover_keyboard_close else R.string.discover_keyboard_open,
+                ),
+                role = Role.Button,
+                indication = ripple(),
+                interactionSource = null,
+                onClick = onClick,
+            )
+            .padding(horizontal = FsTheme.spacing.lg, vertical = FsTheme.spacing.sm),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Text(
+            text = query.ifEmpty { stringResource(R.string.browse_search_hint) },
+            style = FsTheme.typography.body,
+            color = if (query.isEmpty()) colors.textTertiary else colors.textPrimary,
+        )
+    }
+}
+
+/** Most downloaded or New: the whole list in that order. Neither is picked while searching. */
+@Composable
+private fun SortChips(state: BrowseUiState, onIntent: (BrowseIntent) -> Unit, modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier.fillMaxWidth().selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm),
+    ) {
+        GbSort.entries.forEach { sort ->
+            DeckChip(
+                text = stringResource(sort.labelRes()),
+                selected = state.searchedQuery.isEmpty() && state.sort == sort,
+                onClick = { onIntent(BrowseIntent.ShowAll(sort)) },
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+private fun GbSort.labelRes(): Int = when (this) {
+    GbSort.MostDownloaded -> R.string.discover_chip_most_downloaded
+    GbSort.Newest -> R.string.discover_chip_newest
+}
+
+@Composable
+private fun DeckChip(text: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val colors = FsTheme.colors
+    val fill = if (selected) {
+        FsFill(top = colors.glassHigh, border = colors.accent)
+    } else {
+        FsFill(top = Color.Transparent, border = colors.glassBorder)
+    }
+    Box(
+        modifier = modifier
+            .heightIn(min = FsTheme.focus.minTarget)
+            .fsFill(fill, FsTheme.shapes.pill)
+            .focusProperties { canFocus = false }
+            .selectable(
+                selected = selected,
+                interactionSource = null,
+                indication = ripple(),
+                role = Role.RadioButton,
+                onClick = onClick,
+            )
+            .padding(horizontal = FsTheme.spacing.md, vertical = FsTheme.spacing.sm),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            style = FsTheme.typography.label,
+            color = if (selected) colors.accent else colors.textSecondary,
+        )
+    }
+}
+
+/** The offer after an install, else the running install, else Install for the mod in focus up top. */
+@Composable
+private fun DeckInstallCard(
+    state: ModDetailsUiState,
+    onIntent: (ModDetailsIntent) -> Unit,
+    onReady: (ReadyAnswer) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    FsCard(modifier = modifier) {
+        when {
+            state.readyToPlay -> DeckReady(modName = state.installTarget?.modName.orEmpty(), onReady = onReady)
+            state.installing -> DeckInstalling(state = state, onIntent = onIntent)
+            else -> DeckCardContent(card = state.deckCard, install = state.install, onIntent = onIntent)
+        }
+    }
+}
+
+@Composable
+private fun DeckReady(modName: String, onReady: (ReadyAnswer) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm)) {
+        CardTitle(stringResource(R.string.discover_ready_title))
+        CardText(stringResource(R.string.discover_ready_message, modName))
+        TouchActionButton(
+            text = stringResource(R.string.discover_turn_on_and_play),
+            onClick = { onReady(ReadyAnswer.TurnOnAndPlay) },
+            primary = true,
+            compact = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm)) {
+            TouchActionButton(
+                text = stringResource(R.string.discover_turn_on),
+                onClick = { onReady(ReadyAnswer.TurnOn) },
+                compact = true,
+                modifier = Modifier.weight(1f),
+            )
+            TouchActionButton(
+                text = stringResource(R.string.discover_not_now),
+                onClick = { onReady(ReadyAnswer.NotNow) },
+                compact = true,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun DeckInstalling(state: ModDetailsUiState, onIntent: (ModDetailsIntent) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm)) {
+        CardTitle(stringResource(R.string.discover_deck_installing, state.installTarget?.modName.orEmpty()))
+        InstallProgress(state.install)
+        if (state.install is InstallStatus.Downloading) {
+            TouchActionButton(
+                text = stringResource(R.string.details_cancel),
+                onClick = { onIntent(ModDetailsIntent.CancelInstall) },
+                compact = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun DeckCardContent(card: DeckCard, install: InstallStatus, onIntent: (ModDetailsIntent) -> Unit) {
+    when (card) {
+        DeckCard.None -> CardText(stringResource(R.string.discover_deck_pick))
+        is DeckCard.Loading -> CardWithText(card.mod.name, stringResource(R.string.discover_deck_checking))
+        is DeckCard.Problem -> CardWithText(
+            title = card.mod.name,
+            text = when (val problem = card.problem) {
+                BrowseProblem.Offline -> stringResource(R.string.discover_deck_offline)
+                is BrowseProblem.Error -> stringResource(R.string.discover_deck_problem, problem.reason)
+            },
+        )
+        is DeckCard.Blocked -> CardWithText(
+            title = card.details.name,
+            text = card.file?.let { blockerText(it) } ?: stringResource(R.string.details_no_files),
+            warning = true,
+        )
+        is DeckCard.Ready -> DeckReadyToInstall(card = card, install = install, onIntent = onIntent)
+    }
+}
+
+@Composable
+private fun DeckReadyToInstall(card: DeckCard.Ready, install: InstallStatus, onIntent: (ModDetailsIntent) -> Unit) {
+    val last = install.takeIf { it.fileId == card.file.id } ?: InstallStatus.Idle
+    val installed = last is InstallStatus.Installed
+    Column(verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm)) {
+        CardTitle(card.details.name)
+        CardText(
+            stringResource(
+                R.string.discover_file_size,
+                card.file.name,
+                Formatter.formatShortFileSize(LocalContext.current, card.file.sizeBytes),
+            ),
+        )
+        InstallProgress(last)
+        TouchActionButton(
+            text = stringResource(if (installed) R.string.details_installed_short else R.string.details_install),
+            onClick = { onIntent(ModDetailsIntent.InstallDeckCard) },
+            enabled = !installed,
+            primary = true,
+            compact = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+private fun CardWithText(title: String, text: String, warning: Boolean = false) {
+    Column(verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm)) {
+        CardTitle(title)
+        CardText(text = text, warning = warning)
+    }
+}
+
+@Composable
+private fun CardTitle(text: String) {
+    Text(text = text, style = FsTheme.typography.title, color = FsTheme.colors.textPrimary)
+}
+
+@Composable
+private fun CardText(text: String, warning: Boolean = false) {
+    Text(
+        text = text,
+        style = FsTheme.typography.body,
+        color = if (warning) FsTheme.colors.warning else FsTheme.colors.textSecondary,
+    )
+}
+
+private fun previewDetails(mod: GbMod, file: GbFile) = GbModDetails(
+    id = mod.id,
+    name = mod.name,
+    author = mod.author,
+    category = mod.category,
+    version = "",
+    summary = "",
+    description = "",
+    downloads = 0,
+    likes = 0,
+    views = 0,
+    updatedEpochSeconds = 0,
+    screenshots = emptyList(),
+    files = listOf(file),
+    elsewhere = emptyList(),
+    pageUrl = "",
+)
+
+@FsPreviews
+@Composable
+private fun DiscoverDeckInstallPreview() {
+    FsTheme {
+        val mod = previewMod(
+            id = 1,
+            name = stringResource(R.string.preview_mod_name),
+            author = stringResource(R.string.preview_gb_author),
+            category = stringResource(R.string.preview_gb_category),
+        )
+        val file = previewFile(1, stringResource(R.string.preview_gb_file_zip), GbArchiveFormat.ZIP)
+        DiscoverDeck(
+            browse = BrowseUiState(status = BrowseStatus.Ready),
+            details = ModDetailsUiState(
+                focused = mod,
+                focusedDetails = previewDetails(mod, file),
+                install = InstallStatus.Downloading(file.id, 1_500_000, file.sizeBytes),
+                installTarget = InstallTarget(mod.id, mod.name, file.name),
+            ),
+            onBrowseIntent = {},
+            onDetailsIntent = {},
+            onReady = {},
+            modifier = Modifier.background(FsTheme.colors.background).padding(FsTheme.spacing.xl),
+        )
+    }
+}
+
+@FsPreviews
+@Composable
+private fun DiscoverDeckBlockedPreview() {
+    FsTheme {
+        val mod = previewMod(
+            id = 2,
+            name = stringResource(R.string.preview_mod_name_2),
+            author = stringResource(R.string.preview_gb_author),
+            category = stringResource(R.string.preview_gb_category),
+        )
+        val file = previewFile(2, stringResource(R.string.preview_gb_file_7z), GbArchiveFormat.SEVEN_ZIP, GbFileBlocker.NOT_ZIP)
+        DiscoverDeck(
+            browse = BrowseUiState(sort = GbSort.Newest, status = BrowseStatus.Ready),
+            details = ModDetailsUiState(focused = mod, focusedDetails = previewDetails(mod, file)),
+            onBrowseIntent = {},
+            onDetailsIntent = {},
+            onReady = {},
+            modifier = Modifier.background(FsTheme.colors.background).padding(FsTheme.spacing.xl),
+        )
+    }
+}
+
+@FsPreviews
+@Composable
+private fun DiscoverDeckReadyPreview() {
+    FsTheme {
+        val name = stringResource(R.string.preview_mod_name)
+        DiscoverDeck(
+            browse = BrowseUiState(status = BrowseStatus.Ready),
+            details = ModDetailsUiState(
+                install = InstallStatus.Installed(1, listOf(name)),
+                installTarget = InstallTarget(1, name, name),
+                readyToPlay = true,
+            ),
+            onBrowseIntent = {},
+            onDetailsIntent = {},
+            onReady = {},
+            modifier = Modifier.background(FsTheme.colors.background).padding(FsTheme.spacing.xl),
+        )
+    }
+}

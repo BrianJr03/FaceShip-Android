@@ -61,6 +61,7 @@ class ModsViewModel @Inject constructor(
             is ModsIntent.MoveTo -> if (carried == null) moveTo(intent.name, intent.index)
             is ModsIntent.Import -> import(intent.uri)
             ModsIntent.TurnOnInstalled -> turnOnInstalled()
+            is ModsIntent.TurnOnNew -> turnOnNew(intent.mods, intent.play)
             ModsIntent.Play -> {
                 drop()
                 play()
@@ -154,6 +155,20 @@ class ModsViewModel @Inject constructor(
         _state.update { it.copy(message = null) }
         val turnOn = message.mods.filter { it in installed && it !in enabled }
         if (turnOn.isNotEmpty()) save(enabled + turnOn)
+    }
+
+    /** Reads the folder first: the new mods aren't in [installed] until it is read again. */
+    private fun turnOnNew(names: List<String>, play: Boolean) {
+        viewModelScope.launch {
+            val failure = disk.withLock { load() }
+            _state.update { state ->
+                state.copy(mods = items(), message = failure?.let { HomeMessage.LoadFailed(it.reason()) } ?: state.message)
+            }
+            val turnOn = names.filter { it in installed && it !in enabled }
+            if (turnOn.isNotEmpty()) save(enabled + turnOn)
+            // Queued behind the save on the same lock, so the game reads the new list.
+            if (play) play()
+        }
     }
 
     private fun save(next: List<String>) {

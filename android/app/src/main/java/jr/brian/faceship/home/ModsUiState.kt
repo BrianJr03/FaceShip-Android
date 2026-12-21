@@ -86,6 +86,12 @@ sealed interface ModsIntent {
     /** Turns on the mods of the [HomeMessage.Installed] message. */
     data object TurnOnInstalled : ModsIntent
 
+    /**
+     * Turns on [mods] (folders just installed from GameBanana, not listed yet) at the end of the
+     * load order, then starts the game with [play].
+     */
+    data class TurnOnNew(val mods: List<String>, val play: Boolean) : ModsIntent
+
     data object Play : ModsIntent
 
     data object DismissMessage : ModsIntent

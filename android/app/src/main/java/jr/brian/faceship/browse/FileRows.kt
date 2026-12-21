@@ -1,6 +1,7 @@
 package jr.brian.faceship.browse
 
 import android.text.format.Formatter
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -97,7 +98,7 @@ private fun InstallButton(
 
 /** Progress while downloading or installing, else how the last try ended. */
 @Composable
-private fun InstallProgress(install: InstallStatus) {
+internal fun InstallProgress(install: InstallStatus) {
     val context = LocalContext.current
     val colors = FsTheme.colors
     when (install) {
@@ -139,18 +140,25 @@ private fun InstallProgress(install: InstallStatus) {
     }
 }
 
+/** A string resource and its one argument, if it takes one. */
+data class TextRes(@param:StringRes val res: Int, val arg: String? = null)
+
 /** Why [file] can't be installed on Android, in plain words. */
-@Composable
-fun blockerText(file: GbFile): String = when (file.blocker) {
-    GbFileBlocker.EMPTY -> stringResource(R.string.blocker_empty)
-    GbFileBlocker.ARCHIVED -> stringResource(R.string.blocker_archived)
-    GbFileBlocker.NOT_CLEAN -> stringResource(R.string.blocker_not_clean)
-    GbFileBlocker.NO_MD5 -> stringResource(R.string.blocker_no_md5)
+fun blockerOf(file: GbFile): TextRes = when (file.blocker) {
+    GbFileBlocker.EMPTY -> TextRes(R.string.blocker_empty)
+    GbFileBlocker.ARCHIVED -> TextRes(R.string.blocker_archived)
+    GbFileBlocker.NOT_CLEAN -> TextRes(R.string.blocker_not_clean)
+    GbFileBlocker.NO_MD5 -> TextRes(R.string.blocker_no_md5)
     GbFileBlocker.NOT_ZIP -> file.format?.takeIf { it != GbArchiveFormat.ZIP }
-        ?.let { stringResource(R.string.blocker_not_zip_format, it.key) }
-        ?: stringResource(R.string.blocker_not_zip)
-    GbFileBlocker.NOT_ARCHIVE -> stringResource(R.string.blocker_not_archive)
-    null -> stringResource(R.string.blocker_unknown)
+        ?.let { TextRes(R.string.blocker_not_zip_format, it.key) }
+        ?: TextRes(R.string.blocker_not_zip)
+    GbFileBlocker.NOT_ARCHIVE -> TextRes(R.string.blocker_not_archive)
+    null -> TextRes(R.string.blocker_unknown)
+}
+
+@Composable
+fun blockerText(file: GbFile): String = blockerOf(file).let { text ->
+    text.arg?.let { stringResource(text.res, it) } ?: stringResource(text.res)
 }
 
 internal fun previewFile(id: Long, name: String, format: GbArchiveFormat, blocker: GbFileBlocker? = null) = GbFile(

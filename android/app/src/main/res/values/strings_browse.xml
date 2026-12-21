@@ -42,9 +42,6 @@
     <string name="details_canceled">Download canceled.</string>
     <string name="details_install_failed">Couldn\'t install it: %1$s</string>
     <string name="details_install_offline">Couldn\'t install it: you\'re offline.</string>
-    <string name="details_installed_title">Installed, turned off</string>
-    <string name="details_installed_message">%1$s is in your mods and off for now. Turn it on from Home.</string>
-    <string name="details_back_home">Back to Home</string>
 
     <string name="blocker_empty">This file is only a placeholder; the real download is on another site.</string>
     <string name="blocker_archived">GameBanana archived this file, so it can\'t be downloaded.</string>

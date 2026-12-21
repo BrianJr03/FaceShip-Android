@@ -17,7 +17,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
- * GameBanana's mods for the typed query, a page at a time. Opens on the most downloaded; a new
+ * GameBanana's mods for the typed query, a page at a time. Opens on the most downloaded (the
+ * deck's chips switch to the newest); a new
  * search drops the one still running. While offline shows, the network coming back retries once.
  */
 @HiltViewModel
@@ -47,6 +48,10 @@ class BrowseViewModel @Inject constructor(
                 _state.update { it.copy(query = "") }
                 search("")
             }
+            is BrowseIntent.ShowAll -> {
+                _state.update { it.copy(query = "", sort = intent.sort) }
+                search("")
+            }
         }
     }
 
@@ -73,7 +78,7 @@ class BrowseViewModel @Inject constructor(
                 _state.update { it.copy(status = BrowseStatus.Failed(BrowseProblem.Offline)) }
                 return@launch
             }
-            repository.search(query, FIRST_PAGE).fold(
+            repository.search(query, FIRST_PAGE, _state.value.sort).fold(
                 onSuccess = { result ->
                     page = FIRST_PAGE
                     _state.update {
@@ -99,7 +104,7 @@ class BrowseViewModel @Inject constructor(
         val query = current.searchedQuery
         _state.update { it.copy(loadingMore = true) }
         job = viewModelScope.launch {
-            repository.search(query, page + 1).fold(
+            repository.search(query, page + 1, current.sort).fold(
                 onSuccess = { result ->
                     page += 1
                     _state.update { state ->

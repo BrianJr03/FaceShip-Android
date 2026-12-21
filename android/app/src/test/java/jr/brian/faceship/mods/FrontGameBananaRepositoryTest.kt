@@ -21,7 +21,7 @@ class FrontGameBananaRepositoryTest {
         var blockUntilCancelled = false
         val downloads = mutableListOf<Pair<Long, Long>>()
 
-        override fun search(query: String, page: Int): String? = GameBananaJsonTest.PAGE
+        override fun search(query: String, page: Int, newest: Boolean): String? = GameBananaJsonTest.PAGE
         override fun details(modId: Long): String? = """{"error": "no such mod"}"""
 
         override fun download(jobId: Long, modId: Long, fileId: Long): String? {

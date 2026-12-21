@@ -25,8 +25,8 @@ class FrontGameBananaRepository @Inject constructor(
 
     private val nextJob = AtomicLong()
 
-    override suspend fun search(query: String, page: Int): Result<GbPage> = io {
-        GameBananaJson.page(bridge.search(query, page))
+    override suspend fun search(query: String, page: Int, sort: GbSort): Result<GbPage> = io {
+        GameBananaJson.page(bridge.search(query, page, newest = sort == GbSort.Newest))
     }
 
     override suspend fun details(modId: Long): Result<GbModDetails> = io {

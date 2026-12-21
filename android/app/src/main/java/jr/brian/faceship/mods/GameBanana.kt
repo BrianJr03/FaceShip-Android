@@ -91,6 +91,9 @@ data class GbModDetails(
     val pageUrl: String,
 )
 
+/** The order of the whole list (no search): the most downloaded or the newest first. */
+enum class GbSort { MostDownloaded, Newest }
+
 /** Where a GameBanana install is. Ends with [Installed] or [Failed]. */
 sealed interface GbInstallState {
     data class Downloading(val doneBytes: Long, val totalBytes: Long) : GbInstallState

@@ -182,13 +182,14 @@ fn url_encoded(text: &str) -> String {
         .collect()
 }
 
-/// The URL of a page of mods: GameBanana's search for `query`, or the most downloaded when it
-/// is empty. A query too short for GameBanana's search is an error.
-pub fn list_url(query: &str, page: u32) -> Result<String, String> {
+/// The URL of a page of mods: GameBanana's search for `query`, or when it is empty the most
+/// downloaded (the newest with `newest`). A query too short for GameBanana's search is an error.
+pub fn list_url(query: &str, page: u32, newest: bool) -> Result<String, String> {
     let query: String = query.trim().chars().take(gamebanana::SEARCH_MOST).collect();
     let (game, per_page, page) = (gamebanana::GAME, gamebanana::PER_PAGE, page.max(1));
     if query.is_empty() {
-        return Ok(format!("{API}/Mod/Index?_aFilters%5BGeneric_Game%5D={game}&_sSort=Generic_MostDownloaded&_nPage={page}&_nPerpage={per_page}"));
+        let sort = if newest { "Generic_Newest" } else { "Generic_MostDownloaded" };
+        return Ok(format!("{API}/Mod/Index?_aFilters%5BGeneric_Game%5D={game}&_sSort={sort}&_nPage={page}&_nPerpage={per_page}"));
     }
     if query.chars().count() < gamebanana::SEARCH_LEAST {
         return Err(format!("a search needs at least {} letters", gamebanana::SEARCH_LEAST));
@@ -211,8 +212,8 @@ fn get_text(url: &str) -> Result<String, String> {
     agent.get(url).call().map_err(|e| format!("GameBanana: {e}"))?.body_mut().read_to_string().map_err(|e| format!("GameBanana: {e}"))
 }
 
-pub fn search(query: &str, page: u32) -> Result<Value, String> {
-    shape_list(&get_text(&list_url(query, page)?)?)
+pub fn search(query: &str, page: u32, newest: bool) -> Result<Value, String> {
+    shape_list(&get_text(&list_url(query, page, newest)?)?)
 }
 
 fn profile(mod_id: u64) -> Result<Details, String> {
@@ -356,9 +357,11 @@ mod tests {
 
     #[test]
     fn list_urls() {
-        assert!(list_url("", 0).unwrap().contains("/Mod/Index?") && list_url("", 0).unwrap().contains("_nPage=1"));
-        assert!(list_url("ab", 1).is_err());
-        let url = list_url("  mario & 2/é ", 2).unwrap();
+        assert!(list_url("", 0, false).unwrap().contains("/Mod/Index?") && list_url("", 0, false).unwrap().contains("_nPage=1"));
+        assert!(list_url("", 1, false).unwrap().contains("_sSort=Generic_MostDownloaded"));
+        assert!(list_url("", 1, true).unwrap().contains("_sSort=Generic_Newest"));
+        assert!(list_url("ab", 1, true).is_err());
+        let url = list_url("  mario & 2/é ", 2, true).unwrap();
         assert!(url.contains("_sSearchString=mario%20%26%202%2F%C3%A9&_nPage=2"));
         assert!(url.contains("_idGameRow=6867"));
     }
@@ -377,10 +380,11 @@ mod tests {
     #[test]
     #[ignore = "needs the network"]
     fn smoke_search_and_details_over_the_network() {
-        let page = search("mario", 1).unwrap();
+        let page = search("mario", 1, false).unwrap();
         let first = page["mods"][0]["id"].as_u64().expect("a mod found");
         let details = details(first).unwrap();
         eprintln!("{} mods; first: {} with {} files", page["mods"].as_array().unwrap().len(), details["name"], details["files"].as_array().unwrap().len());
-        assert!(search("", 1).unwrap()["mods"].as_array().is_some_and(|m| !m.is_empty()));
+        assert!(search("", 1, false).unwrap()["mods"].as_array().is_some_and(|m| !m.is_empty()));
+        assert!(search("", 1, true).unwrap()["mods"].as_array().is_some_and(|m| !m.is_empty()));
     }
 }

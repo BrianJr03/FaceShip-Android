@@ -31,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -38,6 +39,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import jr.brian.faceship.R
 import jr.brian.faceship.mods.GbMod
+import jr.brian.faceship.mods.GbSort
 import jr.brian.faceship.ui.components.EmptyState
 import jr.brian.faceship.ui.components.FsButton
 import jr.brian.faceship.ui.components.FsButtonStyle
@@ -63,7 +65,9 @@ private const val KEY_STATUS = "status"
 private const val KEY_FOOTER = "footer"
 
 /**
- * Search on top (focused on entry), then the results as cards, a page at a time. [restoreFocusTo]
+ * Search on top (focused on entry), then the results as cards, a page at a time. Without
+ * [showSearch] (two screens: the deck searches) the grid fills the screen and its first card takes
+ * focus each time a new list arrives; [onFocusMod] hears which card has focus. [restoreFocusTo]
  * names the card to focus when coming back from it; [onFocusRestored] clears it.
  */
 @Composable
@@ -75,13 +79,19 @@ fun BrowseScreen(
     gridState: LazyGridState = rememberLazyGridState(),
     restoreFocusTo: Long? = null,
     onFocusRestored: () -> Unit = {},
+    showSearch: Boolean = true,
+    onFocusMod: (GbMod) -> Unit = {},
 ) {
     val searchFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
+    val firstCardFocus = remember { FocusRequester() }
+    val firstId = state.mods.firstOrNull()?.id
+    LaunchedEffect(showSearch, if (showSearch) null else firstId) {
         if (restoreFocusTo != null) return@LaunchedEffect
+        if (!showSearch && firstId == null) return@LaunchedEffect
         // The grid composes its items at layout, after this effect starts.
         withFrameNanos { }
-        runCatching { searchFocus.requestFocus() }
+        if (!showSearch) gridState.scrollToItem(0)
+        runCatching { (if (showSearch) searchFocus else firstCardFocus).requestFocus() }
     }
     LoadMoreEffect(gridState = gridState, onIntent = onIntent)
     NebulaBackground(modifier = modifier.fillMaxSize()) {
@@ -93,10 +103,12 @@ fun BrowseScreen(
             verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.md),
             modifier = Modifier.fillMaxSize(),
         ) {
-            fullWidth(KEY_SEARCH) {
-                SearchRow(state = state, onIntent = onIntent, focusRequester = searchFocus)
+            if (showSearch) {
+                fullWidth(KEY_SEARCH) {
+                    SearchRow(state = state, onIntent = onIntent, focusRequester = searchFocus)
+                }
             }
-            fullWidth(KEY_HEADER) { ResultsHeader(state) }
+            fullWidth(KEY_HEADER) { ResultsHeader(state = state, deckHint = !showSearch) }
             statusItem(state = state, onIntent = onIntent)
             items(state.mods, key = { it.id }) { mod ->
                 RestorableCard(
@@ -104,6 +116,8 @@ fun BrowseScreen(
                     restore = mod.id == restoreFocusTo,
                     onOpen = { onOpen(mod) },
                     onFocusRestored = onFocusRestored,
+                    onFocused = { onFocusMod(mod) },
+                    focusRequester = if (mod.id == firstId) firstCardFocus else null,
                 )
             }
             if (state.status == BrowseStatus.Ready) {
@@ -134,7 +148,14 @@ private fun LoadMoreEffect(gridState: LazyGridState, onIntent: (BrowseIntent) ->
 }
 
 @Composable
-private fun RestorableCard(mod: GbMod, restore: Boolean, onOpen: () -> Unit, onFocusRestored: () -> Unit) {
+private fun RestorableCard(
+    mod: GbMod,
+    restore: Boolean,
+    onOpen: () -> Unit,
+    onFocusRestored: () -> Unit,
+    onFocused: () -> Unit,
+    focusRequester: FocusRequester?,
+) {
     val requester = remember { FocusRequester() }
     LaunchedEffect(restore) {
         if (restore) {
@@ -142,7 +163,14 @@ private fun RestorableCard(mod: GbMod, restore: Boolean, onOpen: () -> Unit, onF
             onFocusRestored()
         }
     }
-    GbModCard(mod = mod, onOpen = onOpen, modifier = Modifier.focusRequester(requester))
+    GbModCard(
+        mod = mod,
+        onOpen = onOpen,
+        modifier = Modifier
+            .focusRequester(requester)
+            .then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
+            .onFocusChanged { if (it.hasFocus) onFocused() },
+    )
 }
 
 @Composable
@@ -174,24 +202,38 @@ private fun SearchRow(
     }
 }
 
+/** What the grid shows, with [deckHint] saying where to search when the deck does it. */
 @Composable
-private fun ResultsHeader(state: BrowseUiState, modifier: Modifier = Modifier) {
+private fun ResultsHeader(state: BrowseUiState, deckHint: Boolean, modifier: Modifier = Modifier) {
     val text = when {
-        state.searchedQuery.isEmpty() -> stringResource(R.string.browse_most_downloaded)
+        state.searchedQuery.isEmpty() -> stringResource(
+            if (state.sort == GbSort.Newest) R.string.discover_newest else R.string.browse_most_downloaded,
+        )
         state.status == BrowseStatus.Ready -> {
             val count = state.total.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
             pluralStringResource(R.plurals.browse_results, count, count, state.searchedQuery)
         }
-        else -> return
+        else -> null
     }
-    Text(
-        text = text,
-        style = FsTheme.typography.title,
-        color = FsTheme.colors.textPrimary,
-        modifier = modifier
-            .padding(top = FsTheme.spacing.sm)
-            .semantics { heading() },
-    )
+    Row(
+        modifier = modifier.fillMaxWidth().padding(top = FsTheme.spacing.sm),
+        horizontalArrangement = Arrangement.spacedBy(FsTheme.spacing.lg),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = text.orEmpty(),
+            style = FsTheme.typography.title,
+            color = FsTheme.colors.textPrimary,
+            modifier = Modifier.weight(1f).semantics { heading() },
+        )
+        if (deckHint) {
+            Text(
+                text = stringResource(R.string.discover_deck_hint),
+                style = FsTheme.typography.label,
+                color = FsTheme.colors.textSecondary,
+            )
+        }
+    }
 }
 
 private fun LazyGridScope.statusItem(state: BrowseUiState, onIntent: (BrowseIntent) -> Unit) {

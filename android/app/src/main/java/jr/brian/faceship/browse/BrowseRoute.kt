@@ -10,43 +10,54 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import jr.brian.faceship.home.ModsIntent
 
 /**
- * GameBanana's mods: the list, and a mod's page on top of it. Back from a page returns to the
- * list (cancelling a download first); [onExit] (Back to Home after an install) leaves Discover for
- * the Loadout, which lists the new mod turned off.
+ * GameBanana's mods: the list, a mod's page on top of it, and Turn on and play once an install
+ * finishes. Back from a page returns to the same card (cancelling its download first). With
+ * [twoScreens] the deck searches, so the list has no search field and tells the deck which card
+ * has focus. [onModsIntent] turns installed mods on and plays.
  */
 @Composable
 fun BrowseRoute(
     browse: BrowseViewModel,
     details: ModDetailsViewModel,
-    onExit: () -> Unit,
+    twoScreens: Boolean,
+    onModsIntent: (ModsIntent) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by browse.state.collectAsStateWithLifecycle()
     val detailsState by details.state.collectAsStateWithLifecycle()
-    // Kept here so the list keeps its place while a mod's page is open.
+    // Kept here so the list keeps its place while a mod's page or the offer is open.
     val gridState = rememberLazyGridState()
     var returnTo by rememberSaveable { mutableStateOf<Long?>(null) }
-    if (detailsState.open) {
-        // Set while the page shows, so the card takes focus back once the list returns.
-        LaunchedEffect(detailsState.mod?.id) { returnTo = detailsState.mod?.id }
-        // Back cancels a download first; the short unzip that follows can't be stopped, so it waits.
-        BackHandler {
-            when (detailsState.install) {
-                is InstallStatus.Downloading -> details.onIntent(ModDetailsIntent.CancelInstall)
-                is InstallStatus.Installing -> Unit
-                else -> details.onIntent(ModDetailsIntent.Close)
-            }
+    when {
+        detailsState.readyToPlay -> {
+            // The card to come back to, if the install was started from the deck over the list.
+            LaunchedEffect(Unit) { if (!detailsState.open) returnTo = detailsState.focused?.id }
+            val answer: (ReadyAnswer) -> Unit = { answerReady(it, detailsState, details::onIntent, onModsIntent) }
+            BackHandler { answer(ReadyAnswer.NotNow) }
+            ReadyToPlayScreen(
+                modName = detailsState.installTarget?.modName.orEmpty(),
+                onAnswer = answer,
+                modifier = modifier,
+            )
         }
-        ModDetailsScreen(
-            state = detailsState,
-            onIntent = details::onIntent,
-            onBackHome = onExit,
-            modifier = modifier,
-        )
-    } else {
-        BrowseScreen(
+        detailsState.open -> {
+            // Set while the page shows, so the card takes focus back once the list returns.
+            LaunchedEffect(detailsState.mod?.id) { returnTo = detailsState.mod?.id }
+            // Back cancels this page's download first; the short unzip that follows can't be stopped.
+            BackHandler {
+                when {
+                    detailsState.pageDownloading -> details.onIntent(ModDetailsIntent.CancelInstall)
+                    detailsState.install is InstallStatus.Installing &&
+                        detailsState.installTarget?.modId == detailsState.mod?.id -> Unit
+                    else -> details.onIntent(ModDetailsIntent.Close)
+                }
+            }
+            ModDetailsScreen(state = detailsState, onIntent = details::onIntent, modifier = modifier)
+        }
+        else -> BrowseScreen(
             state = state,
             onIntent = browse::onIntent,
             onOpen = { mod -> details.onIntent(ModDetailsIntent.Open(mod)) },
@@ -54,6 +65,8 @@ fun BrowseRoute(
             gridState = gridState,
             restoreFocusTo = returnTo,
             onFocusRestored = { returnTo = null },
+            showSearch = !twoScreens,
+            onFocusMod = { mod -> if (twoScreens) details.onIntent(ModDetailsIntent.Focus(mod)) },
         )
     }
 }

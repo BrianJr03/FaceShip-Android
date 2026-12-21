@@ -18,6 +18,7 @@ import coil3.compose.setSingletonImageLoaderFactory
 import dagger.hilt.android.AndroidEntryPoint
 import jr.brian.faceship.browse.BrowseRoute
 import jr.brian.faceship.browse.BrowseViewModel
+import jr.brian.faceship.browse.DiscoverDeckRoute
 import jr.brian.faceship.browse.GbImages
 import jr.brian.faceship.browse.ModDetailsViewModel
 import jr.brian.faceship.deck.ControlDeckRoute
@@ -83,7 +84,16 @@ class HomeActivity : ComponentActivity() {
             activity = this,
             presentation = { display ->
                 BottomScreenPresentation(this, display) {
-                    AppTheme { ControlDeckRoute(deck = deck, mods = mods, settings = settings) }
+                    AppTheme {
+                        ControlDeckRoute(
+                            deck = deck,
+                            mods = mods,
+                            settings = settings,
+                            discover = { modifier ->
+                                DiscoverDeckRoute(browse = browse, details = details, onModsIntent = mods::onIntent, modifier = modifier)
+                            },
+                        )
+                    }
                 }
             },
             onShowingChanged = { deckShowing = it },
@@ -136,7 +146,14 @@ class HomeActivity : ComponentActivity() {
                     onBrowse = { deck.onIntent(DeckIntent.Select(DeckTab.Discover)) },
                 )
             },
-            discover = { BrowseRoute(browse = browse, details = details, onExit = toLoadout) },
+            discover = {
+                BrowseRoute(
+                    browse = browse,
+                    details = details,
+                    twoScreens = deckShowing,
+                    onModsIntent = mods::onIntent,
+                )
+            },
             settings = {
                 val settingsState by settings.state.collectAsStateWithLifecycle()
                 SettingsShowcase(state = settingsState, onIntent = settings::onIntent)

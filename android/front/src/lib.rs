@@ -6,7 +6,7 @@ use std::path::Path;
 
 use jni::JNIEnv;
 use jni::objects::{JClass, JString};
-use jni::sys::{jint, jlong, jstring};
+use jni::sys::{jboolean, jint, jlong, jstring};
 use serde_json::{Value, json};
 
 // The desktop launcher's own installer, compiled from where it lives (not copied, not edited).
@@ -105,12 +105,13 @@ fn id(value: jlong) -> Result<u64, String> {
     u64::try_from(value).map_err(|_| format!("{value} is not an id"))
 }
 
-/// GameBanana's search for `query`, or the most downloaded when it is empty; 1-based `page`.
+/// GameBanana's search for `query`, or when it is empty the most downloaded (the newest with
+/// `newest`); 1-based `page`.
 /// `{"mods": [{"id", "name", "author", "category", "version", "thumbnail", "likes", "views",
 /// "updated"}], "total": n, "complete": bool}`, mods rated for adults left out.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_jr_brian_faceship_mods_FrontBridge_gbSearch<'a>(mut env: JNIEnv<'a>, _class: JClass<'a>, query: JString<'a>, page: jint) -> jstring {
-    call(&mut env, [&query], |[query]| answer(gb::search(&query, u32::try_from(page).unwrap_or(1))))
+pub extern "system" fn Java_jr_brian_faceship_mods_FrontBridge_gbSearch<'a>(mut env: JNIEnv<'a>, _class: JClass<'a>, query: JString<'a>, page: jint, newest: jboolean) -> jstring {
+    call(&mut env, [&query], |[query]| answer(gb::search(&query, u32::try_from(page).unwrap_or(1), newest != 0)))
 }
 
 /// A mod's page: `{"id", "name", ..., "summary", "description", "screenshots": [{"small",

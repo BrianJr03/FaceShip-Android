@@ -5,9 +5,12 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import jr.brian.faceship.mods.GameBananaRepository
+import jr.brian.faceship.mods.GbFile
 import jr.brian.faceship.mods.GbInstallState
 import jr.brian.faceship.mods.GbMod
+import jr.brian.faceship.mods.GbModDetails
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -16,8 +19,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
- * One GameBanana mod's page and the install of one of its files. Installed mods land in the mods
- * folder turned off; Home lists them when it comes back.
+ * One GameBanana mod's page, the deck's look at the card focused on top, and the one install,
+ * started from either and shown on both. Installed mods land in the mods folder turned off, with
+ * Turn on and play offered.
  */
 @HiltViewModel
 class ModDetailsViewModel @Inject constructor(
@@ -29,55 +33,110 @@ class ModDetailsViewModel @Inject constructor(
     val state: StateFlow<ModDetailsUiState> = _state.asStateFlow()
 
     private var loadJob: Job? = null
+    private var focusJob: Job? = null
     private var installJob: Job? = null
+
+    // Pages already loaded, so moving back over a card doesn't ask GameBanana again.
+    private val pages = object : LinkedHashMap<Long, GbModDetails>(PAGES_KEPT, LOAD_FACTOR, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, GbModDetails>) = size > PAGES_KEPT
+    }
 
     fun onIntent(intent: ModDetailsIntent) {
         when (intent) {
             is ModDetailsIntent.Open -> open(intent.mod)
             ModDetailsIntent.Close -> close()
             ModDetailsIntent.Retry -> _state.value.mod?.let { load(it) }
-            is ModDetailsIntent.Install -> install(intent.fileId)
+            is ModDetailsIntent.Install -> installPageFile(intent.fileId)
             ModDetailsIntent.CancelInstall -> cancelInstall()
+            is ModDetailsIntent.Focus -> focus(intent.mod)
+            ModDetailsIntent.InstallDeckCard -> installDeckCard()
+            ModDetailsIntent.DismissReady -> _state.update { it.copy(readyToPlay = false) }
         }
     }
 
     private fun open(mod: GbMod) {
-        installJob?.cancel()
-        _state.value = ModDetailsUiState(mod = mod)
-        load(mod)
+        loadJob?.cancel()
+        val known = pages[mod.id]
+        _state.update { it.copy(mod = mod, details = known, loading = false, problem = null) }
+        if (known == null) load(mod)
     }
 
     private fun close() {
-        installJob?.cancel()
+        if (_state.value.pageDownloading) cancelInstall()
         loadJob?.cancel()
-        _state.value = ModDetailsUiState()
+        _state.update { it.copy(mod = null, details = null, loading = false, problem = null) }
     }
 
     private fun load(mod: GbMod) {
         loadJob?.cancel()
         _state.update { it.copy(loading = true, problem = null) }
         loadJob = viewModelScope.launch {
-            if (!network.isOnline()) {
-                _state.update { it.copy(loading = false, problem = BrowseProblem.Offline) }
-                return@launch
-            }
-            repository.details(mod.id).fold(
-                onSuccess = { details -> _state.update { it.copy(loading = false, details = details) } },
-                onFailure = { error -> _state.update { it.copy(loading = false, problem = network.problemOf(error)) } },
+            fetch(
+                modId = mod.id,
+                onPage = { details -> _state.update { it.copy(loading = false, details = details) } },
+                onProblem = { problem -> _state.update { it.copy(loading = false, problem = problem) } },
             )
         }
     }
 
-    private fun install(fileId: Long) {
-        val current = _state.value
-        if (current.installing) return
-        val details = current.details ?: return
-        val file = details.files.firstOrNull { it.id == fileId }?.takeIf { it.installable } ?: return
-        _state.update { it.copy(install = InstallStatus.Downloading(fileId, 0, file.sizeBytes)) }
+    /** Waits for focus to settle on [mod] before asking GameBanana for its page. */
+    private fun focus(mod: GbMod) {
+        if (_state.value.focused?.id == mod.id) return
+        focusJob?.cancel()
+        val known = pages[mod.id]
+        _state.update { it.copy(focused = mod, focusedDetails = known, focusedProblem = null) }
+        if (known != null) return
+        focusJob = viewModelScope.launch {
+            delay(FOCUS_SETTLE_MS)
+            fetch(
+                modId = mod.id,
+                onPage = { details -> _state.update { it.copy(focusedDetails = details) } },
+                onProblem = { problem -> _state.update { it.copy(focusedProblem = problem) } },
+            )
+        }
+    }
+
+    private suspend fun fetch(modId: Long, onPage: (GbModDetails) -> Unit, onProblem: (BrowseProblem) -> Unit) {
+        if (!network.isOnline()) {
+            onProblem(BrowseProblem.Offline)
+            return
+        }
+        repository.details(modId).fold(
+            onSuccess = { details ->
+                pages[modId] = details
+                onPage(details)
+            },
+            onFailure = { onProblem(network.problemOf(it)) },
+        )
+    }
+
+    private fun installPageFile(fileId: Long) {
+        val details = _state.value.details ?: return
+        val file = details.files.firstOrNull { it.id == fileId } ?: return
+        install(details, file)
+    }
+
+    private fun installDeckCard() {
+        val card = _state.value.deckCard as? DeckCard.Ready ?: return
+        install(card.details, card.file)
+    }
+
+    private fun install(details: GbModDetails, file: GbFile) {
+        if (_state.value.installing || !file.installable) return
+        _state.update {
+            it.copy(
+                install = InstallStatus.Downloading(file.id, 0, file.sizeBytes),
+                installTarget = InstallTarget(details.id, details.name, file.name),
+                readyToPlay = false,
+            )
+        }
         installJob = viewModelScope.launch {
             repository.install(details.id, file, details.name)
                 .catch { emit(GbInstallState.Failed(it)) }
-                .collect { step -> _state.update { it.copy(install = step.toStatus(fileId)) } }
+                .collect { step ->
+                    val status = step.toStatus(file.id)
+                    _state.update { it.copy(install = status, readyToPlay = status is InstallStatus.Installed) }
+                }
         }
     }
 
@@ -94,5 +153,11 @@ class ModDetailsViewModel @Inject constructor(
         is GbInstallState.Installed ->
             if (folders.isEmpty()) InstallStatus.NoMods(fileId) else InstallStatus.Installed(fileId, folders)
         is GbInstallState.Failed -> InstallStatus.Failed(fileId, network.problemOf(error))
+    }
+
+    private companion object {
+        const val FOCUS_SETTLE_MS = 300L
+        const val PAGES_KEPT = 32
+        const val LOAD_FACTOR = 0.75f
     }
 }

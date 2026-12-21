@@ -8,6 +8,9 @@ import android.os.Looper
 import android.util.Log
 import android.view.Display
 import android.view.WindowManager
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 
@@ -36,9 +39,9 @@ class BottomScreenController(
     }
 
     private var started = false
-    private var shown: Presentation? = null
+    private var shown: Presentation? by mutableStateOf(null)
 
-    /** True while the bottom screen is up (two screens and the activity started). */
+    /** True while the bottom screen is up (two screens and the activity started). Compose state. */
     val showing: Boolean
         get() = shown != null
 

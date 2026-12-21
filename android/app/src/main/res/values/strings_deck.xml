@@ -13,6 +13,4 @@
         <item quantity="one">Play (%1$d mod)</item>
         <item quantity="other">Play (%1$d mods)</item>
     </plurals>
-    <string name="deck_discover_title">Discover on the top screen</string>
-    <string name="deck_discover_message">GameBanana\'s mods are up top. Pick one with the gamepad to see its page and install it.</string>
 </resources>

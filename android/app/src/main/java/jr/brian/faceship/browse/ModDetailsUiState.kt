@@ -1,5 +1,6 @@
 package jr.brian.faceship.browse
 
+import jr.brian.faceship.mods.GbFile
 import jr.brian.faceship.mods.GbMod
 import jr.brian.faceship.mods.GbModDetails
 
@@ -25,24 +26,81 @@ sealed interface InstallStatus {
     data class Canceled(override val fileId: Long) : InstallStatus
 }
 
-/** The mod opened from the list ([mod], null while closed), its page once loaded, and an install. */
+/** The mod and file the last install was started for. */
+data class InstallTarget(val modId: Long, val modName: String, val fileName: String)
+
+/**
+ * The mod opened from the list ([mod], null while closed) and its page once loaded; the card
+ * focused on the top screen ([focused], two screens only) and its page for the deck; and the one
+ * install, started from either. [readyToPlay] offers Turn on and play until it is answered.
+ */
 data class ModDetailsUiState(
     val mod: GbMod? = null,
     val details: GbModDetails? = null,
     val loading: Boolean = false,
     val problem: BrowseProblem? = null,
+    val focused: GbMod? = null,
+    val focusedDetails: GbModDetails? = null,
+    val focusedProblem: BrowseProblem? = null,
     val install: InstallStatus = InstallStatus.Idle,
+    val installTarget: InstallTarget? = null,
+    val readyToPlay: Boolean = false,
 ) {
     val open: Boolean get() = mod != null
     val installing: Boolean get() = install is InstallStatus.Downloading || install is InstallStatus.Installing
+
+    /** True while the open page's own mod is downloading, so Back cancels it first. */
+    val pageDownloading: Boolean
+        get() = install is InstallStatus.Downloading && mod != null && installTarget?.modId == mod.id
+
+    /** The folders of the finished install, while [readyToPlay]. */
+    val readyFolders: List<String>
+        get() = if (readyToPlay) (install as? InstallStatus.Installed)?.folders.orEmpty() else emptyList()
+
+    /** What the deck's Install card is for: the open page's mod, else the card focused on top. */
+    val deckCard: DeckCard
+        get() {
+            val target = mod ?: focused ?: return DeckCard.None
+            val page = if (mod != null) details else focusedDetails
+            val failed = if (mod != null) problem else focusedProblem
+            return when {
+                page != null -> page.files.firstOrNull { it.installable }
+                    ?.let { DeckCard.Ready(page, it) }
+                    ?: DeckCard.Blocked(page, page.files.firstOrNull())
+                failed != null -> DeckCard.Problem(target, failed)
+                else -> DeckCard.Loading(target)
+            }
+        }
+}
+
+/** The deck's Install card for the mod in focus on the top screen. */
+sealed interface DeckCard {
+    data object None : DeckCard
+    data class Loading(val mod: GbMod) : DeckCard
+    data class Problem(val mod: GbMod, val problem: BrowseProblem) : DeckCard
+
+    /** [file] is the first one that installs here. */
+    data class Ready(val details: GbModDetails, val file: GbFile) : DeckCard
+
+    /** No file installs here: [file] is the first one (its blocker says why), null when none. */
+    data class Blocked(val details: GbModDetails, val file: GbFile?) : DeckCard
 }
 
 sealed interface ModDetailsIntent {
     data class Open(val mod: GbMod) : ModDetailsIntent
 
-    /** Back to the list; stops an install still downloading. */
+    /** Back to the list; stops this page's install if it is still downloading. */
     data object Close : ModDetailsIntent
     data object Retry : ModDetailsIntent
     data class Install(val fileId: Long) : ModDetailsIntent
     data object CancelInstall : ModDetailsIntent
+
+    /** A card took gamepad focus on the top screen: the deck loads its page after a moment. */
+    data class Focus(val mod: GbMod) : ModDetailsIntent
+
+    /** The deck's Install: the first file that installs of [ModDetailsUiState.deckCard]. */
+    data object InstallDeckCard : ModDetailsIntent
+
+    /** Turn on and play, Turn on or Not now was picked: the offer goes away. */
+    data object DismissReady : ModDetailsIntent
 }

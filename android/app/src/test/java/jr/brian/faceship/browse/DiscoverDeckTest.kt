@@ -1,0 +1,183 @@
+package jr.brian.faceship.browse
+
+import jr.brian.faceship.R
+import jr.brian.faceship.browse.FakeGameBananaRepository.Companion.SEVEN_ZIP_ID
+import jr.brian.faceship.browse.FakeGameBananaRepository.Companion.ZIP_ID
+import jr.brian.faceship.home.ModsIntent
+import jr.brian.faceship.mods.GbArchiveFormat
+import jr.brian.faceship.mods.GbFileBlocker
+import jr.brian.faceship.mods.GbInstallState
+import jr.brian.faceship.mods.GbSort
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+/** Discover on two screens: the deck searches and installs for the card focused on top. */
+@OptIn(ExperimentalCoroutinesApi::class)
+class DiscoverDeckTest {
+
+    private val dispatcher = StandardTestDispatcher()
+    private val repository = FakeGameBananaRepository()
+
+    @Before
+    fun setUp() = Dispatchers.setMain(dispatcher)
+
+    @After
+    fun tearDown() = Dispatchers.resetMain()
+
+    private fun TestScope.details(): ModDetailsViewModel =
+        ModDetailsViewModel(repository) { true }.also { advanceUntilIdle() }
+
+    private fun TestScope.focused(id: Long): ModDetailsViewModel = details().also {
+        it.onIntent(ModDetailsIntent.Focus(FakeGameBananaRepository.mod(id)))
+        advanceUntilIdle()
+    }
+
+    @Test
+    fun `typing on the deck keyboard and Search fill the grid`() = runTest(dispatcher) {
+        val browse = BrowseViewModel(repository, FakeNetworkStatus()).also { advanceUntilIdle() }
+        "mar".forEach { letter -> browse.onIntent(BrowseIntent.QueryChanged(browse.state.value.query + letter)) }
+        browse.onIntent(BrowseIntent.QueryChanged(browse.state.value.query + "x"))
+        browse.onIntent(BrowseIntent.QueryChanged(browse.state.value.query.dropLast(1)))
+        browse.onIntent(BrowseIntent.Search)
+        advanceUntilIdle()
+
+        assertEquals("mar", browse.state.value.searchedQuery)
+        assertEquals("mar" to 1, repository.searches.last())
+        assertEquals(BrowseStatus.Ready, browse.state.value.status)
+    }
+
+    @Test
+    fun `the New chip clears the search and lists the newest`() = runTest(dispatcher) {
+        val browse = BrowseViewModel(repository, FakeNetworkStatus()).also { advanceUntilIdle() }
+        browse.onIntent(BrowseIntent.QueryChanged("mario"))
+        browse.onIntent(BrowseIntent.Search)
+        advanceUntilIdle()
+
+        browse.onIntent(BrowseIntent.ShowAll(GbSort.Newest))
+        advanceUntilIdle()
+        assertEquals("", browse.state.value.query)
+        assertEquals("" to 1, repository.searches.last())
+        assertEquals(GbSort.Newest, repository.sorts.last())
+
+        browse.onIntent(BrowseIntent.LoadMore)
+        advanceUntilIdle()
+        assertEquals("" to 2, repository.searches.last())
+        assertEquals(GbSort.Newest, repository.sorts.last())
+    }
+
+    @Test
+    fun `the deck waits for focus to settle before loading a card's files`() = runTest(dispatcher) {
+        val vm = details()
+        vm.onIntent(ModDetailsIntent.Focus(FakeGameBananaRepository.mod(1)))
+        advanceTimeBy(100)
+        vm.onIntent(ModDetailsIntent.Focus(FakeGameBananaRepository.mod(2)))
+        assertEquals(DeckCard.Loading(FakeGameBananaRepository.mod(2)), vm.state.value.deckCard)
+        advanceUntilIdle()
+
+        assertEquals(1, repository.detailsCalls)
+        val card = vm.state.value.deckCard as DeckCard.Ready
+        assertEquals(2L, card.details.id)
+        assertEquals(ZIP_ID, card.file.id)
+    }
+
+    @Test
+    fun `Install on the deck installs the focused card's first zip`() = runTest(dispatcher) {
+        val vm = focused(3)
+        vm.onIntent(ModDetailsIntent.InstallDeckCard)
+        advanceUntilIdle()
+
+        assertEquals(1, repository.installs)
+        assertEquals(InstallStatus.Downloading(ZIP_ID, 0, 1000), vm.state.value.install)
+        assertEquals(InstallTarget(3, "mod 3", "file$ZIP_ID"), vm.state.value.installTarget)
+    }
+
+    @Test
+    fun `the open page wins over the focused card`() = runTest(dispatcher) {
+        val vm = focused(3)
+        vm.onIntent(ModDetailsIntent.Open(FakeGameBananaRepository.mod(4)))
+        advanceUntilIdle()
+
+        assertEquals(4L, (vm.state.value.deckCard as DeckCard.Ready).details.id)
+    }
+
+    @Test
+    fun `a card with no zip shows why and Install does nothing`() = runTest(dispatcher) {
+        repository.blockedMods += 5
+        val vm = focused(5)
+
+        val card = vm.state.value.deckCard as DeckCard.Blocked
+        assertEquals(SEVEN_ZIP_ID, card.file?.id)
+        assertEquals(TextRes(R.string.blocker_not_zip_format, "7z"), blockerOf(card.file!!))
+
+        vm.onIntent(ModDetailsIntent.InstallDeckCard)
+        advanceUntilIdle()
+        assertEquals(0, repository.installs)
+    }
+
+    @Test
+    fun `blockers say why in plain words`() {
+        fun blocked(blocker: GbFileBlocker, format: GbArchiveFormat = GbArchiveFormat.ZIP) =
+            blockerOf(previewFile(1, "f", format, blocker))
+
+        assertEquals(TextRes(R.string.blocker_empty), blocked(GbFileBlocker.EMPTY))
+        assertEquals(TextRes(R.string.blocker_not_clean), blocked(GbFileBlocker.NOT_CLEAN))
+        assertEquals(TextRes(R.string.blocker_not_zip_format, "rar"), blocked(GbFileBlocker.NOT_ZIP, GbArchiveFormat.RAR))
+        assertEquals(TextRes(R.string.blocker_not_zip), blocked(GbFileBlocker.NOT_ZIP))
+        assertEquals(TextRes(R.string.blocker_unknown), blockerOf(previewFile(1, "f", GbArchiveFormat.ZIP).copy(installable = false)))
+    }
+
+    @Test
+    fun `a finished install offers Turn on and play, which turns the mod on and plays`() = runTest(dispatcher) {
+        val vm = focused(3)
+        vm.onIntent(ModDetailsIntent.InstallDeckCard)
+        repository.installSteps.send(GbInstallState.Installed(listOf("mod 3")))
+        repository.installSteps.close()
+        advanceUntilIdle()
+        assertTrue(vm.state.value.readyToPlay)
+        assertEquals(listOf("mod 3"), vm.state.value.readyFolders)
+
+        val sent = mutableListOf<ModsIntent>()
+        answerReady(ReadyAnswer.TurnOnAndPlay, vm.state.value, vm::onIntent, sent::add)
+
+        assertEquals(listOf(ModsIntent.TurnOnNew(listOf("mod 3"), play = true)), sent)
+        assertFalse(vm.state.value.readyToPlay)
+    }
+
+    @Test
+    fun `Turn on skips play and Not now leaves the mod off`() = runTest(dispatcher) {
+        val ready = ModDetailsUiState(install = InstallStatus.Installed(ZIP_ID, listOf("a")), readyToPlay = true)
+        val sent = mutableListOf<ModsIntent>()
+        answerReady(ReadyAnswer.TurnOn, ready, {}, sent::add)
+        answerReady(ReadyAnswer.NotNow, ready, {}, sent::add)
+
+        assertEquals(listOf(ModsIntent.TurnOnNew(listOf("a"), play = false)), sent)
+    }
+
+    @Test
+    fun `closing another mod's page leaves the deck's download running`() = runTest(dispatcher) {
+        val vm = focused(3)
+        vm.onIntent(ModDetailsIntent.InstallDeckCard)
+        vm.onIntent(ModDetailsIntent.Open(FakeGameBananaRepository.mod(4)))
+        advanceUntilIdle()
+        assertFalse(vm.state.value.pageDownloading)
+
+        vm.onIntent(ModDetailsIntent.Close)
+        advanceUntilIdle()
+
+        assertFalse(repository.installCanceled)
+        assertTrue(vm.state.value.installing)
+    }
+}

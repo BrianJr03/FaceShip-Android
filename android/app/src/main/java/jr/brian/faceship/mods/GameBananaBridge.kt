@@ -11,7 +11,7 @@ import javax.inject.Singleton
  * repository so it can be tested without the native library.
  */
 interface GameBananaBridge {
-    fun search(query: String, page: Int): String?
+    fun search(query: String, page: Int, newest: Boolean): String?
     fun details(modId: Long): String?
 
     /** Downloads into the app's own download folder. */
@@ -28,7 +28,8 @@ class FrontGameBananaBridge @Inject constructor(
     private val downloads: File
         get() = File(context.cacheDir, DOWNLOAD_DIR)
 
-    override fun search(query: String, page: Int): String? = FrontBridge.gbSearch(query, page)
+    override fun search(query: String, page: Int, newest: Boolean): String? =
+        FrontBridge.gbSearch(query, page, newest)
 
     override fun details(modId: Long): String? = FrontBridge.gbDetails(modId)
 

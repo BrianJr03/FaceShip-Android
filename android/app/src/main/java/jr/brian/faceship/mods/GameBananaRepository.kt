@@ -10,8 +10,8 @@ import kotlinx.coroutines.flow.Flow
  */
 interface GameBananaRepository {
 
-    /** A page (1-based) of what GameBanana finds for [query]; the most downloaded when blank. */
-    suspend fun search(query: String = "", page: Int = 1): Result<GbPage>
+    /** A page (1-based) of what GameBanana finds for [query]; when blank, every mod in [sort] order. */
+    suspend fun search(query: String = "", page: Int = 1, sort: GbSort = GbSort.MostDownloaded): Result<GbPage>
 
     suspend fun details(modId: Long): Result<GbModDetails>
 
