@@ -206,7 +206,7 @@ private fun DeckActions(mods: ModsUiState, onModsIntent: (ModsIntent) -> Unit, m
         TouchActionButton(
             text = playLabel(mods),
             onClick = { onModsIntent(ModsIntent.Play) },
-            enabled = mods.canPlay,
+            enabled = !mods.loading,
             primary = true,
             compact = true,
             modifier = Modifier.weight(PLAY_WEIGHT).fillMaxHeight(),
@@ -217,7 +217,7 @@ private fun DeckActions(mods: ModsUiState, onModsIntent: (ModsIntent) -> Unit, m
 @Composable
 private fun playLabel(mods: ModsUiState): String =
     when {
-        !mods.loading && !mods.gameFilesPresent -> stringResource(R.string.deck_play_no_game)
+        mods.setupNeeded -> stringResource(R.string.home_set_up_game)
         mods.enabledCount <= 0 -> stringResource(R.string.deck_play_no_mods)
         else -> pluralStringResource(R.plurals.deck_play_mods, mods.enabledCount, mods.enabledCount)
     }

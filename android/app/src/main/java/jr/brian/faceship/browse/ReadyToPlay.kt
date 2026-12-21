@@ -40,18 +40,21 @@ enum class ReadyAnswer(@param:StringRes val labelRes: Int) {
     TurnOnAndPlay(R.string.discover_turn_on_and_play),
     TurnOn(R.string.discover_turn_on),
     Play(R.string.home_play),
+    SetUpGame(R.string.home_set_up_game),
     NotNow(R.string.discover_not_now),
 }
 
 /**
  * The offer's answers, the first being the primary one that takes focus. An update of a mod that
- * is on already ([on]) only needs Play or Not now.
+ * is on already ([on]) only needs Play or Not now. While [setupNeeded], Set up the game takes
+ * Play's place, after Turn on for a mod that is off.
  */
-fun readyAnswers(on: Boolean): List<ReadyAnswer> =
-    if (on) {
-        listOf(ReadyAnswer.Play, ReadyAnswer.NotNow)
-    } else {
-        listOf(ReadyAnswer.TurnOnAndPlay, ReadyAnswer.TurnOn, ReadyAnswer.NotNow)
+fun readyAnswers(on: Boolean, setupNeeded: Boolean = false): List<ReadyAnswer> =
+    when {
+        on && setupNeeded -> listOf(ReadyAnswer.SetUpGame, ReadyAnswer.NotNow)
+        on -> listOf(ReadyAnswer.Play, ReadyAnswer.NotNow)
+        setupNeeded -> listOf(ReadyAnswer.TurnOn, ReadyAnswer.SetUpGame, ReadyAnswer.NotNow)
+        else -> listOf(ReadyAnswer.TurnOnAndPlay, ReadyAnswer.TurnOn, ReadyAnswer.NotNow)
     }
 
 /** The offer's message (it takes the mod's name), for a mod updated while [on] or not. */
@@ -65,6 +68,7 @@ fun readyMessageRes(on: Boolean): Int = if (on) R.string.discover_ready_updated_
 fun ReadyAnswer.modsIntent(folders: List<String>): ModsIntent = when (this) {
     ReadyAnswer.TurnOnAndPlay, ReadyAnswer.Play -> ModsIntent.TurnOnNew(folders, play = true)
     ReadyAnswer.TurnOn -> ModsIntent.TurnOnNew(folders, play = false)
+    ReadyAnswer.SetUpGame -> ModsIntent.OpenSetup
     ReadyAnswer.NotNow -> ModsIntent.Refresh
 }
 
@@ -81,7 +85,7 @@ fun answerReady(
 
 /**
  * A finished install: [modName] is in the mods folder, off, or updated and still on ([on]), with
- * the theme's [StarBitBurst] behind the news. The first of [readyAnswers] has focus; B is Not now (the caller's Back handler).
+ * the theme's [StarBitBurst] behind the news; [setupNeeded] offers Set up the game in place of Play. The first of [readyAnswers] has focus; B is Not now (the caller's Back handler).
  */
 @Composable
 fun ReadyToPlayScreen(
@@ -89,6 +93,7 @@ fun ReadyToPlayScreen(
     onAnswer: (ReadyAnswer) -> Unit,
     modifier: Modifier = Modifier,
     on: Boolean = false,
+    setupNeeded: Boolean = false,
 ) {
     val primary = remember { FocusRequester() }
     LaunchedEffect(Unit) {
@@ -108,7 +113,7 @@ fun ReadyToPlayScreen(
                 message = stringResource(readyMessageRes(on), modName),
                 showMark = false,
                 modifier = Modifier.verticalScroll(rememberScrollState()),
-                action = { ReadyButtons(answers = readyAnswers(on), onAnswer = onAnswer, primaryFocus = primary) },
+                action = { ReadyButtons(answers = readyAnswers(on, setupNeeded), onAnswer = onAnswer, primaryFocus = primary) },
             )
         }
     }

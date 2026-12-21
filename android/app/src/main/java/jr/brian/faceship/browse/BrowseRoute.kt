@@ -18,7 +18,7 @@ import jr.brian.faceship.home.ModsIntent
  * finishes. Back from a page returns to the same card (cancelling its download first). The deck
  * searches (on the bottom screen with [twoScreens], else the rail beside this), so the list has no
  * search field and tells the deck which card has focus. [onModsIntent] turns installed mods on
- * and plays.
+ * and plays; while [setupNeeded], the ready offer sets up the game instead of playing.
  */
 @Composable
 fun BrowseRoute(
@@ -27,6 +27,7 @@ fun BrowseRoute(
     twoScreens: Boolean,
     onModsIntent: (ModsIntent) -> Unit,
     modifier: Modifier = Modifier,
+    setupNeeded: Boolean = false,
 ) {
     val state by browse.state.collectAsStateWithLifecycle()
     val detailsState by details.state.collectAsStateWithLifecycle()
@@ -46,6 +47,7 @@ fun BrowseRoute(
                 onAnswer = answer,
                 modifier = modifier,
                 on = detailsState.readyOn,
+                setupNeeded = setupNeeded,
             )
         }
         detailsState.open -> {

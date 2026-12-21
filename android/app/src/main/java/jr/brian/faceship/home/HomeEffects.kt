@@ -29,6 +29,7 @@ private val ARCHIVE_TYPES = arrayOf(
  * and looks for a crash on every resume (such as back from the game) and whenever [refreshKey]
  * changes, checks the Galaxy theme's art on every resume, watches for game files arriving while started, opens the file picker, and sends every Play through [safeMode], which records the launch.
  * After an import that made mods, [onImported] (the deck goes to Loadout, where the new mod shows).
+ * A Play while setup is incomplete calls [onOpenSetup] instead of [onPlay].
  */
 @Composable
 fun HomeEffects(
@@ -36,9 +37,11 @@ fun HomeEffects(
     safeMode: SafeModeViewModel,
     onPlay: (noMods: Boolean) -> Unit,
     onImported: () -> Unit = {},
+    onOpenSetup: () -> Unit = {},
     refreshKey: Any? = null,
 ) {
     val currentOnPlay by rememberUpdatedState(onPlay)
+    val currentOnOpenSetup by rememberUpdatedState(onOpenSetup)
     val currentOnImported by rememberUpdatedState(onImported)
     LifecycleResumeEffect(viewModel, refreshKey) {
         viewModel.onIntent(ModsIntent.Refresh)
@@ -70,6 +73,7 @@ fun HomeEffects(
                 ModsEffect.StartGame -> safeMode.onIntent(SafeModeIntent.Play(noMods = false))
                 ModsEffect.PickArchive -> picker.launch(ARCHIVE_TYPES)
                 ModsEffect.Imported -> currentOnImported()
+                ModsEffect.OpenSetup -> currentOnOpenSetup()
             }
         }
     }

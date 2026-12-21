@@ -88,7 +88,7 @@ fun LoadoutShowcaseRoute(
         modifier = modifier,
         safeMode = safeModeState,
         onSafeModeIntent = safeMode::onIntent,
-        galaxyBanner = !state.loading && state.gameFilesPresent && settingsState.offersGalaxy,
+        galaxyBanner = !state.loading && state.setup.complete && settingsState.offersGalaxy,
         onGalaxyIntent = settings::onIntent,
     )
 }
@@ -97,7 +97,7 @@ fun LoadoutShowcaseRoute(
  * The theme's [LoadoutHeader] if it has one, then the showcased mod with Play (focused first)
  * and Turn on/Turn off, or the [CrashCard] in its
  * place while the last run's crash is not dealt with, or the [SetupChecklist] while the game files
- * are missing; the message banner, then the filmstrip of your mods and the button hints. X toggles the showcased mod and
+ * or game library are missing; the message banner, then the filmstrip of your mods and the button hints. X toggles the showcased mod and
  * Y picks it up to reorder ([LoadoutKeys]). Import and Discover live on the deck, on the bottom
  * screen or ([deckShowing] false) the rail beside this, so the button hints say how to reach it.
  * [galaxyBanner] offers the Galaxy theme under the message, through [onGalaxyIntent].
@@ -164,7 +164,7 @@ fun LoadoutShowcase(
             item(key = KEY_HERO) {
                 HeroItem(top = heroTop) {
                     val crash = safeMode.crash
-                    if (!state.loading && !state.gameFilesPresent) {
+                    if (state.setupNeeded) {
                         SetupChecklist(
                             setup = state.setup,
                             onCheckAgain = { onIntent(ModsIntent.Refresh) },
@@ -244,8 +244,9 @@ private fun HeroItem(top: FocusTop, modifier: Modifier = Modifier, content: @Com
 @Composable
 private fun LoadoutFocusEffects(state: ModsUiState, primary: FocusRequester, listState: LazyListState) {
     val reducedMotion = FsTheme.motion.reduced
-    // Keyed on loading too: with no game files, Check again only appears once the first load ends.
-    LaunchedEffect(state.loading, state.gameFilesPresent) {
+    // Keyed on loading too: with setup incomplete, Check again only appears once the first load ends.
+    // setupAsked: a Play that opened the checklist brings focus back to it.
+    LaunchedEffect(state.loading, state.setup.complete, state.setupAsked) {
         // Play is a list item, composed at the first layout after this effect starts.
         withFrameNanos { }
         runCatching { primary.requestFocus() }

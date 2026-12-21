@@ -19,6 +19,17 @@
     <string name="setup_not_added">Not added</string>
     <string name="setup_unreadable">Can\'t read</string>
     <string name="home_setup_check">Check again</string>
+    <string name="home_set_up_game">Set up the game</string>
+    <string name="home_setup_library_title">Game library needed</string>
+    <string name="home_setup_library_message">Play needs the game library, built on your computer from your own disc. FaceShip doesn\'t come with any part of the game.</string>
+    <string name="setup_game_library">Game library</string>
+    <string name="setup_library_bundled">Built in</string>
+    <string name="setup_unusable">Can\'t be used</string>
+    <string name="setup_library_missing_detail">Built from your own disc. FaceShip doesn\'t include it.</string>
+    <string name="setup_library_not_readable">The library file can\'t be read.</string>
+    <string name="setup_library_not_elf">This file isn\'t a game library.</string>
+    <string name="setup_library_not_64_bit">This library is 32-bit. FaceShip needs a 64-bit arm64 build.</string>
+    <string name="setup_library_wrong_architecture">This library is for another kind of processor. FaceShip needs an arm64 build.</string>
 
     <string name="mods_on_title">On</string>
     <string name="mods_on_hint">Mods load top to bottom. Where two change the same file, the higher one wins.</string>

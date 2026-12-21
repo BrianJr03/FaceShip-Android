@@ -187,9 +187,9 @@ private fun HeroActions(
     ) {
         PlayButton(
             onPlay = { onIntent(ModsIntent.Play) },
-            enabled = state.gameFilesPresent,
+            enabled = state.setup.complete,
             modifier = Modifier
-                .then(if (state.gameFilesPresent) Modifier.focusRequester(playFocus) else Modifier),
+                .then(if (state.setup.complete) Modifier.focusRequester(playFocus) else Modifier),
         )
         if (mod != null) {
             FsButton(

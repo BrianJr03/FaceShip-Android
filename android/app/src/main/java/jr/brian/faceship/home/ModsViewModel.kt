@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import jr.brian.faceship.BuildConfig
+import jr.brian.faceship.game.GameLibraryRepository
 import jr.brian.faceship.mods.CoverRepository
 import jr.brian.faceship.mods.ModRepository
 import jr.brian.faceship.safemode.SafeModeStore
@@ -36,9 +37,11 @@ class ModsViewModel @Inject constructor(
     saved: SavedStateHandle = SavedStateHandle(),
     private val covers: CoverRepository = CoverRepository.None,
     private val themeArt: ThemeArtRepository = ThemeArtRepository.None,
+    private val gameLibrary: GameLibraryRepository = GameLibraryRepository.Ready,
 ) : ViewModel() {
 
     private val fakeNoGameFiles = BuildConfig.DEV_EXTRAS && saved.get<Boolean>(EXTRA_FAKE_NO_GAME_FILES) == true
+    private val fakeNoGameLibrary = BuildConfig.DEV_EXTRAS && saved.get<Boolean>(EXTRA_FAKE_NO_GAME_LIBRARY) == true
     private val scratchGameFiles = saved.get<String>(EXTRA_GAME_FILES_DIR)?.takeIf { BuildConfig.DEV_EXTRAS }
     private var watchingGameFiles = false
     private var gameFilesJob: Job? = null
@@ -88,6 +91,7 @@ class ModsViewModel @Inject constructor(
                 drop()
                 play()
             }
+            ModsIntent.OpenSetup -> openSetup()
             ModsIntent.DismissMessage -> _state.update { it.copy(message = null) }
             is ModsIntent.SelectMod -> if (carried == null) _state.update { it.copy(selectedMod = intent.name) }
             ModsIntent.PickArchive -> if (!_state.value.importing) _effects.trySend(ModsEffect.PickArchive)
@@ -102,12 +106,13 @@ class ModsViewModel @Inject constructor(
         viewModelScope.launch {
             disk.withLock {
                 val status = gameData.status()
+                val library = librarySetup(gameLibrary.status(), fakeNoGameLibrary)
                 val scratch = scratchGameFiles?.let { gameData.gameFiles(it) }
                 val failure = load()
                 _state.update { state ->
                     state.copy(
                         loading = false,
-                        setup = gameSetup(status, fakeNoGameFiles, state.setup, scratch),
+                        setup = gameSetup(status, fakeNoGameFiles, state.setup, scratch, library),
                         mods = items(),
                         carrying = carried,
                         message = when {
@@ -286,11 +291,17 @@ class ModsViewModel @Inject constructor(
     }
 
     private fun play() {
+        if (_state.value.setupNeeded) return openSetup()
         if (!_state.value.canPlay) return
         viewModelScope.launch {
             disk.withLock { }
             _effects.send(ModsEffect.StartGame)
         }
+    }
+
+    private fun openSetup() {
+        _state.update { it.copy(setupAsked = it.setupAsked + 1) }
+        _effects.trySend(ModsEffect.OpenSetup)
     }
 
     /** Reads the mods folder and the enabled list; the failure, if either read failed. */
@@ -347,5 +358,8 @@ class ModsViewModel @Inject constructor(
 
         /** adb, to try the checklist without moving the real game files: reads files/<name> instead of extracted/. */
         const val EXTRA_GAME_FILES_DIR = "game_files_dir"
+
+        /** adb, with the game library in place: am start -S -n jr.brian.faceship/.HomeActivity --ez fake_no_game_library true */
+        const val EXTRA_FAKE_NO_GAME_LIBRARY = "fake_no_game_library"
     }
 }

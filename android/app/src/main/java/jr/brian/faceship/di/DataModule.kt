@@ -4,6 +4,8 @@ import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
+import jr.brian.faceship.game.DeviceGameLibraryRepository
+import jr.brian.faceship.game.GameLibraryRepository
 import jr.brian.faceship.mods.CoverRepository
 import jr.brian.faceship.mods.FrontGameBananaBridge
 import jr.brian.faceship.mods.FrontGameBananaRepository
@@ -33,4 +35,7 @@ abstract class DataModule {
 
     @Binds
     abstract fun themeArtRepository(impl: DeviceThemeArtRepository): ThemeArtRepository
+
+    @Binds
+    abstract fun gameLibraryRepository(impl: DeviceGameLibraryRepository): GameLibraryRepository
 }

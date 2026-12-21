@@ -1,5 +1,7 @@
 package jr.brian.faceship;
 
+import android.annotation.SuppressLint;
+import android.content.Intent;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -18,6 +20,8 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
+import jr.brian.faceship.game.GameLibrary;
+import jr.brian.faceship.game.GameLibraryStatus;
 import jr.brian.faceship.ingame.InGameScreenController;
 import jr.brian.faceship.settings.GameDriverSetting;
 import jr.brian.faceship.settings.ScreenSetting;
@@ -30,7 +34,10 @@ import org.libsdl.app.SDLActivity;
  * The game, run by SDL. Its files live in the app's external files folder
  * (Android/data/jr.brian.faceship/files): extracted/ for the game, nand/ for saves, hd/pack for
  * the HD textures, driver/ for a Vulkan driver of the player's own (an AdrenoTools package:
- * meta.json and the library), and game.log for what the game prints.
+ * meta.json and the library), and game.log for what the game prints. The game itself (libmain.so)
+ * is the player's copy from {@link GameLibrary}, or the one a local build bundles; without a
+ * usable one this finishes at once and sends the home screen to its setup checklist, never to
+ * SDL's error dialog.
  */
 public class GameActivity extends SDLActivity {
     private static final String TAG = "FaceShip";
@@ -52,13 +59,26 @@ public class GameActivity extends SDLActivity {
     private static final String NO_MODS_FLAG = "--no-mods";
     /** How long Quit to mods waits for the game to end itself before finishing the activity. */
     private static final long QUIT_TIMEOUT_MS = 6000;
+    private static final String SDL_LIBRARY = "SDL3";
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private InGameScreenController bottomScreen;
+    /** Null when there is no usable game library: SDL then loads alone and this finishes. */
+    private File gameLibrary;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        GameLibraryStatus status = GameLibrary.status(this);
+        gameLibrary = status instanceof GameLibraryStatus.Ready ? ((GameLibraryStatus.Ready) status).getFile() : null;
+        if (gameLibrary == null) {
+            Log.w(TAG, "no usable game library: " + status);
+        }
+        // Without the game, SDL loads alone, so it never reaches its own error dialog.
         super.onCreate(savedInstanceState);
+        if (gameLibrary == null) {
+            returnToSetup();
+            return;
+        }
         boolean noMods = getIntent() != null && getIntent().getBooleanExtra(EXTRA_NO_MODS, false);
         boolean forcedSingleScreen = BuildConfig.DEV_EXTRAS && getIntent() != null && getIntent().getBooleanExtra(EXTRA_SINGLE_SCREEN, false);
         boolean singleScreen = !ScreenSetting.secondScreenEnabled(ScreenSetting.useSecondScreen(this), forcedSingleScreen);
@@ -68,13 +88,28 @@ public class GameActivity extends SDLActivity {
     @Override
     protected void onStart() {
         super.onStart();
-        bottomScreen.start();
+        if (bottomScreen != null) {
+            bottomScreen.start();
+        }
     }
 
     @Override
     protected void onStop() {
-        bottomScreen.stop();
+        if (bottomScreen != null) {
+            bottomScreen.stop();
+        }
         super.onStop();
+    }
+
+    /**
+     * Finishing in onCreate skips onStart and onResume, so SDL's window and thread never start;
+     * the home screen opens its setup checklist.
+     */
+    private void returnToSetup() {
+        finish();
+        startActivity(new Intent(this, HomeActivity.class)
+            .putExtra(HomeActivity.EXTRA_SET_UP_GAME, true)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
     }
 
     /**
@@ -97,7 +132,9 @@ public class GameActivity extends SDLActivity {
 
     @Override
     protected void onDestroy() {
-        bottomScreen.release();
+        if (bottomScreen != null) {
+            bottomScreen.release();
+        }
         mainHandler.removeCallbacksAndMessages(null);
         super.onDestroy();
         // The game's process-wide state (SDL, Rust OnceLocks) can't start twice, so the :game
@@ -108,9 +145,31 @@ public class GameActivity extends SDLActivity {
         }
     }
 
+    /**
+     * SDL's own library by name; the game by its path, since the player's copy isn't in the APK's
+     * library folder. Loading from app-private storage is allowed (only exec() of it is not).
+     * The path is always GameLibrary's checked file, in this app's own storage or library folder.
+     */
+    @SuppressLint("UnsafeDynamicallyLoadedCode")
     @Override
-    protected String[] getLibraries() {
-        return new String[] { "SDL3", "main" };
+    public void loadLibraries() {
+        System.loadLibrary(SDL_LIBRARY);
+        if (gameLibrary == null) {
+            return;
+        }
+        try {
+            System.load(gameLibrary.getAbsolutePath());
+        } catch (UnsatisfiedLinkError e) {
+            // Passed the header check but the linker refused it (damaged, missing symbols).
+            Log.w(TAG, "game library failed to load", e);
+            gameLibrary = null;
+        }
+    }
+
+    /** SDL dlopens this for SDL_main; the same path as loaded above, so it is the same library. */
+    @Override
+    protected String getMainSharedObject() {
+        return gameLibrary.getAbsolutePath();
     }
 
     @Override

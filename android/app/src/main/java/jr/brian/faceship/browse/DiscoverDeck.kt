@@ -75,6 +75,7 @@ fun DiscoverDeckRoute(
     onTypingChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     rail: Boolean = false,
+    setupNeeded: Boolean = false,
 ) {
     val browseState by browse.state.collectAsStateWithLifecycle()
     val detailsState by details.state.collectAsStateWithLifecycle()
@@ -90,6 +91,7 @@ fun DiscoverDeckRoute(
         onTypingChange = onTypingChange,
         modifier = modifier,
         rail = rail,
+        setupNeeded = setupNeeded,
     )
 }
 
@@ -112,6 +114,7 @@ fun DiscoverDeck(
     typing: Boolean = false,
     onTypingChange: (Boolean) -> Unit = {},
     rail: Boolean = false,
+    setupNeeded: Boolean = false,
 ) {
     val searchBox = remember { FocusRequester() }
     val panelScroll = rememberScrollState()
@@ -156,6 +159,7 @@ fun DiscoverDeck(
                 onIntent = onDetailsIntent,
                 onReady = onReady,
                 rail = rail,
+                setupNeeded = setupNeeded,
                 modifier = if (rail) Modifier else Modifier.weight(1f, fill = false).verticalScroll(cardScroll),
             )
         }
@@ -232,6 +236,7 @@ private fun DeckInstallCard(
     onReady: (ReadyAnswer) -> Unit,
     modifier: Modifier = Modifier,
     rail: Boolean = false,
+    setupNeeded: Boolean = false,
 ) {
     val focus = state.deckCardFocus
     val requesters = remember { DeckCardFocus.entries.associateWith { FocusRequester() } }
@@ -267,6 +272,7 @@ private fun DeckInstallCard(
             state.deckShowsOffer(rail) -> DeckReady(
                 modName = state.installTarget?.modName.orEmpty(),
                 on = state.readyOn,
+                setupNeeded = setupNeeded,
                 onReady = onReady,
             )
             state.installing -> DeckInstalling(
@@ -295,8 +301,8 @@ private fun Modifier.readOnlyFocus(): Modifier = composed {
 }
 
 @Composable
-private fun DeckReady(modName: String, on: Boolean, onReady: (ReadyAnswer) -> Unit) {
-    val answers = readyAnswers(on)
+private fun DeckReady(modName: String, on: Boolean, setupNeeded: Boolean, onReady: (ReadyAnswer) -> Unit) {
+    val answers = readyAnswers(on, setupNeeded)
     Column(verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm)) {
         CardTitle(stringResource(R.string.discover_ready_title))
         CardText(stringResource(readyMessageRes(on), modName))

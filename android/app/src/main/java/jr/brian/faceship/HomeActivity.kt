@@ -155,6 +155,18 @@ class HomeActivity : ComponentActivity() {
         ) {
             startGame()
         }
+        if (savedInstanceState == null && intent.getBooleanExtra(EXTRA_SET_UP_GAME, false)) {
+            mods.onIntent(ModsIntent.OpenSetup)
+        }
+    }
+
+    /** GameActivity found no usable game library and sent the player back here to set it up. */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_SET_UP_GAME, false)) {
+            mods.onIntent(ModsIntent.Refresh)
+            mods.onIntent(ModsIntent.OpenSetup)
+        }
     }
 
     override fun onStart() {
@@ -185,6 +197,12 @@ class HomeActivity : ComponentActivity() {
             }
         }
         return true
+    }
+
+    /** The checklist is the Loadout's hero; on one screen the gamepad goes to it from the rail. */
+    private fun openSetup() {
+        deck.onIntent(DeckIntent.Select(DeckTab.Loadout))
+        onRailFocusIntent(RailFocusIntent.Back)
     }
 
     private fun onRailFocusIntent(intent: RailFocusIntent) {
@@ -253,6 +271,7 @@ class HomeActivity : ComponentActivity() {
             safeMode = safeMode,
             onPlay = ::startGame,
             onImported = toLoadout,
+            onOpenSetup = ::openSetup,
             refreshKey = deckState.tab,
         )
         if (deckShowing) {
@@ -270,6 +289,7 @@ class HomeActivity : ComponentActivity() {
     @Composable
     private fun Deck(rail: Boolean = false) {
         val deckState by deck.state.collectAsStateWithLifecycle()
+        val modsState by mods.state.collectAsStateWithLifecycle()
         ControlDeckRoute(
             deck = deck,
             mods = mods,
@@ -285,6 +305,7 @@ class HomeActivity : ComponentActivity() {
                     onTypingChange = { deck.onIntent(DeckIntent.Typing(it)) },
                     modifier = modifier,
                     rail = rail,
+                    setupNeeded = modsState.setupNeeded,
                 )
             },
             rail = rail,
@@ -300,11 +321,13 @@ class HomeActivity : ComponentActivity() {
                 LoadoutShowcaseRoute(mods = mods, safeMode = safeMode, settings = settings, deckShowing = deckShowing)
             },
             discover = {
+                val modsState by mods.state.collectAsStateWithLifecycle()
                 BrowseRoute(
                     browse = browse,
                     details = details,
                     twoScreens = deckShowing,
                     onModsIntent = mods::onIntent,
+                    setupNeeded = modsState.setupNeeded,
                 )
             },
             settings = {
@@ -328,14 +351,17 @@ class HomeActivity : ComponentActivity() {
         startActivity(game)
     }
 
-    private companion object {
-        const val TAG = "HomeActivity"
-        const val NAV_SCRIM_ALPHA = 0.9f
+    companion object {
+        /** From GameActivity when the game library can't be used: open the setup checklist. */
+        const val EXTRA_SET_UP_GAME = "set_up_game"
+
+        private const val TAG = "HomeActivity"
+        private const val NAV_SCRIM_ALPHA = 0.9f
 
         /** adb: am start -n jr.brian.faceship/.HomeActivity --ez autostart true */
-        const val EXTRA_AUTOSTART = "autostart"
+        private const val EXTRA_AUTOSTART = "autostart"
 
         /** Read by GameActivity: extra game options and the driver choice. */
-        val DEV_STRING_EXTRAS = listOf("args", "driver")
+        private val DEV_STRING_EXTRAS = listOf("args", "driver")
     }
 }

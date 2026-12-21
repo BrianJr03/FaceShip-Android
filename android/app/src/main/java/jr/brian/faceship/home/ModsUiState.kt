@@ -19,10 +19,15 @@ data class ModsUiState(
     val selectedMod: String? = null,
     /** The mod picked up with Y to reorder; left and right move it until A or Y drops it. */
     val carrying: String? = null,
+    /** Counts Plays that asked for setup instead, so the checklist takes focus each time. */
+    val setupAsked: Int = 0,
 ) {
     val gameFilesPresent: Boolean get() = setup.gameFiles.present
 
-    val canPlay: Boolean get() = !loading && gameFilesPresent
+    val canPlay: Boolean get() = !loading && setup.complete
+
+    /** Loaded and something Play needs is missing: Play reads Set up the game and opens the checklist. */
+    val setupNeeded: Boolean get() = !loading && !setup.complete
 
     /** How many mods the next Play loads. */
     val enabledCount: Int get() = mods.count { it.enabled }
@@ -104,7 +109,11 @@ sealed interface ModsIntent {
      */
     data class TurnOnNew(val mods: List<String>, val play: Boolean) : ModsIntent
 
+    /** Starts the game, or opens the setup checklist while [ModsUiState.setupNeeded]. */
     data object Play : ModsIntent
+
+    /** Shows the setup checklist (the Loadout tab) with focus on it. */
+    data object OpenSetup : ModsIntent
 
     data object DismissMessage : ModsIntent
 
@@ -138,6 +147,9 @@ sealed interface ModsEffect {
     data object StartGame : ModsEffect
 
     data object PickArchive : ModsEffect
+
+    /** The deck goes to Loadout and the gamepad to the showcase, where the setup checklist is. */
+    data object OpenSetup : ModsEffect
 
     /** An import made mods: the deck goes to Loadout, where they and the Installed message show. */
     data object Imported : ModsEffect
