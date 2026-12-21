@@ -35,20 +35,21 @@ private const val ACTIONS_WEIGHT = 0.8f
 
 /** The bottom screen wired to the home screen's [viewModel]. */
 @Composable
-fun BottomScreenRoute(viewModel: ModsViewModel, modifier: Modifier = Modifier) {
+fun BottomScreenRoute(viewModel: ModsViewModel, onBrowse: () -> Unit, modifier: Modifier = Modifier) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    BottomScreen(state = state, onIntent = viewModel::onIntent, modifier = modifier)
+    BottomScreen(state = state, onIntent = viewModel::onIntent, onBrowse = onBrowse, modifier = modifier)
 }
 
 /**
  * Touch only: the mod focused on the top screen (or a summary while Play or Import is), and big
- * Play and Import buttons.
+ * Play, Import and Browse buttons. [onBrowse] opens GameBanana, as Home's Browse row does.
  */
 @Composable
 fun BottomScreen(
     state: ModsUiState,
     onIntent: (ModsIntent) -> Unit,
     modifier: Modifier = Modifier,
+    onBrowse: () -> Unit = {},
 ) {
     Surface(modifier = modifier.fillMaxSize(), color = FsTheme.colors.background) {
         Row(
@@ -64,6 +65,7 @@ fun BottomScreen(
             BottomActions(
                 state = state,
                 onIntent = onIntent,
+                onBrowse = onBrowse,
                 modifier = Modifier.weight(ACTIONS_WEIGHT).fillMaxHeight(),
             )
         }
@@ -74,6 +76,7 @@ fun BottomScreen(
 private fun BottomActions(
     state: ModsUiState,
     onIntent: (ModsIntent) -> Unit,
+    onBrowse: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.lg)) {
@@ -88,6 +91,11 @@ private fun BottomActions(
             text = stringResource(if (state.importing) R.string.mods_importing else R.string.mods_import),
             onClick = { onIntent(ModsIntent.PickZip) },
             enabled = !state.importing,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+        )
+        TouchActionButton(
+            text = stringResource(R.string.browse_open),
+            onClick = onBrowse,
             modifier = Modifier.weight(1f).fillMaxWidth(),
         )
     }

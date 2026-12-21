@@ -38,7 +38,7 @@ class HomeActivity : ComponentActivity() {
                         viewModel = mods,
                         safeMode = safeMode,
                         onPlay = ::startGame,
-                        onBrowse = { startActivity(Intent(this, BrowseActivity::class.java)) },
+                        onBrowse = ::openBrowse,
                     )
                 }
             }
@@ -53,7 +53,7 @@ class HomeActivity : ComponentActivity() {
         }
         lifecycle.addObserver(
             BottomScreenController(this) {
-                FsTheme { BottomScreenRoute(viewModel = mods) }
+                FsTheme { BottomScreenRoute(viewModel = mods, onBrowse = ::openBrowse) }
             },
         )
         if (savedInstanceState == null && BuildConfig.DEV_EXTRAS &&
@@ -61,6 +61,11 @@ class HomeActivity : ComponentActivity() {
         ) {
             startGame()
         }
+    }
+
+    /** From this activity, so GameBanana opens on the top screen even after a bottom screen tap. */
+    private fun openBrowse() {
+        startActivity(Intent(this, BrowseActivity::class.java))
     }
 
     /** With [noMods], this run only skips the mods (safe mode after a crash). */
