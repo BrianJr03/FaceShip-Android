@@ -1,5 +1,8 @@
 package jr.brian.faceship;
 
+import android.os.Handler;
+import android.os.Looper;
+import android.os.Process;
 import android.util.Log;
 
 import java.io.File;
@@ -37,6 +40,17 @@ public class GameActivity extends SDLActivity {
     private static final String EXTRA_DRIVER = "driver";
     private static final String SYSTEM_DRIVER = "system";
     private static final String ENV_FLAG = "--android-env";
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        // The game's process-wide state (SDL, Rust OnceLocks) can't start twice, so the :game
+        // process ends with the game and the next Play gets a fresh one. Posted so the destroy
+        // is reported first; the home screen in the main process is already showing.
+        if (isFinishing()) {
+            new Handler(Looper.getMainLooper()).post(() -> Process.killProcess(Process.myPid()));
+        }
+    }
 
     @Override
     protected String[] getLibraries() {

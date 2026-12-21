@@ -1,0 +1,10 @@
+<resources>
+    <!-- Black window behind Compose and SDL, so neither start flashes white. -->
+    <style name="Theme.FaceShip" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@android:color/black</item>
+    </style>
+
+    <style name="Theme.FaceShip.Game" parent="android:Theme.Material.NoActionBar.Fullscreen">
+        <item name="android:windowBackground">@android:color/black</item>
+    </style>
+</resources>
