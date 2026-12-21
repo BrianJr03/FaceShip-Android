@@ -111,6 +111,20 @@ On the device, copy your extracted game to `Android/data/jr.brian.faceship/files
 (and, if you built it, the HD pack to `files/hd/pack`). The app's first-launch checklist shows
 the paths.
 
+### Setup: extracting your disc image on the device
+
+Instead of copying the extracted files over, **Extract from a disc image** in the setup checklist
+takes the game out of your own disc image on the device, so only building the game library needs
+a computer. Pick the image with the system file picker; it is read where it is, never copied.
+RVZ and WIA images need nothing else. ISO, WBFS and CISO images keep the game encrypted, so the
+app asks for a file holding the Wii common key (16 bytes, or 32 hex digits); FaceShip doesn't
+include it. The app checks that the image is Super Mario Galaxy 2 in a supported version and that
+there is room for the files (a few GB) before it writes anything, shows its progress, and can be
+canceled. The files go into a staging folder (`files/.extracting`) that becomes `extracted/` only
+once every file is in, so a canceled or failed extraction leaves nothing half-done. The extraction
+is upstream's `crates/disc`, linked into `android/front`; its LZMA and bzip2 decoders are the C
+libraries liblzma and libbzip2, built from the sources their crates carry.
+
 ### Setup: the game library
 
 A shared APK (like the one on Releases) has no game in it, so Play also needs the game library,

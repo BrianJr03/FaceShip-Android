@@ -46,6 +46,8 @@ import jr.brian.faceship.deck.TopShowcase
 import jr.brian.faceship.deck.reduce
 import jr.brian.faceship.dual.BottomScreenController
 import jr.brian.faceship.dual.BottomScreenPresentation
+import jr.brian.faceship.home.DiscExtractEffects
+import jr.brian.faceship.home.DiscExtractViewModel
 import jr.brian.faceship.home.GameLibraryEffects
 import jr.brian.faceship.home.GameLibraryViewModel
 import jr.brian.faceship.home.HomeEffects
@@ -87,6 +89,7 @@ class HomeActivity : ComponentActivity() {
     private val settings: SettingsViewModel by viewModels()
     private val loadouts: LoadoutsViewModel by viewModels()
     private val library: GameLibraryViewModel by viewModels()
+    private val disc: DiscExtractViewModel by viewModels()
 
     // Only made once Discover first shows: Browse loads GameBanana's list as it starts.
     private val browse: BrowseViewModel by viewModels()
@@ -278,6 +281,7 @@ class HomeActivity : ComponentActivity() {
             refreshKey = deckState.tab,
         )
         GameLibraryEffects(library = library, onChanged = { mods.onIntent(ModsIntent.Refresh) })
+        DiscExtractEffects(disc = disc, onExtracted = { mods.onIntent(ModsIntent.Refresh) })
         if (deckShowing) {
             TabShowcase(tab = deckState.tab, onBackToLoadout = toLoadout)
         } else {
@@ -328,6 +332,7 @@ class HomeActivity : ComponentActivity() {
                     settings = settings,
                     deckShowing = deckShowing,
                     library = library,
+                    disc = disc,
                 )
             },
             discover = {

@@ -36,6 +36,13 @@ APACHE_GROUPS = (
     "org.jspecify",
 )
 
+# C libraries a -sys crate builds from the sources it carries (sb4-disc's WIA and RVZ readers):
+# their own license files, below the crate's root, go in that crate's notice too.
+BUNDLED_C = {
+    "bzip2-sys": ("bzip2-1.0.8/LICENSE",),
+    "liblzma-sys": ("xz/COPYING", "xz/COPYING.0BSD"),
+}
+
 
 def read(path):
     with open(path, encoding="utf-8") as f:
@@ -168,6 +175,11 @@ def crate_text(package):
     names = sorted(n for n in os.listdir(root) if LICENSE_FILE.match(n) and os.path.isfile(os.path.join(root, n)))
     if package.get("license_file"):
         names = sorted(set(names) | {package["license_file"]})
+    bundled = BUNDLED_C.get(package["name"], ())
+    for name in bundled:
+        if not os.path.isfile(os.path.join(root, name)):
+            sys.exit(f"{package['name']} {package['version']}: {name} is gone (update BUNDLED_C)")
+    names += bundled
     if not names:
         return None
     parts = []

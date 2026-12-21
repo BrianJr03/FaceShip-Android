@@ -4,6 +4,8 @@ import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
+import jr.brian.faceship.disc.DeviceDiscRepository
+import jr.brian.faceship.disc.DiscRepository
 import jr.brian.faceship.game.DeviceGameLibraryInstaller
 import jr.brian.faceship.game.DeviceGameLibraryRepository
 import jr.brian.faceship.game.GameLibraryInstaller
@@ -43,4 +45,7 @@ abstract class DataModule {
 
     @Binds
     abstract fun gameLibraryInstaller(impl: DeviceGameLibraryInstaller): GameLibraryInstaller
+
+    @Binds
+    abstract fun discRepository(impl: DeviceDiscRepository): DiscRepository
 }

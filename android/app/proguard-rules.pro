@@ -8,6 +8,7 @@
 }
 -keep class jr.brian.faceship.mods.FrontBridge { *; }
 -keep class jr.brian.faceship.themeart.ThemeArtBridge { *; }
+-keep class jr.brian.faceship.disc.DiscBridge { *; }
 
 # SDL: libSDL3.so registers natives on, and calls back into, org.libsdl.app classes by name.
 # fetch-sdl.sh takes only classes.jar from SDL's AAR, so the AAR's consumer rules (proguard.txt)

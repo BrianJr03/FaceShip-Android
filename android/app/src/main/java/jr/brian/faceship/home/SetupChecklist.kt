@@ -26,7 +26,8 @@ import jr.brian.faceship.ui.theme.FsTheme
  * Game files or game library missing: how to copy the game files over (or, with them in place,
  * what the library is), the game files, game library, HD pack and driver package with where each
  * goes and whether it is there, and Check again (where focus starts). [libraryAction] goes under
- * the game library item ([GameLibraryAction]: import and remove).
+ * the game library item ([GameLibraryAction]: import and remove); [gameFilesAction] under the
+ * game files item while they are missing ([DiscExtractAction]: extract a disc image).
  */
 @Composable
 fun SetupChecklist(
@@ -35,6 +36,7 @@ fun SetupChecklist(
     modifier: Modifier = Modifier,
     checkAgainModifier: Modifier = Modifier,
     libraryAction: (@Composable () -> Unit)? = null,
+    gameFilesAction: (@Composable () -> Unit)? = null,
 ) {
     val filesMissing = !setup.gameFiles.present
     StatusBanner(
@@ -50,6 +52,7 @@ fun SetupChecklist(
                     statusColor = if (setup.gameFiles.present) FsTheme.colors.success else FsTheme.colors.warning,
                     detail = setup.gameFiles.path,
                 )
+                if (filesMissing) gameFilesAction?.invoke()
                 LibraryItem(library = setup.library)
                 libraryAction?.invoke()
                 ChecklistItem(

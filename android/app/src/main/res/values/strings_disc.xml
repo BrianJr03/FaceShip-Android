@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Setup checklist: extracting the player's own disc image on this device (DiscExtractAction). -->
+    <string name="disc_how_to">Or extract them here from a disc image of your own game: an RVZ, WIA, ISO, WBFS or CISO file. The image stays where it is.</string>
+    <string name="disc_extract">Extract from a disc image</string>
+    <string name="disc_checking">Reading the disc image…</string>
+    <string name="disc_extracting">Extracting the game files: %1$d of %2$d</string>
+    <string name="disc_extracting_start">Extracting the game files…</string>
+    <string name="disc_cancel">Cancel</string>
+    <string name="disc_key_title">This disc image is encrypted</string>
+    <string name="disc_key_message">ISO, WBFS and CISO images keep the game encrypted, and reading them needs the Wii common key. FaceShip doesn\'t include it. If you have it as a file, choose it here. RVZ and WIA images don\'t need it.</string>
+    <string name="disc_choose_key">Choose key file</string>
+    <string name="disc_extracted">Done: the game files are in place.</string>
+    <string name="disc_canceled">Canceled: nothing was extracted.</string>
+    <string name="disc_failed">Not extracted. %1$s</string>
+    <string name="disc_not_a_disc">This file isn\'t a Wii disc image, or it\'s damaged.</string>
+    <string name="disc_other_game">This disc image is another game, not Super Mario Galaxy 2.</string>
+    <string name="disc_other_version">This version of Super Mario Galaxy 2 isn\'t supported. Use the North American, European, Japanese or Asian version.</string>
+    <string name="disc_key_needed">This disc image needs the key file.</string>
+    <string name="disc_bad_key_file">That file isn\'t a key. A key file holds 16 bytes, or 32 hexadecimal digits.</string>
+    <string name="disc_wrong_key">That key doesn\'t unlock this disc image. Choose another key file.</string>
+    <string name="disc_no_space">There isn\'t enough free space. It needs %1$s and %2$s is free.</string>
+    <string name="disc_no_space_unknown">The device ran out of free space.</string>
+    <string name="disc_cant_read">The file couldn\'t be opened.</string>
+    <string name="disc_io">Something went wrong reading the image or writing the files. Check that there is free space and try again.</string>
+</resources>

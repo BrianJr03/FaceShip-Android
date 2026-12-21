@@ -1,12 +1,15 @@
 //! `libfaceship_front.so`: the app's mods for `jr.brian.faceship.mods.FrontBridge`. Every call
 //! answers JSON, `{"error": "..."}` when it fails; a panic is caught here, never let into Java.
-//! Also the Galaxy theme's pictures for `jr.brian.faceship.themeart.ThemeArtBridge`, as bytes.
+//! Also the Galaxy theme's pictures for `jr.brian.faceship.themeart.ThemeArtBridge`, as bytes,
+//! and the player's disc image extracted for `jr.brian.faceship.disc.DiscBridge`.
 
+use std::fs::File;
+use std::os::fd::FromRawFd;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 
 use jni::JNIEnv;
-use jni::objects::{JClass, JString};
+use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jboolean, jbyteArray, jint, jlong, jstring};
 use serde_json::{Value, json};
 
@@ -18,6 +21,7 @@ mod mod_install;
 #[path = "../../../launcher/src/gamebanana.rs"]
 #[allow(dead_code)]
 mod gamebanana;
+mod disc;
 mod filelist;
 mod gb;
 mod mods;
@@ -209,4 +213,75 @@ pub extern "system" fn Java_jr_brian_faceship_themeart_ThemeArtBridge_extract<'a
         Ok(Ok(Some(art))) => env.byte_array_from_slice(&theme_art::to_bytes(&art)).map(|a| a.into_raw()).unwrap_or(std::ptr::null_mut()),
         _ => std::ptr::null_mut(),
     }
+}
+
+/// Takes over the descriptor the app detached (closed when the returned file drops), and reads
+/// the key file's bytes if there are any.
+fn disc_inputs(env: &mut JNIEnv, fd: jint, key: &JByteArray) -> Result<(File, Option<Vec<u8>>), Value> {
+    if fd < 0 {
+        return Err(error("no disc image"));
+    }
+    // SAFETY: the app detached `fd` from its ParcelFileDescriptor and hands it over: it is open,
+    // and nothing else closes it.
+    let file = unsafe { File::from_raw_fd(fd) };
+    let key = if key.is_null() {
+        None
+    } else {
+        Some(env.convert_byte_array(key).map_err(|e| error(format!("the key could not be read: {e}")))?)
+    };
+    Ok((file, key))
+}
+
+fn disc_answer(env: &mut JNIEnv, work: impl FnOnce() -> Value) -> jstring {
+    let value = catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|_| error("internal error"));
+    env.new_string(value.to_string()).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+
+/// The disc image open as `fd` (taken over and closed here), with the key file's bytes or null:
+/// `{"gameId", "needsKey", "bytes"}` (bytes null until the game can be read), or
+/// `{"error", "problem"}`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_jr_brian_faceship_disc_DiscBridge_inspect<'a>(
+    mut env: JNIEnv<'a>,
+    _class: JClass<'a>,
+    fd: jint,
+    key: JByteArray<'a>,
+) -> jstring {
+    let inputs = disc_inputs(&mut env, fd, &key);
+    disc_answer(&mut env, || match inputs {
+        Ok((file, key)) => disc::inspect(file, key.as_deref()).map_or_else(|f| f.to_json(), |info| info.to_json()),
+        Err(e) => e,
+    })
+}
+
+/// Blocks until the game on the image open as `fd` (taken over) is extracted into `out_dir`:
+/// `{"files", "bytes"}` or `{"error", "problem"}`. Followed with `progress(job_id)`, stopped
+/// with `cancel(job_id)`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_jr_brian_faceship_disc_DiscBridge_extract<'a>(
+    mut env: JNIEnv<'a>,
+    _class: JClass<'a>,
+    job_id: jlong,
+    fd: jint,
+    key: JByteArray<'a>,
+    out_dir: JString<'a>,
+) -> jstring {
+    let inputs = disc_inputs(&mut env, fd, &key);
+    let out = if out_dir.is_null() { None } else { env.get_string(&out_dir).ok().map(String::from) };
+    disc_answer(&mut env, || match (inputs, out) {
+        (Ok((file, key)), Some(out)) => disc::extract_job(job_id, file, key.as_deref(), Path::new(&out)),
+        (Err(e), _) => e,
+        (_, None) => error("no folder to extract into"),
+    })
+}
+
+/// `{"done": files, "total": files}`
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_jr_brian_faceship_disc_DiscBridge_progress<'a>(mut env: JNIEnv<'a>, _class: JClass<'a>, job_id: jlong) -> jstring {
+    disc_answer(&mut env, || disc::progress(job_id))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_jr_brian_faceship_disc_DiscBridge_cancel<'a>(_env: JNIEnv<'a>, _class: JClass<'a>, job_id: jlong) {
+    let _ = catch_unwind(|| disc::cancel(job_id));
 }
