@@ -38,7 +38,7 @@ fun TouchActionButton(
 ) {
     val colors = FsTheme.colors
     val shape = FsTheme.shapes.large
-    val fill = if (primary && enabled) goldFill(focused = false) else glassFill(focused = false)
+    val fill = if (primary && enabled) goldFill() else glassFill(focused = false)
     val content = when {
         !enabled -> colors.textTertiary
         primary -> colors.onAccent

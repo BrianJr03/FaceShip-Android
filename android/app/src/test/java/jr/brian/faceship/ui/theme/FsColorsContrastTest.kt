@@ -43,7 +43,13 @@ class FsColorsContrastTest {
     fun goldFillsKeepTheirLabelReadable() = palettes.forEach { (mode, c) ->
         assertContrast("$mode onAccent on accentFill", c.onAccent, c.accentFill, BODY)
         assertContrast("$mode onAccent on accentFillHigh", c.onAccent, c.accentFillHigh, BODY)
-        assertContrast("$mode onAccent on accentFillFocused", c.onAccent, c.accentFillFocused, BODY)
+    }
+
+    /** A star at full brightness behind a glass panel shows at most [STAR_THROUGH_GLASS] of it. */
+    @Test
+    fun glassDimsTheStarsBehindIt() = palettes.forEach { (mode, c) ->
+        val through = FsSky().starAlphaMax * (1f - c.glass.alpha)
+        assertTrue("$mode glass lets $through of a star through", through <= STAR_THROUGH_GLASS)
     }
 
     @Test
@@ -79,5 +85,6 @@ class FsColorsContrastTest {
     private companion object {
         const val BODY = 4.5
         const val NON_TEXT = 3.0
+        const val STAR_THROUGH_GLASS = 0.2f
     }
 }

@@ -47,16 +47,12 @@ enum class FsButtonStyle { Primary, Secondary }
 @Immutable
 data class FsFill(val top: Color, val bottom: Color = top, val border: Color? = null)
 
-/** The gold gradient for the one main action, a step brighter while focused. */
+/** The gold gradient for the one main action. Focus keeps it: the ring and glow show focus. */
 @Composable
 @ReadOnlyComposable
-fun goldFill(focused: Boolean): FsFill {
+fun goldFill(): FsFill {
     val colors = FsTheme.colors
-    return if (focused) {
-        FsFill(top = colors.accentFillFocused, bottom = colors.accentFillHigh)
-    } else {
-        FsFill(top = colors.accentFillHigh, bottom = colors.accentFill)
-    }
+    return FsFill(top = colors.accentFillHigh, bottom = colors.accentFill)
 }
 
 /** A glass panel fill over the sky, raised while focused. */
@@ -82,8 +78,8 @@ fun FsButton(
     FsButtonBase(
         onClick = onClick,
         shape = FsTheme.shapes.medium,
-        restFill = if (primary) goldFill(focused = false) else glassFill(focused = false),
-        focusedFill = if (primary) goldFill(focused = true) else glassFill(focused = true),
+        restFill = if (primary) goldFill() else glassFill(focused = false),
+        focusedFill = if (primary) goldFill() else glassFill(focused = true),
         contentColor = if (primary) colors.onAccent else colors.textPrimary,
         scale = FsTheme.focus.scaleControl,
         contentPadding = PaddingValues(horizontal = spacing.xl, vertical = spacing.md),
@@ -110,8 +106,8 @@ fun PlayButton(
     FsButtonBase(
         onClick = onPlay,
         shape = FsTheme.shapes.pill,
-        restFill = if (enabled) goldFill(focused = false) else glassFill(focused = false),
-        focusedFill = goldFill(focused = true),
+        restFill = if (enabled) goldFill() else glassFill(focused = false),
+        focusedFill = goldFill(),
         contentColor = if (enabled) colors.onAccent else colors.textTertiary,
         enabled = enabled,
         scale = FsTheme.focus.scaleControl,

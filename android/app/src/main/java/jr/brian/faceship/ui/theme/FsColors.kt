@@ -20,7 +20,10 @@ data class FsColors(
     val surface: Color,
     val surfaceHigh: Color,
     val border: Color,
-    /** Translucent panel fill over the sky, and its raised (focused, selected) step. */
+    /**
+     * Panel fill over the sky, and its raised (focused, selected) step. Mostly opaque so stars
+     * behind text are dimmed well below the text.
+     */
     val glass: Color,
     val glassHigh: Color,
     val glassBorder: Color,
@@ -29,8 +32,6 @@ data class FsColors(
     /** Gold fills, a vertical gradient from [accentFillHigh] down to [accentFill]. */
     val accentFill: Color,
     val accentFillHigh: Color,
-    /** Top of the gradient while focused, so a filled control still reads as focused. */
-    val accentFillFocused: Color,
     val onAccent: Color,
     val focusRing: Color,
     /** Warm glow behind the focused control. */
@@ -61,13 +62,12 @@ val DarkFsColors = FsColors(
     surface = Color(0xFF11142B),
     surfaceHigh = Color(0xFF1B1F3D),
     border = Color(0xFF2C3156),
-    glass = Color(0x12C8CDFF),
-    glassHigh = Color(0x21C8CDFF),
+    glass = Color(0xD1151935),
+    glassHigh = Color(0xE0242A52),
     glassBorder = Color(0x24D2D7FF),
     accent = Color(0xFFFFD36E),
     accentFill = Color(0xFFFFD36E),
     accentFillHigh = Color(0xFFFFE9B0),
-    accentFillFocused = Color(0xFFFFF5D9),
     onAccent = Color(0xFF2B1B00),
     focusRing = Color(0xFFFFE9B0),
     focusGlow = Color(0xFFFFD36E),
@@ -95,13 +95,12 @@ val LightFsColors = FsColors(
     surface = Color(0xFFFFFFFF),
     surfaceHigh = Color(0xFFE4E8F6),
     border = Color(0xFFCDD2E8),
-    glass = Color(0x99FFFFFF),
-    glassHigh = Color(0xD9FFFFFF),
+    glass = Color(0xD1FFFFFF),
+    glassHigh = Color(0xF0FFFFFF),
     glassBorder = Color(0x33404A8C),
     accent = Color(0xFF7A4D00),
     accentFill = Color(0xFFF2B740),
     accentFillHigh = Color(0xFFFFD98A),
-    accentFillFocused = Color(0xFFFFE9B8),
     onAccent = Color(0xFF2B1B00),
     focusRing = Color(0xFF7A4D00),
     focusGlow = Color(0xFFE0A11B),

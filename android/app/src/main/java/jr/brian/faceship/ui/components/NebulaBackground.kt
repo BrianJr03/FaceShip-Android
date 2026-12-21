@@ -3,10 +3,15 @@ package jr.brian.faceship.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -25,11 +30,10 @@ import jr.brian.faceship.ui.theme.FsTheme
 private val PrimaryGlowAt = Offset(0.82f, 0.12f)
 private val SecondaryGlowAt = Offset(0.06f, 1.1f)
 private const val SECONDARY_REACH = 0.85f
-private const val PLANET_TUCK = 6
 
 /**
  * A screen's ground: the void lit by two nebula glows, a [Starfield] and, with [planet], the
- * [PlanetMark] tucked into the top end corner. Content gets [FsTheme]'s primary text color.
+ * [PlanetMark] in the top end corner, clear of the system bars. Content gets [FsTheme]'s primary text color.
  */
 @Composable
 fun NebulaBackground(
@@ -63,11 +67,12 @@ fun NebulaBackground(
     ) {
         Starfield(modifier = Modifier.matchParentSize(), twinkle = twinkle)
         if (planet) {
-            val tuck = sky.planetLarge / PLANET_TUCK
+            // Below the status bar and inside the cutout, so the system icons never sit on it.
             PlanetMark(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .offset(x = tuck, y = -tuck)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.End))
+                    .padding(top = FsTheme.spacing.sm, end = FsTheme.spacing.sm)
                     .size(sky.planetLarge),
             )
         }
