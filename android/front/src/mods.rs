@@ -1,7 +1,7 @@
 //! The mods folder, the enabled list in `settings.toml`, and installing a zip or 7z archive: what
 //! the app's Kotlin side asks for, answered with the desktop launcher's own code.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use sb4_settings::Settings;
@@ -83,55 +83,124 @@ pub fn set_enabled_mods(settings_file: &Path, mods: Vec<String>) -> Result<(), S
 
 /// Installs the zip or 7z archive at `archive` as mods named after `name` in `mods_dir`. Not rar:
 /// Android has no program that unpacks one, and no unpacker under a GPL-compatible license.
-pub fn install_archive(archive: &Path, name: &str, mods_dir: &Path) -> Result<Vec<String>, String> {
-    match Format::of(archive) {
-        Some(Format::Zip) => mod_install::install(archive, name, mods_dir),
-        Some(Format::SevenZip) => install_7z(archive, name, mods_dir),
-        Some(Format::Rar) => Err(
-            "rar archives cannot be installed on Android: unpack it on a computer and copy its folder into the mods folder, or use a zip or 7z".to_string(),
-        ),
-        None => Err("the file is not a zip or 7z archive".to_string()),
-    }
-}
-
-/// As `mod_install::install`, with the archive unpacked by [`sevenz`] instead of a program of the
-/// system's: staged in `.unpacking-<process>`, then each Riivolution root moved in, all or none.
-fn install_7z(archive: &Path, name: &str, mods_dir: &Path) -> Result<Vec<String>, String> {
+///
+/// With `update`, it updates a mod already there instead of adding a copy: one mod in the archive
+/// replaces the folder `update` (kept as named when it is there), several replace `<name> 1`,
+/// `<name> 2`... in place, so their place in the load order, on or off, and cover stay. Without,
+/// a name already taken gets ` (2)`.
+pub fn install_archive(archive: &Path, name: &str, mods_dir: &Path, update: Option<&str>) -> Result<Vec<String>, String> {
+    let format = match Format::of(archive) {
+        Some(format @ (Format::Zip | Format::SevenZip)) => format,
+        Some(Format::Rar) => {
+            return Err(
+                "rar archives cannot be installed on Android: unpack it on a computer and copy its folder into the mods folder, or use a zip or 7z".to_string(),
+            );
+        }
+        None => return Err("the file is not a zip or 7z archive".to_string()),
+    };
+    restore_backups(mods_dir);
     let staging = mods_dir.join(format!(".unpacking-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&staging);
     mod_install::remove_stale(mods_dir, |name| name.starts_with(".unpacking-"), SystemTime::now());
     std::fs::create_dir_all(&staging).map_err(|e| format!("{}: {e}", staging.display()))?;
-    let result = sevenz::unpack(archive, &staging, &|| false).and_then(|()| move_roots(&staging, name, mods_dir));
+    let unpacked = match format {
+        Format::SevenZip => sevenz::unpack(archive, &staging, &|| false),
+        _ => mod_install::unpack(archive, &staging),
+    };
+    let result = unpacked.and_then(|()| move_roots(&staging, name, mods_dir, update, &|from, to| std::fs::rename(from, to)));
     let _ = std::fs::remove_dir_all(&staging);
     result
 }
 
-fn move_roots(staging: &Path, name: &str, mods_dir: &Path) -> Result<Vec<String>, String> {
+/// Where an updated mod's old folder waits until the new one is in.
+const BACKUP_PREFIX: &str = ".replaced-";
+
+/// Puts back the old folder of an update the app was closed in the middle of, or deletes it when
+/// the new one made it in.
+fn restore_backups(mods_dir: &Path) {
+    for entry in std::fs::read_dir(mods_dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(folder) = name.strip_prefix(BACKUP_PREFIX) else { continue };
+        let target = mods_dir.join(folder);
+        if folder.is_empty() || target.exists() || std::fs::rename(entry.path(), &target).is_err() {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// The folder each of `count` Riivolution roots goes to (see [`install_archive`]).
+fn targets(count: usize, name: &str, mods_dir: &Path, update: Option<&str>) -> Vec<String> {
+    if let Some(folder) = update.filter(|_| count == 1) {
+        let safe = !folder.starts_with('.') && !folder.contains(['/', '\\']);
+        let kept = safe && mods_dir.join(folder).is_dir();
+        return vec![if kept { folder.to_string() } else { mod_install::folder_name(folder) }];
+    }
+    let base = mod_install::folder_name(name);
+    (0..count)
+        .map(|i| {
+            let first = if count == 1 { base.clone() } else { format!("{base} {}", i + 1) };
+            let mut folder = first.clone();
+            let mut n = 2;
+            while update.is_none() && mods_dir.join(&folder).exists() {
+                folder = format!("{first} ({n})");
+                n += 1;
+            }
+            folder
+        })
+        .collect()
+}
+
+/// Moves each Riivolution root of `staging` in, setting a folder already there aside first and
+/// deleting it once all are in: all of the archive or none of it, old folders put back on failure.
+/// `rename` moves the new folders in (a test makes it fail).
+fn move_roots(
+    staging: &Path,
+    name: &str,
+    mods_dir: &Path,
+    update: Option<&str>,
+    rename: &dyn Fn(&Path, &Path) -> std::io::Result<()>,
+) -> Result<Vec<String>, String> {
     let roots = mod_install::riivolution_roots(staging);
     if roots.is_empty() {
         return Err(
             "it has no riivolution folder with an XML file in it, so it is not a Riivolution mod: see its page on GameBanana for how it is used".to_string(),
         );
     }
-    let base = mod_install::folder_name(name);
-    let mut made: Vec<String> = Vec::new();
-    for (i, root) in roots.iter().enumerate() {
-        let first = if roots.len() == 1 { base.clone() } else { format!("{base} {}", i + 1) };
-        let mut folder = first.clone();
-        let mut n = 2;
-        while mods_dir.join(&folder).exists() {
-            folder = format!("{first} ({n})");
-            n += 1;
-        }
-        if let Err(e) = std::fs::rename(root, mods_dir.join(&folder)) {
-            for moved in &made {
-                let _ = std::fs::remove_dir_all(mods_dir.join(moved));
+    let folders = targets(roots.len(), name, mods_dir, update);
+    // Each folder moved in, and where the old one it replaced waits.
+    let mut moved: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+    let undo = |moved: &[(PathBuf, Option<PathBuf>)]| {
+        for (dest, backup) in moved.iter().rev() {
+            let _ = std::fs::remove_dir_all(dest);
+            if let Some(backup) = backup {
+                let _ = std::fs::rename(backup, dest);
             }
-            return Err(format!("{}: {e}", mods_dir.join(&folder).display()));
         }
-        made.push(folder);
+    };
+    for (root, folder) in roots.iter().zip(&folders) {
+        let dest = mods_dir.join(folder);
+        let backup = if dest.exists() {
+            let backup = mods_dir.join(format!("{BACKUP_PREFIX}{folder}"));
+            let _ = std::fs::remove_dir_all(&backup);
+            if let Err(e) = std::fs::rename(&dest, &backup) {
+                undo(&moved);
+                return Err(format!("{}: {e}", dest.display()));
+            }
+            Some(backup)
+        } else {
+            None
+        };
+        let result = rename(root, &dest);
+        moved.push((dest.clone(), backup));
+        if let Err(e) = result {
+            undo(&moved);
+            return Err(format!("{}: {e}", dest.display()));
+        }
     }
-    Ok(made)
+    for backup in moved.iter().filter_map(|(_, b)| b.as_ref()) {
+        let _ = std::fs::remove_dir_all(backup);
+    }
+    Ok(folders)
 }
 
 #[cfg(test)]
@@ -239,7 +308,7 @@ mod tests {
         let mods = dir.join("mods");
         let archive = dir.join("luigi.zip");
         zip_with(&archive, &[("riivolution/luigi.xml", b"<wiidisc/>"), ("Luigi/files/a.arc", b"a")]);
-        assert_eq!(install_archive(&archive, "Luigi", &mods).unwrap(), vec!["Luigi"]);
+        assert_eq!(install_archive(&archive, "Luigi", &mods, None).unwrap(), vec!["Luigi"]);
         assert!(mods.join("Luigi/riivolution/luigi.xml").is_file());
         // A folder that is not a mod, and an install in progress, are not listed.
         std::fs::create_dir_all(mods.join("textures/stuff")).unwrap();
@@ -255,7 +324,7 @@ mod tests {
         let mods = dir.join("mods");
         let archive = dir.join("g63.zip");
         zip_with(&archive, &[("Galaxy 63 v1.2/Riivolution/g63.xml", b"<wiidisc/>"), ("Galaxy 63 v1.2/Riivolution/extra.XML", b"<wiidisc/>"), ("Galaxy 63 v1.2/files/a.arc", b"a")]);
-        assert_eq!(install_archive(&archive, "Galaxy 63", &mods).unwrap(), vec!["Galaxy 63"]);
+        assert_eq!(install_archive(&archive, "Galaxy 63", &mods, None).unwrap(), vec!["Galaxy 63"]);
         assert!(mods.join("Galaxy 63/files/a.arc").is_file());
         let listed = list_mods(&mods).unwrap();
         assert_eq!(listed, vec![ModInfo { name: "Galaxy 63".into(), xmls: vec!["extra.XML".into(), "g63.xml".into()] }]);
@@ -268,7 +337,7 @@ mod tests {
         let mods = dir.join("mods");
         let archive = dir.join("bad.zip");
         zip_with(&archive, &[("riivolution/x.xml", b"<wiidisc/>"), ("../../evil.txt", b"x")]);
-        assert!(install_archive(&archive, "bad", &mods).is_err());
+        assert!(install_archive(&archive, "bad", &mods, None).is_err());
         assert!(!dir.join("evil.txt").exists() && !std::env::temp_dir().join("evil.txt").exists());
         assert_eq!(std::fs::read_dir(&mods).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(&dir);
@@ -280,7 +349,7 @@ mod tests {
         let mods = dir.join("mods");
         let archive = dir.join("textures.zip");
         zip_with(&archive, &[("tex1_64x64_abc.png", b"x")]);
-        assert!(install_archive(&archive, "t", &mods).unwrap_err().contains("not a Riivolution mod"));
+        assert!(install_archive(&archive, "t", &mods, None).unwrap_err().contains("not a Riivolution mod"));
         assert_eq!(std::fs::read_dir(&mods).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -291,10 +360,10 @@ mod tests {
         let mods = dir.join("mods");
         let rar = dir.join("mod.zip");
         std::fs::write(&rar, mod_install::TEST_RAR).unwrap();
-        assert!(install_archive(&rar, "m", &mods).unwrap_err().contains("rar archives cannot be installed on Android"));
+        assert!(install_archive(&rar, "m", &mods, None).unwrap_err().contains("rar archives cannot be installed on Android"));
         let text = dir.join("readme.zip");
         std::fs::write(&text, "hello").unwrap();
-        assert!(install_archive(&text, "m", &mods).unwrap_err().contains("not a zip or 7z"));
+        assert!(install_archive(&text, "m", &mods, None).unwrap_err().contains("not a zip or 7z"));
         assert_eq!(std::fs::read_dir(&mods).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -306,8 +375,8 @@ mod tests {
         // Named .zip on purpose: the format is read from the first bytes.
         let archive = dir.join("g63.zip");
         sevenz_with(&archive, &[("Galaxy 63 v1.2/riivolution/g63.xml", b"<wiidisc/>"), ("Galaxy 63 v1.2/files/a.arc", b"a")]);
-        assert_eq!(install_archive(&archive, "Galaxy 63", &mods).unwrap(), vec!["Galaxy 63"]);
-        assert_eq!(install_archive(&archive, "Galaxy 63", &mods).unwrap(), vec!["Galaxy 63 (2)"]);
+        assert_eq!(install_archive(&archive, "Galaxy 63", &mods, None).unwrap(), vec!["Galaxy 63"]);
+        assert_eq!(install_archive(&archive, "Galaxy 63", &mods, None).unwrap(), vec!["Galaxy 63 (2)"]);
         assert!(mods.join("Galaxy 63/files/a.arc").is_file());
         let names: Vec<String> = list_mods(&mods).unwrap().into_iter().map(|m| m.name).collect();
         assert_eq!(names, ["Galaxy 63", "Galaxy 63 (2)"]);
@@ -320,11 +389,11 @@ mod tests {
         let mods = dir.join("mods");
         let slip = dir.join("slip.7z");
         sevenz_with(&slip, &[("riivolution/x.xml", b"<wiidisc/>"), ("../../evil.txt", b"x")]);
-        assert!(install_archive(&slip, "bad", &mods).unwrap_err().contains("leaves its folder"));
+        assert!(install_archive(&slip, "bad", &mods, None).unwrap_err().contains("leaves its folder"));
         assert!(!dir.join("evil.txt").exists());
         let textures = dir.join("textures.7z");
         sevenz_with(&textures, &[("tex1_64x64_abc.png", b"x")]);
-        assert!(install_archive(&textures, "t", &mods).unwrap_err().contains("not a Riivolution mod"));
+        assert!(install_archive(&textures, "t", &mods, None).unwrap_err().contains("not a Riivolution mod"));
         assert_eq!(std::fs::read_dir(&mods).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -332,5 +401,107 @@ mod tests {
     #[test]
     fn a_missing_mods_folder_has_no_mods() {
         assert!(list_mods(Path::new("/nonexistent/faceship/mods")).unwrap().is_empty());
+    }
+
+    fn entries(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn an_update_replaces_the_folder_in_place_and_keeps_settings() {
+        let dir = scratch("update");
+        let mods = dir.join("mods");
+        let settings = dir.join("settings.toml");
+        let v1 = dir.join("kaizo1.zip");
+        zip_with(&v1, &[("riivolution/kaizo.xml", b"<wiidisc/>"), ("Kaizo/files/old.arc", b"1")]);
+        let v2 = dir.join("kaizo2.7z");
+        sevenz_with(&v2, &[("Kaizo v2/riivolution/kaizo.xml", b"<wiidisc/>"), ("Kaizo v2/Kaizo/files/new.arc", b"2")]);
+        install_archive(&v1, "Kaizo Mario Galaxy 2", &mods, None).unwrap();
+        set_enabled_mods(&settings, vec!["Other".into(), "Kaizo Mario Galaxy 2".into()]).unwrap();
+
+        assert_eq!(install_archive(&v2, "Kaizo Mario Galaxy 2", &mods, Some("Kaizo Mario Galaxy 2")).unwrap(), vec!["Kaizo Mario Galaxy 2"]);
+        assert_eq!(entries(&mods), ["Kaizo Mario Galaxy 2"]);
+        assert!(mods.join("Kaizo Mario Galaxy 2/Kaizo/files/new.arc").is_file());
+        assert!(!mods.join("Kaizo Mario Galaxy 2/Kaizo/files/old.arc").exists());
+        assert_eq!(enabled_mods(&settings).unwrap(), vec!["Other", "Kaizo Mario Galaxy 2"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_update_keeps_the_folder_name_it_was_given() {
+        let dir = scratch("update-name");
+        let mods = dir.join("mods");
+        std::fs::create_dir_all(mods.join("Kaizo!/riivolution")).unwrap();
+        std::fs::write(mods.join("Kaizo!/riivolution/old.xml"), "<wiidisc/>").unwrap();
+        let archive = dir.join("k.zip");
+        zip_with(&archive, &[("riivolution/new.xml", b"<wiidisc/>")]);
+        assert_eq!(install_archive(&archive, "Kaizo Mario Galaxy 2", &mods, Some("Kaizo!")).unwrap(), vec!["Kaizo!"]);
+        assert_eq!(list_mods(&mods).unwrap(), vec![ModInfo { name: "Kaizo!".into(), xmls: vec!["new.xml".into()] }]);
+        // Several mods in one archive update `<name> 1`, `<name> 2` in place.
+        let pair = dir.join("pair.zip");
+        zip_with(&pair, &[("a/riivolution/a.xml", b"<wiidisc/>"), ("b/riivolution/b.xml", b"<wiidisc/>")]);
+        install_archive(&pair, "Pair", &mods, None).unwrap();
+        assert_eq!(install_archive(&pair, "Pair", &mods, Some("Pair")).unwrap(), vec!["Pair 1", "Pair 2"]);
+        assert_eq!(entries(&mods), ["Kaizo!", "Pair 1", "Pair 2"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_update_puts_every_old_folder_back() {
+        let dir = scratch("rollback");
+        let mods = dir.join("mods");
+        for folder in ["Pair 1", "Pair 2"] {
+            std::fs::create_dir_all(mods.join(folder).join("riivolution")).unwrap();
+            std::fs::write(mods.join(folder).join("riivolution/old.xml"), "<wiidisc/>").unwrap();
+        }
+        let staging = dir.join("staging");
+        for root in ["a", "b"] {
+            std::fs::create_dir_all(staging.join(root).join("riivolution")).unwrap();
+            std::fs::write(staging.join(root).join("riivolution/new.xml"), "<wiidisc/>").unwrap();
+        }
+        let calls = std::cell::Cell::new(0);
+        let second_fails = |from: &Path, to: &Path| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 2 { Err(std::io::Error::other("disk full")) } else { std::fs::rename(from, to) }
+        };
+        let error = move_roots(&staging, "Pair", &mods, Some("Pair"), &second_fails).unwrap_err();
+        assert!(error.contains("disk full"));
+        assert_eq!(entries(&mods), ["Pair 1", "Pair 2"]);
+        for folder in ["Pair 1", "Pair 2"] {
+            assert!(mods.join(folder).join("riivolution/old.xml").is_file(), "{folder}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_update_cut_short_is_put_back_by_the_next_install() {
+        let dir = scratch("orphan");
+        let mods = dir.join("mods");
+        std::fs::create_dir_all(mods.join(".replaced-Kaizo/riivolution")).unwrap();
+        std::fs::write(mods.join(".replaced-Kaizo/riivolution/k.xml"), "<wiidisc/>").unwrap();
+        std::fs::create_dir_all(mods.join(".replaced-Luigi")).unwrap();
+        std::fs::create_dir_all(mods.join("Luigi/riivolution")).unwrap();
+        std::fs::write(mods.join("Luigi/riivolution/l.xml"), "<wiidisc/>").unwrap();
+        let archive = dir.join("g.zip");
+        zip_with(&archive, &[("riivolution/g.xml", b"<wiidisc/>")]);
+        install_archive(&archive, "Galaxy", &mods, None).unwrap();
+        assert_eq!(entries(&mods), ["Galaxy", "Kaizo", "Luigi"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_update_that_is_not_a_mod_leaves_the_old_one() {
+        let dir = scratch("update-bad");
+        let mods = dir.join("mods");
+        std::fs::create_dir_all(mods.join("Kaizo/riivolution")).unwrap();
+        std::fs::write(mods.join("Kaizo/riivolution/k.xml"), "<wiidisc/>").unwrap();
+        let archive = dir.join("t.zip");
+        zip_with(&archive, &[("tex1_64x64_abc.png", b"x")]);
+        assert!(install_archive(&archive, "Kaizo", &mods, Some("Kaizo")).unwrap_err().contains("not a Riivolution mod"));
+        assert_eq!(entries(&mods), ["Kaizo"]);
+        assert!(mods.join("Kaizo/riivolution/k.xml").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

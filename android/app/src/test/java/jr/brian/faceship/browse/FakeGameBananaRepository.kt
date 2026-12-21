@@ -65,8 +65,12 @@ class FakeGameBananaRepository(
         return Result.success(if (modId in blockedMods) details.copy(files = details.files.take(1)) else details)
     }
 
-    override fun install(modId: Long, file: GbFile, displayName: String): Flow<GbInstallState> {
+    /** The `update` of each install. */
+    val updates = mutableListOf<String?>()
+
+    override fun install(modId: Long, file: GbFile, displayName: String, update: String?): Flow<GbInstallState> {
         installs++
+        updates += update
         return installSteps.consumeAsFlow().onCompletion { if (it != null) installCanceled = true }
     }
 

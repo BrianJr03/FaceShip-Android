@@ -2,6 +2,7 @@ package jr.brian.faceship.browse
 
 import jr.brian.faceship.browse.FakeGameBananaRepository.Companion.RAR_ID
 import jr.brian.faceship.browse.FakeGameBananaRepository.Companion.ZIP_ID
+import jr.brian.faceship.home.FakeModRepository
 import jr.brian.faceship.mods.GbInstallState
 import jr.brian.faceship.mods.ModBridgeException
 import kotlinx.coroutines.Dispatchers
@@ -27,6 +28,7 @@ class ModDetailsViewModelTest {
 
     private val dispatcher = StandardTestDispatcher()
     private val repository = FakeGameBananaRepository()
+    private val mods = FakeModRepository()
     private var online = true
 
     @Before
@@ -35,7 +37,7 @@ class ModDetailsViewModelTest {
     @After
     fun tearDown() = Dispatchers.resetMain()
 
-    private fun TestScope.opened(): ModDetailsViewModel = ModDetailsViewModel(repository) { online }.also {
+    private fun TestScope.opened(): ModDetailsViewModel = ModDetailsViewModel(repository, mods, network = { online }).also {
         it.onIntent(ModDetailsIntent.Open(FakeGameBananaRepository.mod(7)))
         advanceUntilIdle()
     }
@@ -93,6 +95,36 @@ class ModDetailsViewModelTest {
         advanceUntilIdle()
         assertEquals(InstallStatus.Installed(ZIP_ID, listOf("mod 7")), vm.install())
         assertFalse(vm.state.value.installing)
+    }
+
+    @Test
+    fun `a mod installed already says Update and is updated in place`() = runTest(dispatcher) {
+        mods.folders += "mod 7"
+        val vm = opened()
+        assertFalse((vm.state.value.deckCard as DeckCard.Ready).update)
+
+        vm.onIntent(ModDetailsIntent.RefreshInstalled)
+        advanceUntilIdle()
+        assertTrue((vm.state.value.deckCard as DeckCard.Ready).update)
+
+        vm.onIntent(ModDetailsIntent.Install(ZIP_ID))
+        advanceUntilIdle()
+        assertEquals(listOf<String?>("mod 7"), repository.updates)
+    }
+
+    @Test
+    fun `a new mod installs without update and says Update once installed`() = runTest(dispatcher) {
+        mods.installResult = Result.success(listOf("mod 7"))
+        val vm = opened()
+        vm.onIntent(ModDetailsIntent.RefreshInstalled)
+        vm.onIntent(ModDetailsIntent.Install(ZIP_ID))
+        advanceUntilIdle()
+        assertEquals(listOf<String?>(null), repository.updates)
+
+        mods.folders += "mod 7"
+        repository.installSteps.send(GbInstallState.Installed(listOf("mod 7")))
+        advanceUntilIdle()
+        assertTrue(vm.state.value.installed.has(FakeGameBananaRepository.mod(7)))
     }
 
     @Test

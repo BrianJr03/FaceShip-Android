@@ -37,7 +37,7 @@ class FrontGameBananaRepository @Inject constructor(
         GameBananaJson.details(bridge.details(modId))
     }
 
-    override fun install(modId: Long, file: GbFile, displayName: String): Flow<GbInstallState> =
+    override fun install(modId: Long, file: GbFile, displayName: String, update: String?): Flow<GbInstallState> =
         channelFlow {
             if (!file.installable) {
                 send(GbInstallState.Failed(ModBridgeException("${file.name} cannot be installed here")))
@@ -64,7 +64,7 @@ class FrontGameBananaRepository @Inject constructor(
                     val archive = File(path)
                     try {
                         send(GbInstallState.Installing)
-                        val installed = modRepository.installArchive(archive, displayName)
+                        val installed = modRepository.installArchive(archive, displayName, update)
                         send(installed.fold({ GbInstallState.Installed(it) }, { GbInstallState.Failed(it) }))
                     } finally {
                         archive.delete()

@@ -32,8 +32,8 @@ class FakeModRepository(
         return Result.success(Unit)
     }
 
-    override suspend fun installArchive(archive: File, displayName: String): Result<List<String>> =
-        installResult.onSuccess { folders += it }
+    override suspend fun installArchive(archive: File, displayName: String, update: String?): Result<List<String>> =
+        installResult.onSuccess { made -> folders += made.filterNot { it in folders } }
 
     override suspend fun installFromUri(uri: String, displayName: String?): Result<List<String>> =
         installResult.onSuccess { folders += it }

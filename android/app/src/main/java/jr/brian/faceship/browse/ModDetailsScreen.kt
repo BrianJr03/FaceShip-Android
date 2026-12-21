@@ -181,6 +181,7 @@ private fun LazyListScope.files(
             busy = state.installing,
             onIntent = onIntent,
             buttonFocus = if (file.id == firstInstallable) firstInstall else null,
+            update = state.installed.has(details.id, details.name),
         )
     }
 }

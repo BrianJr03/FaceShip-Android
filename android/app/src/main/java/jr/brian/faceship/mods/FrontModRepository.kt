@@ -54,9 +54,9 @@ class FrontModRepository @Inject constructor(
         Unit
     }
 
-    override suspend fun installArchive(archive: File, displayName: String): Result<List<String>> = bridge {
+    override suspend fun installArchive(archive: File, displayName: String, update: String?): Result<List<String>> = bridge {
         modsDir.mkdirs()
-        answer(FrontBridge.installArchive(archive.path, displayName, modsDir.path))
+        answer(FrontBridge.installArchive(archive.path, displayName, modsDir.path, update.orEmpty()))
             .getJSONArray(KEY_INSTALLED)
             .strings()
     }
@@ -76,7 +76,7 @@ class FrontModRepository @Inject constructor(
                         ?: throw ModBridgeException("the picked file could not be opened")
                     input.use { from -> copy.outputStream().use { to -> from.copyTo(to) } }
                 }.fold(
-                    onSuccess = { installArchive(copy, name) },
+                    onSuccess = { installArchive(copy, name, update = name) },
                     onFailure = { Result.failure(it) },
                 )
             } finally {

@@ -3,6 +3,7 @@ package jr.brian.faceship.browse
 import jr.brian.faceship.R
 import jr.brian.faceship.browse.FakeGameBananaRepository.Companion.RAR_ID
 import jr.brian.faceship.browse.FakeGameBananaRepository.Companion.ZIP_ID
+import jr.brian.faceship.home.FakeModRepository
 import jr.brian.faceship.home.ModsIntent
 import jr.brian.faceship.mods.GbArchiveFormat
 import jr.brian.faceship.mods.GbFileBlocker
@@ -39,7 +40,7 @@ class DiscoverDeckTest {
     fun tearDown() = Dispatchers.resetMain()
 
     private fun TestScope.details(): ModDetailsViewModel =
-        ModDetailsViewModel(repository) { true }.also { advanceUntilIdle() }
+        ModDetailsViewModel(repository, FakeModRepository(), network = { true }).also { advanceUntilIdle() }
 
     private fun TestScope.focused(id: Long): ModDetailsViewModel = details().also {
         it.onIntent(ModDetailsIntent.Focus(FakeGameBananaRepository.mod(id)))

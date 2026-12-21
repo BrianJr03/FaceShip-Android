@@ -3,6 +3,7 @@ package jr.brian.faceship.browse
 import jr.brian.faceship.mods.GbFile
 import jr.brian.faceship.mods.GbMod
 import jr.brian.faceship.mods.GbModDetails
+import jr.brian.faceship.mods.InstalledMods
 
 /** Where the install of file [fileId] is; [Idle] before the first one. */
 sealed interface InstallStatus {
@@ -45,6 +46,7 @@ data class ModDetailsUiState(
     val install: InstallStatus = InstallStatus.Idle,
     val installTarget: InstallTarget? = null,
     val readyToPlay: Boolean = false,
+    val installed: InstalledMods = InstalledMods(),
 ) {
     val open: Boolean get() = mod != null
     val installing: Boolean get() = install is InstallStatus.Downloading || install is InstallStatus.Installing
@@ -65,7 +67,7 @@ data class ModDetailsUiState(
             val failed = if (mod != null) problem else focusedProblem
             return when {
                 page != null -> page.files.firstOrNull { it.installable }
-                    ?.let { DeckCard.Ready(page, it) }
+                    ?.let { DeckCard.Ready(page, it, update = installed.has(page.id, page.name)) }
                     ?: DeckCard.Blocked(page, page.files.firstOrNull())
                 failed != null -> DeckCard.Problem(target, failed)
                 else -> DeckCard.Loading(target)
@@ -96,8 +98,8 @@ sealed interface DeckCard {
     data class Loading(val mod: GbMod) : DeckCard
     data class Problem(val mod: GbMod, val problem: BrowseProblem) : DeckCard
 
-    /** [file] is the first one that installs here. */
-    data class Ready(val details: GbModDetails, val file: GbFile) : DeckCard
+    /** [file] is the first one that installs here; with [update], over the mod installed already. */
+    data class Ready(val details: GbModDetails, val file: GbFile, val update: Boolean = false) : DeckCard
 
     /** No file installs here: [file] is the first one (its blocker says why), null when none. */
     data class Blocked(val details: GbModDetails, val file: GbFile?) : DeckCard
@@ -120,4 +122,7 @@ sealed interface ModDetailsIntent {
 
     /** Turn on and play, Turn on or Not now was picked: the offer goes away. */
     data object DismissReady : ModDetailsIntent
+
+    /** Discover showed: reads which mods are installed again, for Update and the Installed badges. */
+    data object RefreshInstalled : ModDetailsIntent
 }

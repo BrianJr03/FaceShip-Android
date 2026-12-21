@@ -33,6 +33,8 @@ fun BrowseRoute(
     // Kept here so the list keeps its place while a mod's page or the offer is open.
     val gridState = rememberLazyGridState()
     var returnTo by rememberSaveable { mutableStateOf<Long?>(null) }
+    // Mods may have come or gone (an import, a delete) since Discover last showed.
+    LaunchedEffect(Unit) { details.onIntent(ModDetailsIntent.RefreshInstalled) }
     when {
         detailsState.readyToPlay -> {
             // The card to come back to, if the install was started from the deck over the list.
@@ -71,6 +73,7 @@ fun BrowseRoute(
             onFocusMod = { mod -> details.onIntent(ModDetailsIntent.Focus(mod)) },
             deckHintRes = if (twoScreens) R.string.discover_deck_hint else R.string.discover_rail_hint,
             gamepadFilters = twoScreens,
+            isInstalled = detailsState.installed::has,
         )
     }
 }

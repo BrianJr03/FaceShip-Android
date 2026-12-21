@@ -379,7 +379,7 @@ private fun DeckReadyToInstall(card: DeckCard.Ready, install: InstallStatus, onI
                 )
             }
             TouchActionButton(
-                text = stringResource(if (installed) R.string.details_installed_short else R.string.details_install),
+                text = stringResource(installLabel(installed, card.update)),
                 onClick = { onIntent(ModDetailsIntent.InstallDeckCard) },
                 enabled = !installed,
                 primary = true,
@@ -414,7 +414,7 @@ private fun RailReadyToInstall(
         )
         InstallProgress(last)
         TouchActionButton(
-            text = stringResource(if (installed) R.string.details_installed_short else R.string.details_install),
+            text = stringResource(installLabel(installed, card.update)),
             onClick = { onIntent(ModDetailsIntent.InstallDeckCard) },
             enabled = !installed,
             primary = true,

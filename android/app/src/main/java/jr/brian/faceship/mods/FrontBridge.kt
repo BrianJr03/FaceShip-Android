@@ -23,9 +23,12 @@ internal object FrontBridge {
     @JvmStatic
     external fun setEnabledMods(settingsFile: String, modsJson: String): String?
 
-    /** `{"installed": ["..."]}`: the folders made in [modsDir]. A zip or 7z, by its first bytes. */
+    /**
+     * `{"installed": ["..."]}`: the folders made in [modsDir]. A zip or 7z, by its first bytes. A
+     * non-empty [update] (a folder, or the name of a mod with several) is replaced in place.
+     */
     @JvmStatic
-    external fun installArchive(archivePath: String, displayName: String, modsDir: String): String?
+    external fun installArchive(archivePath: String, displayName: String, modsDir: String, update: String): String?
 
     /**
      * GameBanana's search for [query], or when it is blank the most downloaded mods (the newest

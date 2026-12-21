@@ -88,7 +88,8 @@ pub extern "system" fn Java_jr_brian_faceship_mods_FrontBridge_setEnabledMods<'a
     })
 }
 
-/// A zip or 7z archive (by its first bytes): `{"installed": ["..."]}`
+/// A zip or 7z archive (by its first bytes): `{"installed": ["..."]}`. A non-empty `update`
+/// updates that mod in place instead of adding a copy (see `mods::install_archive`).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_jr_brian_faceship_mods_FrontBridge_installArchive<'a>(
     mut env: JNIEnv<'a>,
@@ -96,9 +97,11 @@ pub extern "system" fn Java_jr_brian_faceship_mods_FrontBridge_installArchive<'a
     archive_path: JString<'a>,
     display_name: JString<'a>,
     mods_dir: JString<'a>,
+    update: JString<'a>,
 ) -> jstring {
-    call(&mut env, [&archive_path, &display_name, &mods_dir], |[archive, name, dir]| {
-        answer(mods::install_archive(Path::new(&archive), &name, Path::new(&dir)).map(|m| json!({ "installed": m })))
+    call(&mut env, [&archive_path, &display_name, &mods_dir, &update], |[archive, name, dir, update]| {
+        let update = Some(update.as_str()).filter(|u| !u.is_empty());
+        answer(mods::install_archive(Path::new(&archive), &name, Path::new(&dir), update).map(|m| json!({ "installed": m })))
     })
 }
 

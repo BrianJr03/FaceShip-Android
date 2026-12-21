@@ -10,6 +10,8 @@ import jr.brian.faceship.mods.GbFile
 import jr.brian.faceship.mods.GbInstallState
 import jr.brian.faceship.mods.GbMod
 import jr.brian.faceship.mods.GbModDetails
+import jr.brian.faceship.mods.InstalledMods
+import jr.brian.faceship.mods.ModRepository
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,11 +24,12 @@ import kotlinx.coroutines.launch
 /**
  * One GameBanana mod's page, the deck's look at the card focused on top, and the one install,
  * started from either and shown on both. Installed mods land in the mods folder turned off, with
- * Turn on and play offered.
+ * Turn on and play offered. A mod installed already is updated in place.
  */
 @HiltViewModel
 class ModDetailsViewModel @Inject constructor(
     private val repository: GameBananaRepository,
+    private val mods: ModRepository,
     private val covers: CoverRepository = CoverRepository.None,
     private val network: NetworkStatus,
 ) : ViewModel() {
@@ -53,6 +56,7 @@ class ModDetailsViewModel @Inject constructor(
             is ModDetailsIntent.Focus -> focus(intent.mod)
             ModDetailsIntent.InstallDeckCard -> installDeckCard()
             ModDetailsIntent.DismissReady -> _state.update { it.copy(readyToPlay = false) }
+            ModDetailsIntent.RefreshInstalled -> viewModelScope.launch { refreshInstalled() }
         }
     }
 
@@ -133,15 +137,26 @@ class ModDetailsViewModel @Inject constructor(
             )
         }
         installJob = viewModelScope.launch {
-            repository.install(details.id, file, details.name)
+            val update = _state.value.installed.updateOf(details.id, details.name)
+            repository.install(details.id, file, details.name, update)
                 .catch { emit(GbInstallState.Failed(it)) }
                 .collect { step ->
                     // Before Installed shows, so the Loadout it leads to has the cover.
-                    if (step is GbInstallState.Installed) covers.saveInstalled(step.folders, details.id, details.coverUrl())
+                    if (step is GbInstallState.Installed) {
+                        covers.saveInstalled(step.folders, details.id, details.coverUrl())
+                        refreshInstalled()
+                    }
                     val status = step.toStatus(file.id)
                     _state.update { it.copy(install = status, readyToPlay = status is InstallStatus.Installed) }
                 }
         }
+    }
+
+    /** Reads which mods are installed and the GameBanana mod each came from; kept as is on failure. */
+    private suspend fun refreshInstalled() {
+        val folders = mods.listMods().getOrNull()?.map { it.name } ?: return
+        val installed = InstalledMods(folders, covers.gameBananaIds(folders))
+        _state.update { it.copy(installed = installed) }
     }
 
     private fun cancelInstall() {

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
@@ -54,12 +55,13 @@ fun GbThumbnail(
     }
 }
 
-/** One mod in the results: thumbnail, name and author. A or a tap opens it. */
+/** One mod in the results: thumbnail, name and author, and a badge when [installed]. A or a tap opens it. */
 @Composable
 fun GbModCard(
     mod: GbMod,
     onOpen: () -> Unit,
     modifier: Modifier = Modifier,
+    installed: Boolean = false,
 ) {
     FsCard(modifier = modifier) {
         FsFocusRow(onClick = onOpen) {
@@ -67,8 +69,11 @@ fun GbModCard(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.xs),
             ) {
-                // The name is read out below, so the picture is decorative.
-                GbThumbnail(url = mod.thumbnailUrl, contentDescription = null, modifier = Modifier.fillMaxWidth())
+                Box {
+                    // The name is read out below, so the picture is decorative.
+                    GbThumbnail(url = mod.thumbnailUrl, contentDescription = null, modifier = Modifier.fillMaxWidth())
+                    if (installed) InstalledBadge(Modifier.align(Alignment.TopStart).padding(FsTheme.spacing.xs))
+                }
                 Text(
                     text = mod.name,
                     style = FsTheme.typography.body,
@@ -88,6 +93,20 @@ fun GbModCard(
             }
         }
     }
+}
+
+@Composable
+private fun InstalledBadge(modifier: Modifier = Modifier) {
+    val colors = FsTheme.colors
+    Text(
+        text = stringResource(R.string.details_installed_short),
+        style = FsTheme.typography.label,
+        color = colors.onAccent,
+        modifier = modifier
+            .clip(FsTheme.shapes.pill)
+            .background(colors.accent)
+            .padding(horizontal = FsTheme.spacing.sm, vertical = FsTheme.spacing.xs),
+    )
 }
 
 internal fun previewMod(id: Long, name: String, author: String, category: String) = GbMod(
@@ -116,6 +135,7 @@ private fun GbModCardPreview() {
                 ),
                 onOpen = {},
                 modifier = Modifier.width(FsTheme.spacing.xxxl * CARD_WIDTH_STEPS),
+                installed = true,
             )
         }
     }

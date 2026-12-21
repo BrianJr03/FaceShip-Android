@@ -76,7 +76,7 @@ private const val KEY_FOOTER = "footer"
  * is, and its first card takes focus each time a new list arrives; [onFocusMod] hears which card
  * has focus. [restoreFocusTo] names the card to focus when coming back from it; [onFocusRestored]
  * clears it. With [gamepadFilters] (the deck is touch only) the sort and category chips show above
- * the header for the D-pad too.
+ * the header for the D-pad too. Cards [isInstalled] says yes to show an Installed badge.
  */
 @Composable
 fun BrowseScreen(
@@ -91,6 +91,7 @@ fun BrowseScreen(
     onFocusMod: (GbMod) -> Unit = {},
     @StringRes deckHintRes: Int = R.string.discover_deck_hint,
     gamepadFilters: Boolean = false,
+    isInstalled: (GbMod) -> Boolean = { false },
 ) {
     val searchFocus = remember { FocusRequester() }
     val firstCardFocus = remember { FocusRequester() }
@@ -134,6 +135,7 @@ fun BrowseScreen(
                         onFocusRestored = onFocusRestored,
                         onFocused = { onFocusMod(mod) },
                         focusRequester = if (mod.id == firstId) firstCardFocus else null,
+                        installed = isInstalled(mod),
                     )
                 }
             }
@@ -228,6 +230,7 @@ private fun RestorableCard(
     onFocusRestored: () -> Unit,
     onFocused: () -> Unit,
     focusRequester: FocusRequester?,
+    installed: Boolean,
 ) {
     val requester = remember { FocusRequester() }
     LaunchedEffect(restore) {
@@ -243,6 +246,7 @@ private fun RestorableCard(
             .focusRequester(requester)
             .then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
             .onFocusChanged { if (it.hasFocus) onFocused() },
+        installed = installed,
     )
 }
 

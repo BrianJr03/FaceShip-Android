@@ -31,9 +31,13 @@ interface CoverRepository {
      */
     suspend fun backfill(mods: List<String>): Map<String, String>
 
+    /** The GameBanana mod id saved for each of [mods] that has one. */
+    suspend fun gameBananaIds(mods: List<String>): Map<String, Long>
+
     /** No covers, for tests that don't look at them. */
     object None : CoverRepository {
         override suspend fun covers(mods: List<String>): Map<String, String> = emptyMap()
+        override suspend fun gameBananaIds(mods: List<String>): Map<String, Long> = emptyMap()
         override suspend fun saveInstalled(folders: List<String>, modId: Long, imageUrl: String?) = Unit
         override suspend fun backfill(mods: List<String>): Map<String, String> = emptyMap()
     }
@@ -63,6 +67,10 @@ class GbCoverRepository internal constructor(
     override suspend fun covers(mods: List<String>): Map<String, String> = files {
         store.prune(mods)
         mods.mapNotNull { mod -> store.cover(mod)?.let { mod to it } }.toMap()
+    }
+
+    override suspend fun gameBananaIds(mods: List<String>): Map<String, Long> = files {
+        mods.mapNotNull { mod -> store.modId(mod)?.let { mod to it } }.toMap()
     }
 
     override suspend fun saveInstalled(folders: List<String>, modId: Long, imageUrl: String?) {

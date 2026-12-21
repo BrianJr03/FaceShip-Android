@@ -28,7 +28,8 @@ interface GameBananaRepository {
 
     /**
      * Downloads [file] of mod [modId] and installs it as mods named after [displayName]. Only
-     * [GbFile.installable] files (zips and 7z archives). Cancelling the collection stops the download.
+     * [GbFile.installable] files (zips and 7z archives). [update] replaces the mod already
+     * installed (see [ModRepository.installArchive]). Cancelling the collection stops the download.
      */
-    fun install(modId: Long, file: GbFile, displayName: String): Flow<GbInstallState>
+    fun install(modId: Long, file: GbFile, displayName: String, update: String? = null): Flow<GbInstallState>
 }

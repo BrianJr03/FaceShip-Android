@@ -31,7 +31,8 @@ import jr.brian.faceship.ui.theme.FsTheme
  * One download: name, size, and either why it can't be installed on Android or its install
  * button. The button stays the same control through Install, Cancel and Installing, so focus
  * never drops while an install runs. [install] is this file's status ([InstallStatus.Idle] when
- * another file's); [busy] hides the button while another file installs.
+ * another file's); [busy] hides the button while another file installs. With [update], the mod
+ * is installed already and Install says Update.
  */
 @Composable
 fun GbFileRow(
@@ -41,6 +42,7 @@ fun GbFileRow(
     onIntent: (ModDetailsIntent) -> Unit,
     modifier: Modifier = Modifier,
     buttonFocus: FocusRequester? = null,
+    update: Boolean = false,
 ) {
     FsCard(modifier = modifier) {
         Row(
@@ -67,6 +69,7 @@ fun GbFileRow(
                     install = install,
                     onIntent = onIntent,
                     fileId = file.id,
+                    update = update,
                     modifier = buttonFocus?.let { Modifier.focusRequester(it) } ?: Modifier,
                 )
             }
@@ -79,13 +82,14 @@ private fun InstallButton(
     install: InstallStatus,
     onIntent: (ModDetailsIntent) -> Unit,
     fileId: Long,
+    update: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val (text, intent) = when (install) {
         is InstallStatus.Downloading -> R.string.details_cancel to ModDetailsIntent.CancelInstall
         is InstallStatus.Installing -> R.string.details_installing to null
-        is InstallStatus.Installed -> R.string.details_installed_short to null
-        else -> R.string.details_install to ModDetailsIntent.Install(fileId)
+        is InstallStatus.Installed -> installLabel(installed = true, update) to null
+        else -> installLabel(installed = false, update) to ModDetailsIntent.Install(fileId)
     }
     FsButton(
         text = stringResource(text),
@@ -93,6 +97,14 @@ private fun InstallButton(
         style = if (install is InstallStatus.Downloading) FsButtonStyle.Secondary else FsButtonStyle.Primary,
         modifier = modifier,
     )
+}
+
+/** Install's label: Installed once [installed] here, else Update when the mod is there already ([update]). */
+@StringRes
+internal fun installLabel(installed: Boolean, update: Boolean): Int = when {
+    installed -> R.string.details_installed_short
+    update -> R.string.details_update
+    else -> R.string.details_install
 }
 
 /** Progress while downloading or installing, else how the last try ended. */

@@ -78,6 +78,15 @@ class GbCoverRepositoryTest {
         assertEquals(mapOf("Kaizo" to store.cover("Kaizo")), covers.covers(listOf("Kaizo")))
     }
 
+    @Test
+    fun `the GameBanana id of each mod that has one`() = runTest {
+        covers.saveInstalled(listOf("Kaizo"), 9, THUMB)
+        gameBanana.results = emptyList()
+        covers.backfill(listOf("My mod"))
+
+        assertEquals(mapOf("Kaizo" to 9L), covers.gameBananaIds(listOf("Kaizo", "My mod", "Never seen")))
+    }
+
     private class SearchOnly : GameBananaRepository {
         var results = emptyList<GbMod>()
         val queries = mutableListOf<String>()
@@ -91,7 +100,7 @@ class GbCoverRepositoryTest {
 
         override suspend fun details(modId: Long): Result<GbModDetails> = Result.failure(ModBridgeException("unused"))
 
-        override fun install(modId: Long, file: GbFile, displayName: String): Flow<GbInstallState> = emptyFlow()
+        override fun install(modId: Long, file: GbFile, displayName: String, update: String?): Flow<GbInstallState> = emptyFlow()
     }
 
     private companion object {
