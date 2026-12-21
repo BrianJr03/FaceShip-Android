@@ -1,0 +1,12 @@
+<resources>
+    <string name="ingame_mods_title">Mods this run</string>
+    <string name="ingame_mods_none">No mods</string>
+    <string name="ingame_mods_unknown">Couldn\'t read which mods are on</string>
+    <string name="ingame_mod_entry">%1$d. %2$s</string>
+    <string name="ingame_quit">Quit to mods</string>
+    <string name="ingame_quitting">Quitting…</string>
+    <string name="ingame_quit_confirm_title">Quit to mods?</string>
+    <string name="ingame_quit_confirm_message">Unsaved progress is lost.</string>
+    <string name="ingame_quit_confirm_yes">Quit</string>
+    <string name="ingame_quit_confirm_no">Keep playing</string>
+</resources>

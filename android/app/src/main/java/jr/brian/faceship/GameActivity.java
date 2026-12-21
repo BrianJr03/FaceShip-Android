@@ -1,5 +1,6 @@
 package jr.brian.faceship;
 
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
@@ -16,6 +17,8 @@ import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+
+import jr.brian.faceship.ingame.InGameScreenController;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -43,9 +46,53 @@ public class GameActivity extends SDLActivity {
     /** Set by the home screen's "Play without mods": this run only, the saved list unchanged. */
     public static final String EXTRA_NO_MODS = "no_mods";
     private static final String NO_MODS_FLAG = "--no-mods";
+    /** How long Quit to mods waits for the game to end itself before finishing the activity. */
+    private static final long QUIT_TIMEOUT_MS = 6000;
+
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private InGameScreenController bottomScreen;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        boolean noMods = getIntent() != null && getIntent().getBooleanExtra(EXTRA_NO_MODS, false);
+        bottomScreen = new InGameScreenController(this, noMods, this::quitToMods);
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        bottomScreen.start();
+    }
+
+    @Override
+    protected void onStop() {
+        bottomScreen.stop();
+        super.onStop();
+    }
+
+    /**
+     * Quit to mods from the bottom screen: SDL's quit event, which the game takes as its own Quit
+     * Game (the save it is writing finished, the settings written, then the process ends and the
+     * home screen shows). Should the game not end, the activity finishes, as Back would.
+     */
+    private void quitToMods() {
+        if (mSDLThread == null || mBrokenLibraries) {
+            finish();
+            return;
+        }
+        nativeSendQuit();
+        mainHandler.postDelayed(() -> {
+            if (!isFinishing()) {
+                finish();
+            }
+        }, QUIT_TIMEOUT_MS);
+    }
 
     @Override
     protected void onDestroy() {
+        bottomScreen.release();
+        mainHandler.removeCallbacksAndMessages(null);
         super.onDestroy();
         // The game's process-wide state (SDL, Rust OnceLocks) can't start twice, so the :game
         // process ends with the game and the next Play gets a fresh one. Posted so the destroy
