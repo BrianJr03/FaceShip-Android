@@ -14,6 +14,7 @@ import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.tooling.preview.Preview
+import jr.brian.faceship.settings.ThemeChoice
 
 val LocalFsColors = staticCompositionLocalOf { DarkFsColors }
 val LocalFsTypography = staticCompositionLocalOf { DefaultFsTypography }
@@ -26,16 +27,19 @@ val LocalFsSky = staticCompositionLocalOf { FsSky() }
 
 /**
  * The app theme. FaceShip components read [FsTheme]'s tokens; Material components (Switch, ripple,
- * text defaults) get the same roles through [MaterialTheme].
+ * text defaults) get the same roles through [MaterialTheme]. [theme] picks the colors and sky;
+ * shapes, spacing, type and motion are the same in every theme so layouts never shift.
  */
 @Composable
 fun FsTheme(
+    theme: ThemeChoice = ThemeChoice.Observatory,
     darkTheme: Boolean = isSystemInDarkTheme(),
     reducedMotion: Boolean = FsMotion.systemReduced(),
     animateStars: Boolean = true,
     content: @Composable () -> Unit,
 ) {
-    val colors = if (darkTheme) DarkFsColors else LightFsColors
+    val colors = fsColorsFor(theme, darkTheme)
+    val sky = fsSkyFor(theme)
     val shapes = remember { FsShapes() }
     val motion = remember(reducedMotion, animateStars) { FsMotion(reduced = reducedMotion, animateStars = animateStars) }
     CompositionLocalProvider(
@@ -43,6 +47,7 @@ fun FsTheme(
         LocalFsTypography provides DefaultFsTypography,
         LocalFsShapes provides shapes,
         LocalFsMotion provides motion,
+        LocalFsSky provides sky,
     ) {
         MaterialTheme(
             colorScheme = remember(colors) { colors.toMaterial() },

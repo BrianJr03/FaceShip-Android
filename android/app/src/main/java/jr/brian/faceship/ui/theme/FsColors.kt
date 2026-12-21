@@ -7,7 +7,7 @@ import androidx.compose.ui.graphics.compositeOver
 /**
  * Color roles for the Observatory look: a void ground lit by two nebula glows, glass panels, and
  * star gold as the only accent (Play, the active mod, focus). [danger], [warning], [success] and
- * [info] only for states that mean it.
+ * [info] only for states that mean it. Every theme ([fsColorsFor]) fills the same roles.
  */
 @Immutable
 data class FsColors(

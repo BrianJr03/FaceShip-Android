@@ -154,7 +154,7 @@ private fun DriverRow(title: String, description: String, inUse: Boolean, onClic
         if (inUse) {
             Spacer(Modifier.width(FsTheme.spacing.lg))
             Text(
-                text = stringResource(R.string.settings_driver_in_use),
+                text = stringResource(R.string.settings_in_use),
                 style = FsTheme.typography.label,
                 color = FsTheme.colors.accent,
             )

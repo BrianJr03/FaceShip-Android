@@ -33,6 +33,7 @@ data class SettingsUiState(
     val shipPosition: ShipPosition? = AppSettings().shipPosition,
     val driver: DriverChoice = AppSettings().driver,
     val useSecondScreen: Boolean = AppSettings().useSecondScreen,
+    val theme: ThemeChoice = AppSettings().theme,
     /** The device has a second display right now; the Screens section shows only then. */
     val hasSecondScreen: Boolean = false,
     /** Null until the files were first looked at. */
@@ -69,6 +70,8 @@ sealed interface SettingsIntent {
     data class SetDriver(val choice: DriverChoice) : SettingsIntent
 
     data class SetUseSecondScreen(val on: Boolean) : SettingsIntent
+
+    data class SetTheme(val choice: ThemeChoice) : SettingsIntent
 
     /**
      * The top-screen Settings that started with [SettingsUiState.refocusScreenSwitch] put focus
@@ -119,12 +122,16 @@ class SettingsViewModel @Inject constructor(
     /** The saved "Use the second screen" choice, then each change; no default before the first read. */
     val useSecondScreen: Flow<Boolean> = repository.settings.map { it.useSecondScreen }.distinctUntilChanged()
 
+    /** The saved theme, then each change; no default before the first read. */
+    val theme: Flow<ThemeChoice> = repository.settings.map { it.theme }.distinctUntilChanged()
+
     val state: StateFlow<SettingsUiState> = combine(repository.settings, filesState) { settings, files ->
         SettingsUiState(
             animateStars = settings.animateStars,
             shipPosition = settings.shipPosition,
             driver = settings.driver,
             useSecondScreen = settings.useSecondScreen,
+            theme = settings.theme,
             hasSecondScreen = files.hasSecondScreen,
             files = files.files,
             filesFailed = files.failed,
@@ -149,6 +156,7 @@ class SettingsViewModel @Inject constructor(
             SettingsIntent.ResetShipPosition -> viewModelScope.launch { repository.setShipPosition(null) }
             SettingsIntent.Refresh -> refresh()
             is SettingsIntent.SetDriver -> viewModelScope.launch { repository.setDriver(intent.choice) }
+            is SettingsIntent.SetTheme -> viewModelScope.launch { repository.setTheme(intent.choice) }
             is SettingsIntent.SetUseSecondScreen -> {
                 filesState.update { it.copy(refocusScreenSwitch = true) }
                 viewModelScope.launch {

@@ -37,6 +37,7 @@ data class AppSettings(
     val driver: DriverChoice = DriverChoice.Package,
     /** False keeps the bottom screen off on a dual-screen device: one-screen layouts at home and in game. */
     val useSecondScreen: Boolean = true,
+    val theme: ThemeChoice = ThemeChoice.Observatory,
 )
 
 interface SettingsRepository {
@@ -51,4 +52,6 @@ interface SettingsRepository {
     suspend fun setDriver(choice: DriverChoice): Result<Unit>
 
     suspend fun setUseSecondScreen(on: Boolean): Result<Unit>
+
+    suspend fun setTheme(choice: ThemeChoice): Result<Unit>
 }

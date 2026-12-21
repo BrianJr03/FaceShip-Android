@@ -17,6 +17,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import jr.brian.faceship.R
 import jr.brian.faceship.ui.theme.FsPreviews
+import jr.brian.faceship.ui.theme.FsSky
 import jr.brian.faceship.ui.theme.FsTheme
 
 // Where the two glows sit, as shares of the screen (the second just below the bottom edge).
@@ -25,9 +26,9 @@ private val SecondaryGlowAt = Offset(0.06f, 1.1f)
 private const val SECONDARY_REACH = 0.85f
 
 /**
- * A screen's ground: the void lit by two nebula glows, a [Starfield] and, with [planet], the
- * [HeroMark] in the bottom end corner clear of the system bars, or wherever the player dragged it
- * ([LocalShipPlacement]). Content gets [FsTheme]'s primary text color.
+ * A screen's ground: the void lit by two nebula glows (when [FsSky.nebulaGlow]), a [Starfield]
+ * and, with [planet], the [HeroMark] in the bottom end corner clear of the system bars, or
+ * wherever the player dragged it ([LocalShipPlacement]). Content gets [FsTheme]'s primary text color.
  */
 @Composable
 fun NebulaBackground(
@@ -56,8 +57,10 @@ fun NebulaBackground(
                     radius = reach * SECONDARY_REACH,
                 )
                 onDrawBehind {
-                    drawRect(primary)
-                    drawRect(secondary)
+                    if (sky.nebulaGlow) {
+                        drawRect(primary)
+                        drawRect(secondary)
+                    }
                 }
             },
     ) {

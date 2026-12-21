@@ -6,6 +6,17 @@
     <string name="settings_use_second_screen_title">Use the second screen</string>
     <string name="settings_use_second_screen_description">The deck and run info on the bottom screen. Off keeps everything on the top screen and leaves the bottom one free</string>
     <string name="settings_section_appearance">Appearance</string>
+    <!-- Marks the chosen driver or theme. -->
+    <string name="settings_in_use">In use</string>
+    <string name="settings_theme_title">Theme</string>
+    <string name="settings_theme_observatory">Observatory</string>
+    <string name="settings_theme_observatory_description">Violet sky and star gold, the original</string>
+    <string name="settings_theme_dawn">Dawn</string>
+    <string name="settings_theme_dawn_description">Rose and apricot, warm like sunrise</string>
+    <string name="settings_theme_deep_space">Deep space</string>
+    <string name="settings_theme_deep_space_description">Teal and sea blue, cool and calm</string>
+    <string name="settings_theme_oled">OLED black</string>
+    <string name="settings_theme_oled_description">True black for OLED screens, always dark</string>
     <string name="settings_animate_stars_title">Animate background stars</string>
     <string name="settings_animate_stars_description">Stars twinkle and slowly drift behind every screen</string>
     <string name="settings_animate_stars_reduced">Stars stay still while system animations are off</string>
@@ -30,7 +41,6 @@
     <string name="settings_driver_none">No driver package. Put an AdrenoTools package (meta.json and its library) in %1$s to choose it here</string>
     <string name="settings_driver_unreadable">Driver package can\'t be read</string>
     <string name="settings_driver_unreadable_description">Check meta.json and its library in %1$s. The system driver is used meanwhile</string>
-    <string name="settings_driver_in_use">In use</string>
 
     <string name="settings_section_hd">HD pack</string>
     <string name="settings_hd_present">HD pack installed</string>

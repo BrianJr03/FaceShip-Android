@@ -1,20 +1,24 @@
 package jr.brian.faceship
 
 import android.content.Intent
+import android.graphics.Color
 import android.os.Bundle
 import android.util.Log
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.toArgb
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
@@ -49,6 +53,8 @@ import jr.brian.faceship.safemode.SafeModeViewModel
 import jr.brian.faceship.settings.ScreenSetting
 import jr.brian.faceship.settings.SettingsIntent
 import jr.brian.faceship.settings.SettingsViewModel
+import jr.brian.faceship.settings.ThemeChoice
+import jr.brian.faceship.settings.ThemeSetting
 import jr.brian.faceship.ui.components.LocalShipPlacement
 import jr.brian.faceship.ui.components.ShipPlacement
 import jr.brian.faceship.ui.focus.ActivationFallback
@@ -81,14 +87,19 @@ class HomeActivity : ComponentActivity() {
     /** The bottom screen is up; false lays the deck out as a rail on this screen. */
     private var deckShowing by mutableStateOf(false)
     private var railFocus by mutableStateOf(RailFocusState())
+    private lateinit var savedTheme: ThemeChoice
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        savedTheme = ThemeSetting.theme(this)
         setContent {
             setSingletonImageLoaderFactory(GbImages::imageLoader)
             CompositionLocalProvider(LocalActivationFallback provides activationFallback) {
-                AppTheme { Showcase() }
+                AppTheme {
+                    SystemBarsFollowTheme()
+                    Showcase()
+                }
             }
         }
         // Runs after the views and this activity passed on a key.
@@ -159,11 +170,30 @@ class HomeActivity : ComponentActivity() {
     private fun forcedSingleScreen(): Boolean =
         BuildConfig.DEV_EXTRAS && intent.getBooleanExtra(GameActivity.EXTRA_SINGLE_SCREEN, false)
 
-    /** [FsTheme] with the player's settings, so a change shows on both screens at once. */
+    /**
+     * [FsTheme] with the player's settings, so a change shows on both screens at once. The theme
+     * starts from [savedTheme] so the first frame is already in it.
+     */
     @Composable
     private fun AppTheme(content: @Composable () -> Unit) {
         val settingsState by settings.state.collectAsStateWithLifecycle()
-        FsTheme(animateStars = settingsState.animateStars, content = content)
+        val theme by settings.theme.collectAsStateWithLifecycle(initialValue = savedTheme)
+        FsTheme(theme = theme, animateStars = settingsState.animateStars, content = content)
+    }
+
+    /** Light or dark system bar icons to match the theme (OLED stays dark in the system's light mode). */
+    @Composable
+    private fun SystemBarsFollowTheme() {
+        val colors = FsTheme.colors
+        LaunchedEffect(colors) {
+            val dark = colors.isDark
+            // Three-button navigation keeps a scrim, as enableEdgeToEdge's default does, in the theme's ground.
+            val scrim = colors.background.copy(alpha = NAV_SCRIM_ALPHA).toArgb()
+            enableEdgeToEdge(
+                statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { dark },
+                navigationBarStyle = SystemBarStyle.auto(scrim, scrim) { dark },
+            )
+        }
     }
 
     /** The top screen's ship goes where the player drags it, saved with the settings. */
@@ -265,6 +295,7 @@ class HomeActivity : ComponentActivity() {
 
     private companion object {
         const val TAG = "HomeActivity"
+        const val NAV_SCRIM_ALPHA = 0.9f
 
         /** adb: am start -n jr.brian.faceship/.HomeActivity --ez autostart true */
         const val EXTRA_AUTOSTART = "autostart"

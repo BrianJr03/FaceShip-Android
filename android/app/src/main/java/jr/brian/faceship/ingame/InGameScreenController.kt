@@ -6,6 +6,7 @@ import android.util.Log
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.ComposeView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -18,6 +19,7 @@ import jr.brian.faceship.R
 import jr.brian.faceship.dual.BottomScreenController
 import jr.brian.faceship.mods.FrontModRepository
 import jr.brian.faceship.settings.PrefsSettingsRepository
+import jr.brian.faceship.settings.ThemeSetting
 import jr.brian.faceship.ui.theme.FsTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -66,13 +68,13 @@ class InGameScreenController(
 
     /** The game's process has its own copy of the settings, read once; they can't change mid-run. */
     private val animateStars = MutableStateFlow(false)
+    private val theme = MutableStateFlow(ThemeSetting.theme(activity))
 
     val state: StateFlow<InGameUiState> = mutableState.asStateFlow()
 
     private val bottomScreen = BottomScreenController(activity) { display ->
         InGamePresentation(activity, display) {
-            val stars by animateStars.collectAsStateWithLifecycle()
-            FsTheme(animateStars = stars) {
+            InGameTheme {
                 val current by state.collectAsStateWithLifecycle()
                 InGameScreen(state = current, onIntent = ::onIntent)
             }
@@ -87,8 +89,18 @@ class InGameScreenController(
         addPauseButton()
         scope.launch { mutableState.update { it.copy(mods = loadMods(noMods)) } }
         scope.launch {
-            PrefsSettingsRepository(activity.applicationContext).settings.collect { animateStars.value = it.animateStars }
+            PrefsSettingsRepository(activity.applicationContext).settings.collect {
+                animateStars.value = it.animateStars
+                theme.value = it.theme
+            }
         }
+    }
+
+    @Composable
+    private fun InGameTheme(content: @Composable () -> Unit) {
+        val stars by animateStars.collectAsStateWithLifecycle()
+        val current by theme.collectAsStateWithLifecycle()
+        FsTheme(theme = current, animateStars = stars, content = content)
     }
 
     fun onIntent(intent: InGameIntent) {
@@ -142,8 +154,7 @@ class InGameScreenController(
             setViewTreeViewModelStoreOwner(pauseButtonOwner)
             setViewTreeSavedStateRegistryOwner(pauseButtonOwner)
             setContent {
-                val stars by animateStars.collectAsStateWithLifecycle()
-                FsTheme(animateStars = stars) {
+                InGameTheme {
                     val current by state.collectAsStateWithLifecycle()
                     if (!bottomScreen.showing && !current.paused && !current.quitting) {
                         PauseButton(onPause = { onIntent(InGameIntent.Pause) })
@@ -166,8 +177,7 @@ class InGameScreenController(
         val shown = pauseOverlay
         when {
             show && shown == null && !activity.isFinishing -> pauseOverlay = PauseOverlayDialog(activity) {
-                val stars by animateStars.collectAsStateWithLifecycle()
-                FsTheme(animateStars = stars) {
+                InGameTheme {
                     val current by state.collectAsStateWithLifecycle()
                     PauseOverlay(state = current, onIntent = ::onIntent)
                 }

@@ -131,4 +131,19 @@ class PrefsSettingsRepositoryTest {
         assertTrue(repository.setUseSecondScreen(false).isFailure)
         assertTrue(repository.settings.first().useSecondScreen)
     }
+
+    @Test
+    fun `Observatory is the theme until another is chosen`() = runTest(dispatcher) {
+        assertEquals(ThemeChoice.Observatory, repository().settings.first().theme)
+        assertTrue(repository().setTheme(ThemeChoice.Oled).isSuccess)
+
+        assertEquals(ThemeChoice.Oled, repository().settings.first().theme)
+    }
+
+    @Test
+    fun `an unknown stored theme reads as Observatory`() = runTest(dispatcher) {
+        prefs.edit().putString(PrefsSettingsRepository.KEY_THEME, "retired").commit()
+
+        assertEquals(ThemeChoice.Observatory, repository().settings.first().theme)
+    }
 }

@@ -3,6 +3,9 @@ package jr.brian.faceship.ui.theme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
+import jr.brian.faceship.settings.ThemeChoice
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.max
@@ -10,7 +13,45 @@ import kotlin.math.min
 
 class FsColorsContrastTest {
 
-    private val palettes = mapOf("light" to LightFsColors, "dark" to DarkFsColors)
+    /** Every theme in both system modes; an always-dark theme gives the same palette twice. */
+    private val palettes: Map<String, FsColors> = ThemeChoice.entries.flatMap { theme ->
+        listOf(false, true).map { dark -> "${theme.key} ${if (dark) "dark" else "light"}" to fsColorsFor(theme, dark) }
+    }.toMap()
+
+    private fun sky(mode: String): FsSky = fsSkyFor(ThemeChoice.entries.first { mode.startsWith("${it.key} ") })
+
+    @Test
+    fun `the default theme is Observatory as before`() {
+        assertEquals(DarkFsColors, fsColorsFor(ThemeChoice.Observatory, dark = true))
+        assertEquals(LightFsColors, fsColorsFor(ThemeChoice.Observatory, dark = false))
+        assertEquals(ThemeChoice.Observatory, ThemeChoice.fromKey(null))
+        assertEquals(ThemeChoice.Observatory, ThemeChoice.fromKey("gone"))
+    }
+
+    @Test
+    fun `OLED is true black, always dark, with no glow and dimmer stars`() {
+        val light = fsColorsFor(ThemeChoice.Oled, dark = false)
+        assertEquals(Color.Black, light.background)
+        assertTrue(light.isDark)
+        assertEquals(DarkFsColors.accent, light.accent)
+        val oled = fsSkyFor(ThemeChoice.Oled)
+        val default = FsSky()
+        assertFalse(oled.nebulaGlow)
+        assertTrue(oled.starCount < default.starCount && oled.starAlphaMax < default.starAlphaMax)
+    }
+
+    @Test
+    fun `each theme follows the system's light and dark mode unless it is always dark`() =
+        ThemeChoice.entries.forEach { theme ->
+            assertTrue(fsColorsFor(theme, dark = true).isDark)
+            assertEquals(theme.key, !theme.alwaysDark, !fsColorsFor(theme, dark = false).isDark)
+        }
+
+    @Test
+    fun `theme keys are unique and read back`() {
+        assertEquals(ThemeChoice.entries.size, ThemeChoice.entries.map { it.key }.toSet().size)
+        ThemeChoice.entries.forEach { assertEquals(it, ThemeChoice.fromKey(it.key)) }
+    }
 
     private fun contrast(a: Color, b: Color): Double {
         val la = a.luminance() + 0.05
@@ -48,7 +89,7 @@ class FsColorsContrastTest {
     /** A star at full brightness behind a glass panel shows at most [STAR_THROUGH_GLASS] of it. */
     @Test
     fun glassDimsTheStarsBehindIt() = palettes.forEach { (mode, c) ->
-        val through = FsSky().starAlphaMax * (1f - c.glass.alpha)
+        val through = sky(mode).starAlphaMax * (1f - c.glass.alpha)
         assertTrue("$mode glass lets $through of a star through", through <= STAR_THROUGH_GLASS)
     }
 

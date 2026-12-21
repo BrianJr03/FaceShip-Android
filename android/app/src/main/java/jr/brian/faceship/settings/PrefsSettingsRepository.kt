@@ -77,6 +77,14 @@ class PrefsSettingsRepository internal constructor(
         }
     }
 
+    override suspend fun setTheme(choice: ThemeChoice): Result<Unit> = withContext(io) {
+        runCatching {
+            val store = prefs.value
+            store.edit(commit = true) { putString(KEY_THEME, choice.key) }
+            check(store.read().theme == choice) { "settings not saved" }
+        }
+    }
+
     private fun SharedPreferences.read(): AppSettings {
         val defaults = AppSettings()
         return AppSettings(
@@ -84,6 +92,7 @@ class PrefsSettingsRepository internal constructor(
             shipPosition = readShipPosition(),
             driver = DriverChoice.fromKey(getString(KEY_DRIVER, null)),
             useSecondScreen = getBoolean(KEY_USE_SECOND_SCREEN, defaults.useSecondScreen),
+            theme = ThemeChoice.fromKey(getString(KEY_THEME, null)),
         )
     }
 
@@ -93,11 +102,12 @@ class PrefsSettingsRepository internal constructor(
     }
 
     internal companion object {
-        /** Also read by the `:game` process through [GameDriverSetting] and [ScreenSetting]. */
+        /** Also read by the `:game` process through [GameDriverSetting], [ScreenSetting] and [ThemeSetting]. */
         const val PREFS = "settings"
         const val KEY_DRIVER = "driver"
         const val KEY_USE_SECOND_SCREEN = "use_second_screen"
         const val KEY_ANIMATE_STARS = "animate_stars"
+        const val KEY_THEME = "theme"
         const val KEY_SHIP_X = "ship_x"
         const val KEY_SHIP_Y = "ship_y"
     }
