@@ -2354,6 +2354,18 @@ light a part of at least `KEY_LEAST` in what the game does not light:
 Left as they are, being how that change means to look: a level's walls turned from the light up to a fifth darker (Flower
 Highland's 144 to 116 of 255), the airship's deck and other metals glossy, lava's red on the blue louvres beside it.
 
+The finished build was looked at beside main once more in 22 places. With FSR 3.1 its pictures are main's (0.1 to 0.6 of 255 apart
+on average in the six places compared frame by frame, more only where the waterfall and the globes were put right). What FSR 3.1 tears is torn
+in main and in the build of 17 December as well, and not by FSR 4:
+
+- A waving flag (Bowser's banners in his gravity stage), its emblem a smear. The game moves its points itself, and motion vectors know
+  matrices alone (`clip_position_before`): the whole flag says that nothing moved, and is trusted.
+- What is seen through (the light bars of the glass sign on Starship Mario, where the sky is behind it): it writes no motion and leaves that
+  of what it lies on. Its own, where it covers half or more, would take a pass more for each such draw (as the interface has).
+
+Neither is done: each touches every level. (To compare FSR 3.1 with main's, look in the log for the version: a main that tells the kit the
+graphics card runs 4.1.2 under the name of 3.1, and looked better for it.)
+
 ### Eighteenth pass, the tracer: the layer seen through, and the tracer's code
 
 The fast build of 17 December (branch `perf`, b715d73) took 9.5 to 9.7 ms of the card for a traced
