@@ -2311,14 +2311,33 @@ screen), the card to itself. Main showed 60 pictures a second in Cosmic Cove's p
   not run there).
 - **The tracer itself had become slower**: see *Eighteenth pass, the tracer*.
 
-What it came to in Starship Mario (one run of 20 s each):
+- **Three pictures on their way at once** where the presenter shows them (`Renderer::in_flight`; two elsewhere, as before). With two, a
+  game frame's traced picture, which takes the drawing thread three milliseconds and more to record, was begun when all but one of
+  the frame before were done, and the card stood idle meanwhile: three pictures asked of Cosmic Cove's pool slowed the game to 56
+  frames a second with a tenth of the card's time to spare.
 
-| | Pictures a second | Time between two on the screen, half and 99 of 100 under (ms) |
-|---|---|---|
-| Main, FSR 3.1 | 175 | 3.1 and 15 |
-| Now, FSR 3.1 | 174 | 5.7 and 7.0 |
-| Main, FSR 4 | 60 | 16.7 and 18.7 |
-| Now, FSR 4 | 160 | 5.7 and 12.9 |
+What it came to: main and this branch one after the other in one hold of the card, 21 December, some 12 to 20 seconds of play each (the
+time between two pictures on the screen: half and 99 of 100 are under; main's are not measured there, its pictures come in clumps):
+
+| Place, upscaler | Pictures a second, main | now | On the screen (ms) | A traced picture (ms), main | now |
+|---|---|---|---|---|---|
+| Cosmic Cove's pool, FSR 3.1 | 60 | 175 | 5.7 and 6.5 | 13.8 | 10.6 |
+| Big Tree, FSR 3.1 | 59 | 154 | 5.7 and 8.8 | 12.6 | 12.1 |
+| Jungle Glider, FSR 3.1 | 72 | 175 | 5.7 and 6.6 | 13.7 | 12.9 |
+| Ancient Excavation, FSR 3.1 | 112 | 175 | 5.7 and 6.6 | 11.7 | 10.5 |
+| Bowser's gravity stage, FSR 3.1 | 107 | 126 | 5.7 and 11.0 | 9.3 | 7.8 |
+| Ghost Conveyor, FSR 3.1 | 160 | 174 | 5.7 and 7.9 | 8.4 | 7.3 |
+| Starship Mario, FSR 3.1 | 175 | 171 | 5.7 and 8.3 | 7.9 | 6.9 |
+| Starship Mario, FSR 4 | 124 | 175 | 5.7 and 6.6 | 11.3 | 10.0 |
+| Cosmic Cove's pool, FSR 4 | 54, the game at 54 | 128 | 8.2 and 11.4 | 18.0 | 13.2 |
+| Big Tree, FSR 4 | 55, the game at 55 | 99 | 8.2 and 10.5 | 16.9 | 14.5 |
+| Starship Mario, FSR 4, no path tracing | 60 | 175 | 5.7 and 6.3 | | |
+| Starship Mario, FSR 3.1, no path tracing | 592 | 642 | (uncapped) | | |
+
+The card's own speed varies by a fifth with what it did in the hours before (after eight hours of runs FSR 4 in the hub showed 94 to 127, not
+175), so only runs of one hold are compared. Tried and left out: where one traced picture alone takes longer than a game frame (the first two
+seconds of Big Tree, 18 to 23 ms: the game slows to 45 to 55 frames there, as on main), tracing every other one and making the other from
+it kept the game at 60, and showed doubled flowers and ragged smoke in every other picture of that fast pan.
 
 ### Eighteenth pass, the pictures: 25 places beside the fast build's
 
