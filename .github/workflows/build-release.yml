@@ -148,6 +148,15 @@ jobs:
           cat "${APK_NAME}.sha256"
           echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
 
+      # R8's mapping turns the release's obfuscated stack traces back into names. A workflow
+      # artifact only, not a release asset.
+      - name: Upload R8 mapping
+        uses: actions/upload-artifact@v4
+        with:
+          name: mapping-${{ steps.version.outputs.version_name }}
+          path: android/app/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: error
+
       - name: Create release and upload APK
         if: inputs.create_release
         uses: softprops/action-gh-release@v2

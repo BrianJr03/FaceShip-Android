@@ -68,7 +68,9 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             // Debug-signed without a keystore, for local builds; CI's injected signing wins over both.
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
