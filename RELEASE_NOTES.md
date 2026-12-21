@@ -25,6 +25,6 @@ The first release of FaceShip Android, a home screen and mod manager for FaceShi
 
 ### Fixes
 
-- Mods that are off now start at the left of their row in the Loadout list, so their names have room, and the highlight around the first and last items in the Loadout and Settings lists is no longer cut off.
+- Mods that are off now start at the left of their row in the Loadout list, so their names have room, and the highlight around the first and last items in the Loadout and Settings lists is no longer cut off. With one screen, Save as new and Import a mod are now icons at the top of the Loadout card, leaving more room for your mods.
 
 Check the download with the `.sha256` file next to the APK.

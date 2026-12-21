@@ -53,7 +53,8 @@ private const val EXPANDED_DEGREES = 180f
 
 /**
  * The saved loadouts as rows above the deck's mod list: the picker (the matching loadout's name,
- * or Unsaved changes) with Save as new, and while open, each saved loadout to switch to, rename or
+ * or Unsaved changes) with Save as new (in the [rail], Save and Import a mod as icons beside it),
+ * and while open, each saved loadout to switch to, rename or
  * delete. Then any notice, and the mods a switch skipped. The name editor takes the whole panel
  * instead ([LoadoutNaming]). [pickerFocus] is where focus goes back to when it closes.
  */
@@ -63,6 +64,7 @@ fun LazyListScope.loadoutPicker(
     onIntent: (LoadoutsIntent) -> Unit,
     onModsIntent: (ModsIntent) -> Unit,
     pickerFocus: FocusRequester? = null,
+    rail: Boolean = false,
 ) {
     val enabled = mods.mods.filter { it.enabled }.map { it.name }
     val current = loadouts.current(enabled, mods.mods.map { it.name })
@@ -74,6 +76,12 @@ fun LazyListScope.loadoutPicker(
             expanded = loadouts.expanded,
             onToggle = { onIntent(if (loadouts.loadouts.isEmpty()) LoadoutsIntent.StartNew else LoadoutsIntent.ToggleList) },
             onSaveNew = { onIntent(LoadoutsIntent.StartNew) },
+            onImport = if (rail) {
+                { onModsIntent(ModsIntent.PickArchive) }
+            } else {
+                null
+            },
+            importing = mods.importing,
             pickerModifier = pickerFocus?.let { Modifier.focusRequester(it) } ?: Modifier,
         )
     }
@@ -162,8 +170,37 @@ private fun LoadoutPickerRow(
     onToggle: () -> Unit,
     onSaveNew: () -> Unit,
     modifier: Modifier = Modifier,
+    onImport: (() -> Unit)? = null,
+    importing: Boolean = false,
     pickerModifier: Modifier = Modifier,
 ) {
+    if (onImport != null) {
+        Row(
+            modifier = modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            LoadoutPicker(
+                current = current,
+                saved = saved,
+                expanded = expanded,
+                onToggle = onToggle,
+                modifier = Modifier.weight(1f).then(pickerModifier),
+            )
+            FsIconButton(
+                icon = painterResource(R.drawable.ic_save_loadout),
+                contentDescription = stringResource(R.string.loadout_save_new_icon),
+                onClick = onSaveNew,
+            )
+            FsIconButton(
+                icon = painterResource(R.drawable.ic_import),
+                contentDescription = stringResource(if (importing) R.string.mods_importing else R.string.mods_import),
+                onClick = onImport,
+                enabled = !importing,
+            )
+        }
+        return
+    }
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val picker = @Composable { width: Modifier ->
             LoadoutPicker(
@@ -349,7 +386,7 @@ private const val PREVIEW_ID = "a"
 private const val PREVIEW_ID_2 = "b"
 
 @Composable
-private fun PickerPreview(loadouts: LoadoutsUiState, modifier: Modifier = Modifier) {
+private fun PickerPreview(loadouts: LoadoutsUiState, modifier: Modifier = Modifier, rail: Boolean = false) {
     val first = stringResource(R.string.preview_mod_name)
     val mods = ModsUiState(
         loading = false,
@@ -362,7 +399,7 @@ private fun PickerPreview(loadouts: LoadoutsUiState, modifier: Modifier = Modifi
         verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.xs),
         modifier = modifier.background(FsTheme.colors.background).padding(FsTheme.spacing.xl),
     ) {
-        loadoutPicker(loadouts = loadouts, mods = mods, onIntent = {}, onModsIntent = {})
+        loadoutPicker(loadouts = loadouts, mods = mods, onIntent = {}, onModsIntent = {}, rail = rail)
     }
 }
 
@@ -405,6 +442,14 @@ private fun LoadoutPickerUnsavedPreview() {
 private fun LoadoutPickerRailPreview() {
     FsTheme {
         PickerPreview(LoadoutsUiState(loading = false), modifier = Modifier.width(RailMinWidth))
+    }
+}
+
+@FsPreviews
+@Composable
+private fun LoadoutPickerRailIconsPreview() {
+    FsTheme {
+        PickerPreview(LoadoutsUiState(loading = false), modifier = Modifier.width(RailMinWidth), rail = true)
     }
 }
 

@@ -5,6 +5,7 @@
     <string name="loadout_unsaved">Unsaved changes</string>
     <string name="loadout_none_saved">No saved loadouts</string>
     <string name="loadout_save_new">Save as new</string>
+    <string name="loadout_save_new_icon">Save as new loadout</string>
     <string name="loadout_name_hint">Loadout name</string>
     <string name="loadout_save">Save</string>
     <string name="loadout_cancel">Cancel</string>
