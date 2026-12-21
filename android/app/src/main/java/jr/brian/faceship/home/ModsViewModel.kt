@@ -86,7 +86,7 @@ class ModsViewModel @Inject constructor(
             }
             ModsIntent.DismissMessage -> _state.update { it.copy(message = null) }
             is ModsIntent.SelectMod -> if (carried == null) _state.update { it.copy(selectedMod = intent.name) }
-            ModsIntent.PickZip -> if (!_state.value.importing) _effects.trySend(ModsEffect.PickZip)
+            ModsIntent.PickArchive -> if (!_state.value.importing) _effects.trySend(ModsEffect.PickArchive)
             is ModsIntent.PickUp -> pickUp(intent.name)
             is ModsIntent.MoveCarried -> moveCarried(intent.by)
             ModsIntent.Drop -> drop()

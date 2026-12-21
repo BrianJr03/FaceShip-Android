@@ -25,7 +25,7 @@ internal object FrontBridge {
 
     /** `{"installed": ["..."]}`: the folders made in [modsDir]. A zip or 7z, by its first bytes. */
     @JvmStatic
-    external fun installZip(zipPath: String, displayName: String, modsDir: String): String?
+    external fun installArchive(archivePath: String, displayName: String, modsDir: String): String?
 
     /**
      * GameBanana's search for [query], or when it is blank the most downloaded mods (the newest
@@ -45,8 +45,8 @@ internal object FrontBridge {
 
     /**
      * Blocks until file [fileId] of mod [modId] is downloaded into [destDir] and its MD5 checked:
-     * `{"path": "..."}`. Zips from GameBanana's hosts only. Followed through [gbProgress] and
-     * stopped through [gbCancel], both by [jobId].
+     * `{"path": "..."}`. Zip and 7z archives from GameBanana's hosts only. Followed through
+     * [gbProgress] and stopped through [gbCancel], both by [jobId].
      */
     @JvmStatic
     external fun gbDownload(jobId: Long, modId: Long, fileId: Long, destDir: String): String?

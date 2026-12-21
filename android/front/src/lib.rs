@@ -90,15 +90,15 @@ pub extern "system" fn Java_jr_brian_faceship_mods_FrontBridge_setEnabledMods<'a
 
 /// A zip or 7z archive (by its first bytes): `{"installed": ["..."]}`
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_jr_brian_faceship_mods_FrontBridge_installZip<'a>(
+pub extern "system" fn Java_jr_brian_faceship_mods_FrontBridge_installArchive<'a>(
     mut env: JNIEnv<'a>,
     _class: JClass<'a>,
-    zip_path: JString<'a>,
+    archive_path: JString<'a>,
     display_name: JString<'a>,
     mods_dir: JString<'a>,
 ) -> jstring {
-    call(&mut env, [&zip_path, &display_name, &mods_dir], |[zip, name, dir]| {
-        answer(mods::install_archive(Path::new(&zip), &name, Path::new(&dir)).map(|m| json!({ "installed": m })))
+    call(&mut env, [&archive_path, &display_name, &mods_dir], |[archive, name, dir]| {
+        answer(mods::install_archive(Path::new(&archive), &name, Path::new(&dir)).map(|m| json!({ "installed": m })))
     })
 }
 

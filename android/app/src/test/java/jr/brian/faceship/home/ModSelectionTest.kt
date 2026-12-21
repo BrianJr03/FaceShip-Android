@@ -94,9 +94,9 @@ class ModSelectionTest {
         val vm = loaded(FakeModRepository())
         val effect = async { vm.effects.first() }
 
-        vm.onIntent(ModsIntent.PickZip)
+        vm.onIntent(ModsIntent.PickArchive)
         advanceUntilIdle()
 
-        assertEquals(ModsEffect.PickZip, effect.await())
+        assertEquals(ModsEffect.PickArchive, effect.await())
     }
 }

@@ -48,7 +48,7 @@ fun BrowseRoute(
         detailsState.open -> {
             // Set while the page shows, so the card takes focus back once the list returns.
             LaunchedEffect(detailsState.mod?.id) { returnTo = detailsState.mod?.id }
-            // Back cancels this page's download first; the short unzip that follows can't be stopped.
+            // Back cancels this page's download first; the short unpacking that follows can't be stopped.
             BackHandler {
                 when {
                     detailsState.pageDownloading -> details.onIntent(ModDetailsIntent.CancelInstall)

@@ -32,7 +32,7 @@ class FakeModRepository(
         return Result.success(Unit)
     }
 
-    override suspend fun installZip(zip: File, displayName: String): Result<List<String>> =
+    override suspend fun installArchive(archive: File, displayName: String): Result<List<String>> =
         installResult.onSuccess { folders += it }
 
     override suspend fun installFromUri(uri: String, displayName: String?): Result<List<String>> =

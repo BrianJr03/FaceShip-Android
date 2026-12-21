@@ -94,7 +94,7 @@ class DiscoverDeckTest {
     }
 
     @Test
-    fun `Install on the deck installs the focused card's first zip`() = runTest(dispatcher) {
+    fun `Install on the deck installs the focused card's first file`() = runTest(dispatcher) {
         val vm = focused(3)
         vm.onIntent(ModDetailsIntent.InstallDeckCard)
         advanceUntilIdle()

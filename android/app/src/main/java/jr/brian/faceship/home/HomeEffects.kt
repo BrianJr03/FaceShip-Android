@@ -61,7 +61,7 @@ fun HomeEffects(
         viewModel.effects.collect { effect ->
             when (effect) {
                 ModsEffect.StartGame -> safeMode.onIntent(SafeModeIntent.Play(noMods = false))
-                ModsEffect.PickZip -> picker.launch(ARCHIVE_TYPES)
+                ModsEffect.PickArchive -> picker.launch(ARCHIVE_TYPES)
                 ModsEffect.Imported -> currentOnImported()
             }
         }

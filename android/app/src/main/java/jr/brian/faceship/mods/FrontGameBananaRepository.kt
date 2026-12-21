@@ -16,7 +16,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Installs go through [ModRepository.installZip], so they queue with the other mod writes. */
+/** Installs go through [ModRepository.installArchive], so they queue with the other mod writes. */
 @Singleton
 class FrontGameBananaRepository @Inject constructor(
     private val bridge: GameBananaBridge,
@@ -61,13 +61,13 @@ class FrontGameBananaRepository @Inject constructor(
             }
             downloaded.fold(
                 onSuccess = { path ->
-                    val zip = File(path)
+                    val archive = File(path)
                     try {
                         send(GbInstallState.Installing)
-                        val installed = modRepository.installZip(zip, displayName)
+                        val installed = modRepository.installArchive(archive, displayName)
                         send(installed.fold({ GbInstallState.Installed(it) }, { GbInstallState.Failed(it) }))
                     } finally {
-                        zip.delete()
+                        archive.delete()
                     }
                 },
                 onFailure = { send(GbInstallState.Failed(it)) },

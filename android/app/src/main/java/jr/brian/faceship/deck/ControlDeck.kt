@@ -194,7 +194,7 @@ private fun DeckActions(mods: ModsUiState, onModsIntent: (ModsIntent) -> Unit, m
     ) {
         TouchActionButton(
             text = stringResource(if (mods.importing) R.string.mods_importing else R.string.mods_import),
-            onClick = { onModsIntent(ModsIntent.PickZip) },
+            onClick = { onModsIntent(ModsIntent.PickArchive) },
             enabled = !mods.importing,
             compact = true,
             modifier = Modifier.weight(1f).fillMaxHeight(),

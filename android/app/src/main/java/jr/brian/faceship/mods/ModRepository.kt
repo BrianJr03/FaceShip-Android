@@ -17,8 +17,8 @@ interface ModRepository {
     /** Turns on [mods] (folder names, the first winning where two replace the same file). */
     suspend fun setEnabledMods(mods: List<String>): Result<Unit>
 
-    /** Installs [zip] (a zip or 7z archive) as mods named after [displayName]. The folders made. */
-    suspend fun installZip(zip: File, displayName: String): Result<List<String>>
+    /** Installs [archive] (a zip or 7z) as mods named after [displayName]. The folders made. */
+    suspend fun installArchive(archive: File, displayName: String): Result<List<String>>
 
     /**
      * Installs the zip or 7z the player picked through the system's file picker ([uri], a content URI).

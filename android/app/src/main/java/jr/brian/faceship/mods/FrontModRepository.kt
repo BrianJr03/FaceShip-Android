@@ -54,9 +54,9 @@ class FrontModRepository @Inject constructor(
         Unit
     }
 
-    override suspend fun installZip(zip: File, displayName: String): Result<List<String>> = bridge {
+    override suspend fun installArchive(archive: File, displayName: String): Result<List<String>> = bridge {
         modsDir.mkdirs()
-        answer(FrontBridge.installZip(zip.path, displayName, modsDir.path))
+        answer(FrontBridge.installArchive(archive.path, displayName, modsDir.path))
             .getJSONArray(KEY_INSTALLED)
             .strings()
     }
@@ -76,7 +76,7 @@ class FrontModRepository @Inject constructor(
                         ?: throw ModBridgeException("the picked file could not be opened")
                     input.use { from -> copy.outputStream().use { to -> from.copyTo(to) } }
                 }.fold(
-                    onSuccess = { installZip(copy, name) },
+                    onSuccess = { installArchive(copy, name) },
                     onFailure = { Result.failure(it) },
                 )
             } finally {
@@ -110,7 +110,7 @@ class FrontModRepository @Inject constructor(
         const val SETTINGS_FILE = "settings.toml"
         const val MODS_DIR = "mods"
         const val IMPORT_PREFIX = "mod-import-"
-        const val IMPORT_SUFFIX = ".zip"
+        const val IMPORT_SUFFIX = ".archive"
         const val DEFAULT_NAME = "mod"
         const val KEY_ERROR = "error"
         const val KEY_MODS = "mods"

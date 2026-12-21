@@ -171,7 +171,7 @@ class ModDetailsViewModelTest {
     }
 
     @Test
-    fun `a zip with no mods is reported`() = runTest(dispatcher) {
+    fun `an archive with no mods is reported`() = runTest(dispatcher) {
         val vm = opened()
         vm.onIntent(ModDetailsIntent.Install(ZIP_ID))
         repository.installSteps.send(GbInstallState.Installed(emptyList()))

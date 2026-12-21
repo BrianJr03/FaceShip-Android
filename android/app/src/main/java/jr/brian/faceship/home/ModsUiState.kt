@@ -58,7 +58,7 @@ fun <T> List<T>.moved(from: Int, to: Int): List<T> = toMutableList().apply { add
 
 /** One message at a time, shown under Play until acted on or dismissed. */
 sealed interface HomeMessage {
-    /** A zip was installed as [mods] (folder names), all turned off. */
+    /** An archive was installed as [mods] (folder names), all turned off. */
     data class Installed(val mods: List<String>) : HomeMessage
 
     /** [reason] is the Rust side's English text. */
@@ -127,14 +127,14 @@ sealed interface ModsIntent {
     data class ApplyLoadout(val mods: List<String>) : ModsIntent
 
     /** Import from the bottom screen: opens the same file picker as the top screen's Import. */
-    data object PickZip : ModsIntent
+    data object PickArchive : ModsIntent
 }
 
 sealed interface ModsEffect {
     /** Every save asked for before Play is on disk, so the game reads the list as shown. */
     data object StartGame : ModsEffect
 
-    data object PickZip : ModsEffect
+    data object PickArchive : ModsEffect
 
     /** An import made mods: the deck goes to Loadout, where they and the Installed message show. */
     data object Imported : ModsEffect

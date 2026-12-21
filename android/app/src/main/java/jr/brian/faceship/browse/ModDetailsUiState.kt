@@ -20,7 +20,7 @@ sealed interface InstallStatus {
     data class Installing(override val fileId: Long) : InstallStatus
     data class Installed(override val fileId: Long, val folders: List<String>) : InstallStatus
 
-    /** The zip installed nothing: it had no mod folders in it. */
+    /** The archive installed nothing: it had no mod folders in it. */
     data class NoMods(override val fileId: Long) : InstallStatus
     data class Failed(override val fileId: Long, val problem: BrowseProblem) : InstallStatus
     data class Canceled(override val fileId: Long) : InstallStatus
