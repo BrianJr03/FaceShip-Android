@@ -14,6 +14,21 @@ const ENV_FLAG: &str = "--android-env";
 const HD_PACK: &str = "hd/pack";
 const LOG_FILE: &str = "game.log";
 
+/// The app contract this library is built for: the SDL version the APK ships, the arguments and
+/// environment above, and the JNI and hook libraries. Bump it here and as `FACESHIP_LIB_CONTRACT`
+/// in the app's `GameLibrary.kt` together, whenever either side changes so an old library would
+/// misbehave with the new app.
+macro_rules! faceship_lib_contract {
+    () => {
+        1
+    };
+}
+
+/// The app refuses a library that doesn't export `faceship_contract_v<N>` for its own N; it reads
+/// only the name, never the value.
+#[unsafe(export_name = concat!("faceship_contract_v", faceship_lib_contract!()))]
+pub static FACESHIP_LIB_CONTRACT: u32 = faceship_lib_contract!();
+
 /// # Safety
 /// `argv` holds `argc` C strings, as SDL passes them.
 #[unsafe(no_mangle)]

@@ -2,12 +2,14 @@ package jr.brian.faceship.game
 
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
-/** Synthetic ELF headers only: no real game library is ever read. */
+/** Synthetic ELF bytes only: no real game library is ever read. */
 class GameLibraryTest {
 
     @get:Rule
@@ -34,9 +36,74 @@ class GameLibraryTest {
         it[19] = (machine shr 8).toByte()
     }
 
+    private val contractChecked: File get() = File(temp.root, "player/contract-checked")
+    private val game = syntheticElf(GAME_SYMBOLS)
+    private val unstamped = syntheticElf(listOf(TestSymbol("SDL_main")))
+
     private fun File.write(bytes: ByteArray): File = apply {
         parentFile?.mkdirs()
         writeBytes(bytes)
+    }
+
+    @Test
+    fun `a player copy without the contract stamp is a mismatch`() {
+        player.write(unstamped)
+
+        assertEquals(GameLibraryStatus.Unusable(UnusableReason.Mismatch), GameLibrary.status(player, bundled))
+    }
+
+    @Test
+    fun `a bundled copy without the contract stamp is a mismatch`() {
+        bundled.write(unstamped)
+
+        assertEquals(GameLibraryStatus.Unusable(UnusableReason.Mismatch), GameLibrary.status(player, bundled))
+    }
+
+    @Test
+    fun `a copy stamped for another contract is a mismatch`() {
+        val other = TestSymbol("faceship_contract_v${GameLibrary.FACESHIP_LIB_CONTRACT + 1}")
+        player.write(syntheticElf(listOf(TestSymbol("SDL_main"), other)))
+
+        assertEquals(GameLibraryStatus.Unusable(UnusableReason.Mismatch), GameLibrary.status(player, bundled))
+    }
+
+    @Test
+    fun `a header with nothing after it is a mismatch`() {
+        player.write(header())
+
+        assertEquals(GameLibraryStatus.Unusable(UnusableReason.Mismatch), GameLibrary.status(player, bundled))
+    }
+
+    @Test
+    fun `a pass is remembered for the same file`() {
+        player.write(game)
+
+        assertEquals(GameLibraryStatus.Ready(player, bundled = false), GameLibrary.status(player, bundled, contractChecked = contractChecked))
+        assertTrue(contractChecked.isFile)
+        assertEquals(GameLibraryStatus.Ready(player, bundled = false), GameLibrary.status(player, bundled, contractChecked = contractChecked))
+    }
+
+    @Test
+    fun `a remembered pass doesn't vouch for a replaced file`() {
+        player.write(game)
+        GameLibrary.status(player, bundled, contractChecked = contractChecked)
+
+        player.write(unstamped)
+        player.setLastModified(player.lastModified() + 60_000)
+
+        assertEquals(
+            GameLibraryStatus.Unusable(UnusableReason.Mismatch),
+            GameLibrary.status(player, bundled, contractChecked = contractChecked),
+        )
+    }
+
+    @Test
+    fun `a mismatch is not remembered`() {
+        player.write(unstamped)
+
+        GameLibrary.status(player, bundled, contractChecked = contractChecked)
+
+        assertFalse(contractChecked.exists())
     }
 
     @Test
@@ -46,22 +113,22 @@ class GameLibraryTest {
 
     @Test
     fun `the player's copy is ready`() {
-        player.write(header())
+        player.write(game)
 
         assertEquals(GameLibraryStatus.Ready(player, bundled = false), GameLibrary.status(player, bundled))
     }
 
     @Test
     fun `falls back to the copy a local build bundles`() {
-        bundled.write(header())
+        bundled.write(game)
 
         assertEquals(GameLibraryStatus.Ready(bundled, bundled = true), GameLibrary.status(player, bundled))
     }
 
     @Test
     fun `the player's copy wins over the bundled one`() {
-        player.write(header())
-        bundled.write(header())
+        player.write(game)
+        bundled.write(game)
 
         assertEquals(GameLibraryStatus.Ready(player, bundled = false), GameLibrary.status(player, bundled))
     }
@@ -69,7 +136,7 @@ class GameLibraryTest {
     @Test
     fun `a broken player copy is reported, not hidden by the bundled one`() {
         player.write("not a library".toByteArray())
-        bundled.write(header())
+        bundled.write(game)
 
         assertEquals(GameLibraryStatus.Unusable(UnusableReason.NotElf), GameLibrary.status(player, bundled))
     }

@@ -45,7 +45,7 @@ data class ImportProgress(val copiedBytes: Long, val totalBytes: Long?)
 
 /**
  * Puts a game library at [target]: copies the source to a temporary file beside it, checks its ELF
- * header and that it exports `SDL_main`, then renames it over [target] in one step, so a failed or
+ * header and that it exports `SDL_main` and [GameLibrary.CONTRACT_SYMBOL], then renames it over [target] in one step, so a failed or
  * canceled import leaves the old library as it was. A new library clears [linkFailure].
  */
 class GameLibraryImporter(
@@ -121,6 +121,9 @@ class GameLibraryImporter(
         GameLibrary.headerProblem(header)?.let { throw LibraryImportException(ImportProblem.Unusable(it)) }
         if (!ElfExports.defines(file, MAIN_SYMBOL)) {
             throw LibraryImportException(ImportProblem.Unusable(UnusableReason.NoSdlMain))
+        }
+        if (!ElfExports.defines(file, GameLibrary.CONTRACT_SYMBOL)) {
+            throw LibraryImportException(ImportProblem.Unusable(UnusableReason.Mismatch))
         }
     }
 

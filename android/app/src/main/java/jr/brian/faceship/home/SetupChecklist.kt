@@ -106,6 +106,7 @@ internal val UnusableReason.detailRes: Int
         UnusableReason.WrongArchitecture -> R.string.setup_library_wrong_architecture
         UnusableReason.NoSdlMain -> R.string.setup_library_no_sdl_main
         UnusableReason.LinkFailed -> R.string.setup_library_link_failed
+        UnusableReason.Mismatch -> R.string.setup_library_mismatch
     }
 
 /** The status is a word, so it never relies on color alone. */

@@ -33,6 +33,7 @@
     <string name="setup_library_not_64_bit">This library is 32-bit. FaceShip needs a 64-bit arm64 build.</string>
     <string name="setup_library_wrong_architecture">This library is for another kind of processor. FaceShip needs an arm64 build.</string>
     <string name="setup_library_no_sdl_main">This library has no SDL_main, so it isn\'t the game. Build it with android/build-game.sh.</string>
+    <string name="setup_library_mismatch">Built for a different version of FaceShip Android. Rebuild it with android/build-game.sh from this version.</string>
     <string name="setup_library_link_failed">This library didn\'t load last time. Build it again and import the new one.</string>
     <string name="library_how_to">Build libmain.so on your computer from your own disc with android/build-game.sh (see Setup in the README). Then import it here, or copy it to %1$s and press Check again.</string>
     <string name="library_import">Import game library</string>

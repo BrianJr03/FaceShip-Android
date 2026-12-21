@@ -11,6 +11,7 @@ Fork of tangerineturtle1/FaceShip (GPL-3.0-or-later): a Rust static recompilatio
 ## Layout
 
 - `game/app/src/android.rs`: `SDL_main`, Android args (`--android-home`, `--android-env KEY=VALUE`).
+- Library contract: bump `faceship_lib_contract!` (`android.rs`) and `FACESHIP_LIB_CONTRACT` (`GameLibrary.kt`) together whenever an older `libmain.so` would misbehave with the new app (SDL version in `fetch-sdl.sh`, the args or env the app passes, the JNI or hook libraries); the app then refuses older libraries as built for a different version.
 - `crates/render/src/entry_split.rs`, `gpu.rs`: Adreno workarounds, libadrenotools driver loading, rotated-panel swapchain.
 - `android/`: Gradle app (`jr.brian.faceship`), `fetch-sdl.sh`, `build-game.sh`, `build-adrenotools.sh`, `build-turnip.sh`, `build-libarchive.sh` (pinned libarchive for rar mods, linked into `android/front`; `host` builds it for `cargo test`), `make-icon.sh`.
 - `android/make-notices.sh` (with `scripts/notices.py`, `scripts/license-texts/`): writes the in-app open source licenses to `app/src/main/assets/licenses` from the pinned sources (SDL and the parts built into it, libadrenotools, libarchive, `android/front`'s crates, the release classpath). Run it after the native builds whenever a dependency changes and commit the output; CI runs it before `assembleRelease`.

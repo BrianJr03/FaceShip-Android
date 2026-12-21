@@ -128,8 +128,10 @@ A shared APK (like the one on Releases) has no game in it, so Play also needs th
   ```
 
 The app copies it into its own private storage (never backed up), checks that it is a 64-bit
-arm64 library that exports `SDL_main`, then swaps it in; the old one stays until the new one has
-passed. A library that passes but then fails to load is marked "Can't be used" until you import
+arm64 library that exports `SDL_main` and was built for this version of the app, then swaps it
+in; the old one stays until the new one has passed. A library built from an older (or newer)
+checkout is refused as built for a different version: build it again with `android/build-game.sh`
+from the checkout that matches the app. A library that passes but then fails to load is marked "Can't be used" until you import
 another. **Remove game library** (press it twice) deletes your copy.
 
 ## How this fork is kept

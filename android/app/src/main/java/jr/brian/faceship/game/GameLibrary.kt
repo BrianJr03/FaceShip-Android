@@ -22,6 +22,9 @@ enum class UnusableReason {
     /** An ELF library that doesn't export `SDL_main`, so it isn't the game (checked on import). */
     NoSdlMain,
 
+    /** Built for another app contract: it doesn't export [GameLibrary.CONTRACT_SYMBOL]. */
+    Mismatch,
+
     /** Passed the checks but the game process couldn't load it, the last time it tried. */
     LinkFailed,
 }
@@ -40,7 +43,8 @@ sealed interface GameLibraryStatus {
  * The game's library. Shared APKs never carry it (it is made from the player's disc), so the
  * player supplies it and it lives at [file]; a local build may bundle it in the APK instead. The
  * player's copy wins. The check is cheap: the file is there and readable and its ELF header says
- * 64-bit arm64. It is not parsed further, so a damaged library can still fail to load; the game
+ * 64-bit arm64, and it exports [CONTRACT_SYMBOL] (looked up once per file, then remembered in
+ * [contractMarker]). It is not parsed further, so a damaged library can still fail to load; the game
  * process then records that ([recordLinkFailure]) and the same file counts as unusable until a
  * new one is imported. [GameLibraryImporter] writes [file] and checks `SDL_main` too.
  */
@@ -48,6 +52,17 @@ object GameLibrary {
     private const val DIR = "game"
     const val FILE_NAME = "libmain.so"
     private const val LINK_FAILED = "link-failed"
+    private const val CONTRACT_CHECKED = "contract-checked"
+
+    /**
+     * The app contract a library must be built for: the SDL version the APK ships, the arguments
+     * and environment the app passes, and the JNI and hook libraries. Bump it together with
+     * `faceship_lib_contract!` in `game/app/src/android.rs`.
+     */
+    const val FACESHIP_LIB_CONTRACT = 1
+
+    /** What a library built for [FACESHIP_LIB_CONTRACT] exports; only the name is looked up. */
+    const val CONTRACT_SYMBOL = "faceship_contract_v$FACESHIP_LIB_CONTRACT"
 
     // ELF identification and header offsets (System V gABI).
     private const val HEADER_BYTES = 20
@@ -70,6 +85,9 @@ object GameLibrary {
     /** Names the library that last failed to load, by path, size and time, so a new one clears it. */
     fun linkFailureMarker(context: Context): File = File(dir(context), LINK_FAILED)
 
+    /** Names the library last found to export [CONTRACT_SYMBOL], so its symbol table is read once per file. */
+    fun contractMarker(context: Context): File = File(dir(context), CONTRACT_CHECKED)
+
     /** The copy a local build carries, unpacked by the installer (useLegacyPackaging). */
     @JvmStatic
     fun bundledFile(context: Context): File = File(context.applicationInfo.nativeLibraryDir, FILE_NAME)
@@ -77,23 +95,53 @@ object GameLibrary {
     /** Reads a few bytes from disk: call it off the main thread where it matters. */
     @JvmStatic
     fun status(context: Context): GameLibraryStatus =
-        status(file(context), bundledFile(context), linkFailureMarker(context))
+        status(file(context), bundledFile(context), linkFailureMarker(context), contractMarker(context))
 
     /**
      * The [player]'s copy if there is one, else the [bundled] one, else [GameLibraryStatus.Missing].
-     * A copy [linkFailure] names is [UnusableReason.LinkFailed].
+     * A copy without [CONTRACT_SYMBOL] is [UnusableReason.Mismatch]; one [linkFailure] names is
+     * [UnusableReason.LinkFailed]. [contractChecked], when given, remembers a copy that passed.
      */
-    fun status(player: File, bundled: File, linkFailure: File? = null): GameLibraryStatus = when {
-        player.exists() -> check(player, bundled = false, linkFailure)
-        bundled.exists() -> check(bundled, bundled = true, linkFailure)
-        else -> GameLibraryStatus.Missing
-    }
+    fun status(player: File, bundled: File, linkFailure: File? = null, contractChecked: File? = null): GameLibraryStatus =
+        when {
+            player.exists() -> check(player, bundled = false, linkFailure, contractChecked)
+            bundled.exists() -> check(bundled, bundled = true, linkFailure, contractChecked)
+            else -> GameLibraryStatus.Missing
+        }
 
-    private fun check(file: File, bundled: Boolean, linkFailure: File?): GameLibraryStatus {
+    private fun check(file: File, bundled: Boolean, linkFailure: File?, contractChecked: File?): GameLibraryStatus {
         val header = readHeader(file) ?: return GameLibraryStatus.Unusable(UnusableReason.NotReadable)
         val problem = headerProblem(header)
+            ?: contractProblem(file, contractChecked)
             ?: UnusableReason.LinkFailed.takeIf { linkFailure != null && linkFailed(linkFailure, file) }
         return if (problem == null) GameLibraryStatus.Ready(file, bundled) else GameLibraryStatus.Unusable(problem)
+    }
+
+    /** Null if [file] exports [CONTRACT_SYMBOL]; a pass is written to [marker] so the next check skips the read. */
+    private fun contractProblem(file: File, marker: File?): UnusableReason? {
+        val expected = stamp(file) + "\n" + CONTRACT_SYMBOL
+        if (marker != null && readOrNull(marker) == expected) return null
+        val exported = try {
+            ElfExports.defines(file, CONTRACT_SYMBOL)
+        } catch (e: IOException) {
+            return UnusableReason.NotReadable
+        }
+        if (!exported) return UnusableReason.Mismatch
+        if (marker != null) {
+            try {
+                marker.parentFile?.mkdirs()
+                marker.writeText(expected)
+            } catch (e: IOException) {
+                // Only a cache: the next check reads the symbol table again.
+            }
+        }
+        return null
+    }
+
+    private fun readOrNull(file: File): String? = try {
+        if (file.isFile) file.readText() else null
+    } catch (e: IOException) {
+        null
     }
 
     /** From the game process when [library] passed [status] but the linker refused it. */

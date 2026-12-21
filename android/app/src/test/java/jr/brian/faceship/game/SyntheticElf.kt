@@ -7,6 +7,9 @@ import java.nio.ByteOrder
 /** A dynamic symbol for [syntheticElf]: [defined] puts it in a section, else it is an import. */
 data class TestSymbol(val name: String, val defined: Boolean = true, val bind: Int = STB_GLOBAL)
 
+/** What a game library built for this app exports: `SDL_main` and the contract stamp. */
+val GAME_SYMBOLS = listOf(TestSymbol("SDL_main"), TestSymbol(GameLibrary.CONTRACT_SYMBOL))
+
 const val STB_LOCAL = 0
 const val STB_GLOBAL = 1
 const val STB_WEAK = 2

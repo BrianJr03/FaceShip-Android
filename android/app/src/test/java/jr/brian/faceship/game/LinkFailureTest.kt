@@ -22,7 +22,7 @@ class LinkFailureTest {
         writeBytes(bytes)
     }
 
-    private val elf = syntheticElf(listOf(TestSymbol("SDL_main")))
+    private val elf = syntheticElf(GAME_SYMBOLS)
 
     @Test
     fun `a recorded link failure makes the same file unusable`() {

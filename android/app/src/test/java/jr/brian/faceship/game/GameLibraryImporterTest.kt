@@ -27,8 +27,8 @@ class GameLibraryImporterTest {
     private val dir: File get() = File(temp.root, "game")
     private val target: File get() = File(dir, GameLibrary.FILE_NAME)
     private val marker: File get() = File(dir, "link-failed")
-    private val game = syntheticElf(listOf(TestSymbol("SDL_main")), padding = 3 * 1024 * 1024)
-    private val old = syntheticElf(listOf(TestSymbol("SDL_main"), TestSymbol("old")))
+    private val game = syntheticElf(GAME_SYMBOLS, padding = 3 * 1024 * 1024)
+    private val old = syntheticElf(GAME_SYMBOLS + TestSymbol("old"))
 
     private fun importer(maxBytes: Long = GameLibraryImporter.MAX_BYTES) =
         GameLibraryImporter(target, marker, maxBytes, Dispatchers.Unconfined)
@@ -106,8 +106,30 @@ class GameLibraryImporterTest {
     }
 
     @Test
+    fun `a library from before the contract stamp is refused and the old one kept`() = runTest {
+        target.parentFile?.mkdirs()
+        target.writeBytes(old)
+
+        val result = importer().import(FakeSource(syntheticElf(listOf(TestSymbol("SDL_main"))))) { }
+
+        assertEquals(ImportProblem.Unusable(UnusableReason.Mismatch), result.problem())
+        assertArrayEquals(old, target.readBytes())
+        assertTrue(leftovers().isEmpty())
+    }
+
+    @Test
+    fun `a library built for another contract is refused`() = runTest {
+        val other = listOf(TestSymbol("SDL_main"), TestSymbol("faceship_contract_v${GameLibrary.FACESHIP_LIB_CONTRACT + 1}"))
+
+        val result = importer().import(FakeSource(syntheticElf(other))) { }
+
+        assertEquals(ImportProblem.Unusable(UnusableReason.Mismatch), result.problem())
+        assertFalse(target.exists())
+    }
+
+    @Test
     fun `another architecture is refused`() = runTest {
-        val result = importer().import(FakeSource(syntheticElf(listOf(TestSymbol("SDL_main")), machine = 62))) { }
+        val result = importer().import(FakeSource(syntheticElf(GAME_SYMBOLS, machine = 62))) { }
 
         assertEquals(ImportProblem.Unusable(UnusableReason.WrongArchitecture), result.problem())
     }
