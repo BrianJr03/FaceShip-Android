@@ -47,14 +47,22 @@ class ModSelectionTest {
     }
 
     @Test
-    fun `focusing Play or Import clears the selection`() = runTest(dispatcher) {
-        val vm = loaded(FakeModRepository(listOf("a")))
-        vm.onIntent(ModsIntent.SelectMod("a"))
-
-        vm.onIntent(ModsIntent.SelectMod(null))
+    fun `the showcase falls back to the first mod until one is selected`() = runTest(dispatcher) {
+        val vm = loaded(FakeModRepository(listOf("a", "b"), enabled = listOf("b")))
 
         assertNull(vm.state.value.selectedMod)
-        assertNull(vm.state.value.selectedItem)
+        assertEquals("b", vm.state.value.showcased?.name)
+    }
+
+    @Test
+    fun `a deck tap and a filmstrip focus select the same mod for both screens`() = runTest(dispatcher) {
+        val vm = loaded(FakeModRepository(listOf("a", "b", "c"), enabled = listOf("a")))
+
+        vm.onIntent(ModsIntent.SelectMod("c"))
+        assertEquals("c", vm.state.value.showcased?.name)
+
+        vm.onIntent(ModsIntent.SelectMod("b"))
+        assertEquals("b", vm.state.value.showcased?.name)
     }
 
     @Test

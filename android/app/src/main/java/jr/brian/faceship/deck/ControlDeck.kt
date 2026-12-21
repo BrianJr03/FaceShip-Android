@@ -23,8 +23,6 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import jr.brian.faceship.R
-import jr.brian.faceship.dual.HomeSummary
-import jr.brian.faceship.dual.ModDetails
 import jr.brian.faceship.dual.TouchActionButton
 import jr.brian.faceship.home.ModItem
 import jr.brian.faceship.home.ModsIntent
@@ -35,7 +33,6 @@ import jr.brian.faceship.settings.SettingsList
 import jr.brian.faceship.settings.SettingsUiState
 import jr.brian.faceship.settings.SettingsViewModel
 import jr.brian.faceship.ui.components.EmptyState
-import jr.brian.faceship.ui.components.FsCard
 import jr.brian.faceship.ui.components.NebulaBackground
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
@@ -90,6 +87,7 @@ fun ControlDeck(
             DeckPanel(
                 tab = tab,
                 mods = mods,
+                onModsIntent = onModsIntent,
                 settings = settings,
                 onSettingsIntent = onSettingsIntent,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -103,15 +101,13 @@ fun ControlDeck(
 private fun DeckPanel(
     tab: DeckTab,
     mods: ModsUiState,
+    onModsIntent: (ModsIntent) -> Unit,
     settings: SettingsUiState,
     onSettingsIntent: (SettingsIntent) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     when (tab) {
-        DeckTab.Loadout -> FsCard(modifier = modifier.fillMaxHeight()) {
-            val selected = mods.selectedItem
-            if (selected != null) ModDetails(selected) else HomeSummary(mods)
-        }
+        DeckTab.Loadout -> DeckLoadout(state = mods, onIntent = onModsIntent, modifier = modifier.fillMaxHeight())
         DeckTab.Discover -> DeckPlaceholder(
             title = stringResource(R.string.deck_discover_title),
             message = stringResource(R.string.deck_discover_message),

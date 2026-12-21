@@ -20,10 +20,11 @@ import androidx.lifecycle.LifecycleOwner
  * A lifecycle observer for a ComponentActivity (Home); a plain Activity (SDL's, in the :game
  * process) calls [start] and [stop] from its onStart and onStop instead.
  *
- * Main thread only.
+ * [onShowingChanged] hears every change of [showing]. Main thread only.
  */
 class BottomScreenController(
     private val activity: Activity,
+    private val onShowingChanged: (Boolean) -> Unit = {},
     private val presentation: (Display) -> Presentation,
 ) : DefaultLifecycleObserver, DisplayManager.DisplayListener {
 
@@ -83,12 +84,14 @@ class BottomScreenController(
         next.setOnDismissListener {
             if (shown === next) {
                 shown = null
+                onShowingChanged(false)
                 main.post { if (started) apply() }
             }
         }
         try {
             next.show()
             shown = next
+            onShowingChanged(true)
         } catch (e: WindowManager.InvalidDisplayException) {
             Log.w(TAG, "bottom display $displayId refused the presentation; single screen", e)
         }
@@ -97,6 +100,7 @@ class BottomScreenController(
     private fun dismiss() {
         val current = shown ?: return
         shown = null
+        onShowingChanged(false)
         current.dismiss()
     }
 

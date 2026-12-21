@@ -47,15 +47,13 @@ fun modToTurnOff(lastEnabledMod: String?, mods: List<ModItem>): String? =
     lastEnabledMod?.takeIf { name -> mods.any { it.enabled && it.name == name } }
 
 /**
- * The crash banner under Play while the last run's crash is not dealt with. Focus on it clears
- * the bottom screen's mod, as on the other banners.
+ * The crash banner under the showcase while the last run's crash is not dealt with.
  */
 fun LazyListScope.crashBannerItem(
     safeMode: SafeModeUiState,
     mods: List<ModItem>,
     canPlay: Boolean,
     onIntent: (SafeModeIntent) -> Unit,
-    onModsIntent: (ModsIntent) -> Unit,
 ) {
     val crash = safeMode.crash ?: return
     item(key = KEY_CRASH) {
@@ -66,7 +64,6 @@ fun LazyListScope.crashBannerItem(
             turnOffMod = modToTurnOff(safeMode.lastEnabledMod, mods),
             reportOpen = safeMode.report != null,
             onIntent = onIntent,
-            modifier = Modifier.selectOnFocus(null, onModsIntent),
         )
     }
 }

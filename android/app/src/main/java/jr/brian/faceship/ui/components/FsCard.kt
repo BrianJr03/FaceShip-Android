@@ -138,8 +138,9 @@ fun FsSwitchRow(
     }
 }
 
+/** The app's switch look, display only: the row or control around it handles the toggle. */
 @Composable
-private fun FsSwitch(checked: Boolean, modifier: Modifier = Modifier) {
+fun FsSwitch(checked: Boolean, modifier: Modifier = Modifier) {
     val colors = FsTheme.colors
     Switch(
         checked = checked,

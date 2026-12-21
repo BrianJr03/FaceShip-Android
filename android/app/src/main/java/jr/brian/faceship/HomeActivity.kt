@@ -11,6 +11,8 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.setSingletonImageLoaderFactory
 import dagger.hilt.android.AndroidEntryPoint
@@ -25,12 +27,12 @@ import jr.brian.faceship.deck.DeckKey
 import jr.brian.faceship.deck.DeckKeys
 import jr.brian.faceship.deck.DeckTab
 import jr.brian.faceship.deck.DeckViewModel
+import jr.brian.faceship.deck.LoadoutShowcaseRoute
 import jr.brian.faceship.deck.SettingsShowcase
 import jr.brian.faceship.deck.TopShowcase
 import jr.brian.faceship.dual.BottomScreenController
 import jr.brian.faceship.dual.BottomScreenPresentation
 import jr.brian.faceship.home.HomeEffects
-import jr.brian.faceship.home.HomeRoute
 import jr.brian.faceship.home.ModsIntent
 import jr.brian.faceship.home.ModsViewModel
 import jr.brian.faceship.safemode.SafeModeViewModel
@@ -43,7 +45,7 @@ import jr.brian.faceship.ui.theme.FsTheme
  * The launcher. Lives in the main process and never loads the game's libraries. With two screens
  * the bottom one is the control deck and this activity's window is the showcase that follows its
  * tab; L1/R1 switch the tab and Start plays from anywhere on the top screen. One screen: the
- * Loadout, with Discover opened from its Browse row.
+ * Loadout, with Import and Discover as rows under it.
  */
 @AndroidEntryPoint
 class HomeActivity : ComponentActivity() {
@@ -58,6 +60,7 @@ class HomeActivity : ComponentActivity() {
     private val details: ModDetailsViewModel by viewModels()
     private val activationFallback = ActivationFallback()
     private lateinit var bottomScreen: BottomScreenController
+    private var deckShowing by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -76,11 +79,15 @@ class HomeActivity : ComponentActivity() {
                 }
             }
         }
-        bottomScreen = BottomScreenController(this) { display ->
-            BottomScreenPresentation(this, display) {
-                AppTheme { ControlDeckRoute(deck = deck, mods = mods, settings = settings) }
-            }
-        }
+        bottomScreen = BottomScreenController(
+            activity = this,
+            presentation = { display ->
+                BottomScreenPresentation(this, display) {
+                    AppTheme { ControlDeckRoute(deck = deck, mods = mods, settings = settings) }
+                }
+            },
+            onShowingChanged = { deckShowing = it },
+        )
         lifecycle.addObserver(bottomScreen)
         // Ahead of the views, so a text field or list never swallows the deck's buttons.
         window.callback = DeckKeyCallback(window.callback, ::onDeckKey)
@@ -122,9 +129,10 @@ class HomeActivity : ComponentActivity() {
             tab = deckState.tab,
             onBackToLoadout = toLoadout,
             loadout = {
-                HomeRoute(
-                    viewModel = mods,
+                LoadoutShowcaseRoute(
+                    mods = mods,
                     safeMode = safeMode,
+                    deckShowing = deckShowing,
                     onBrowse = { deck.onIntent(DeckIntent.Select(DeckTab.Discover)) },
                 )
             },

@@ -21,7 +21,7 @@ import kotlinx.coroutines.sync.withLock
 /**
  * The home screen's mod list. Changes show at once and are saved in the order made; the enabled
  * list's order is the load order (the first wins where two mods replace the same file), and a mod
- * turned on goes to its end.
+ * turned on goes to its end. A mod picked up with Y moves in memory only, and is saved when dropped.
  */
 @HiltViewModel
 class ModsViewModel @Inject constructor(
@@ -44,19 +44,34 @@ class ModsViewModel @Inject constructor(
     private var enabled: List<String> = emptyList()
     private var xmls: Map<String, List<String>> = emptyMap()
 
+    // The load order from before the carried mod was picked up, to put it back on cancel.
+    private var carryOrigin: List<String>? = null
+    private var carried: String? = null
+
     fun onIntent(intent: ModsIntent) {
         when (intent) {
             ModsIntent.Refresh -> refresh()
-            is ModsIntent.Toggle -> toggle(intent.name)
-            is ModsIntent.TurnOff -> if (intent.name in enabled) save(enabled - intent.name)
-            is ModsIntent.MoveUp -> move(intent.name, -1)
-            is ModsIntent.MoveDown -> move(intent.name, 1)
+            is ModsIntent.Toggle -> if (carried == null) toggle(intent.name)
+            is ModsIntent.TurnOff -> {
+                cancelCarry()
+                if (intent.name in enabled) save(enabled - intent.name)
+            }
+            is ModsIntent.MoveUp -> if (carried == null) move(intent.name, -1)
+            is ModsIntent.MoveDown -> if (carried == null) move(intent.name, 1)
+            is ModsIntent.MoveTo -> if (carried == null) moveTo(intent.name, intent.index)
             is ModsIntent.Import -> import(intent.uri)
             ModsIntent.TurnOnInstalled -> turnOnInstalled()
-            ModsIntent.Play -> play()
+            ModsIntent.Play -> {
+                drop()
+                play()
+            }
             ModsIntent.DismissMessage -> _state.update { it.copy(message = null) }
-            is ModsIntent.SelectMod -> _state.update { it.copy(selectedMod = intent.name) }
+            is ModsIntent.SelectMod -> if (carried == null) _state.update { it.copy(selectedMod = intent.name) }
             ModsIntent.PickZip -> if (!_state.value.importing) _effects.trySend(ModsEffect.PickZip)
+            is ModsIntent.PickUp -> pickUp(intent.name)
+            is ModsIntent.MoveCarried -> moveCarried(intent.by)
+            ModsIntent.Drop -> drop()
+            ModsIntent.CancelCarry -> cancelCarry()
         }
     }
 
@@ -70,6 +85,7 @@ class ModsViewModel @Inject constructor(
                         loading = false,
                         gameFilesPresent = present,
                         mods = items(),
+                        carrying = carried,
                         message = when {
                             failure != null -> HomeMessage.LoadFailed(failure.reason())
                             state.message is HomeMessage.LoadFailed -> null
@@ -90,7 +106,47 @@ class ModsViewModel @Inject constructor(
         val from = enabled.indexOf(name)
         val to = from + by
         if (from < 0 || to !in enabled.indices) return
-        save(enabled.toMutableList().apply { add(to, removeAt(from)) })
+        save(enabled.moved(from, to))
+    }
+
+    private fun moveTo(name: String, index: Int) {
+        val from = enabled.indexOf(name)
+        if (from < 0) return
+        val to = index.coerceIn(enabled.indices)
+        if (to != from) save(enabled.moved(from, to))
+    }
+
+    private fun pickUp(name: String) {
+        if (carried != null || name !in enabled) return
+        carryOrigin = enabled
+        carried = name
+        _state.update { it.copy(carrying = name, selectedMod = name) }
+    }
+
+    private fun moveCarried(by: Int) {
+        val name = carried ?: return
+        val from = enabled.indexOf(name)
+        val to = (from + by).coerceIn(enabled.indices)
+        if (from < 0 || to == from) return
+        enabled = enabled.moved(from, to)
+        _state.update { it.copy(mods = items()) }
+    }
+
+    private fun drop() {
+        val origin = carryOrigin ?: return
+        endCarry()
+        if (enabled != origin) save(enabled) else _state.update { it.copy(carrying = null) }
+    }
+
+    private fun cancelCarry() {
+        enabled = carryOrigin ?: return
+        endCarry()
+        _state.update { it.copy(mods = items(), carrying = null) }
+    }
+
+    private fun endCarry() {
+        carryOrigin = null
+        carried = null
     }
 
     private fun turnOnInstalled() {
@@ -103,7 +159,7 @@ class ModsViewModel @Inject constructor(
     private fun save(next: List<String>) {
         val turnedOn = next.lastOrNull { it !in enabled }
         enabled = next
-        _state.update { it.copy(mods = items()) }
+        _state.update { it.copy(mods = items(), carrying = carried) }
         viewModelScope.launch {
             disk.withLock {
                 repository.setEnabledMods(next).onSuccess {
@@ -111,7 +167,7 @@ class ModsViewModel @Inject constructor(
                 }.onFailure { error ->
                     load()
                     _state.update {
-                        it.copy(mods = items(), message = HomeMessage.SaveFailed(error.reason()))
+                        it.copy(mods = items(), carrying = carried, message = HomeMessage.SaveFailed(error.reason()))
                     }
                 }
             }
@@ -130,7 +186,7 @@ class ModsViewModel @Inject constructor(
                     },
                     onFailure = { HomeMessage.ImportFailed(it.reason()) },
                 )
-                _state.update { it.copy(importing = false, mods = items(), message = message) }
+                _state.update { it.copy(importing = false, mods = items(), carrying = carried, message = message) }
             }
         }
     }
@@ -149,6 +205,8 @@ class ModsViewModel @Inject constructor(
         val names = mods.map { it.name }
         val on = repository.enabledMods().getOrElse { return it }
         installed = names
+        // What is on disk replaces a carried mod's unsaved place.
+        endCarry()
         xmls = mods.associate { it.name to it.xmls }
         // Names of folders no longer there are dropped from the list on the next save.
         enabled = on.filter { it in names }.distinct()

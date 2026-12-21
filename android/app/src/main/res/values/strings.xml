@@ -17,8 +17,6 @@
     <string name="mods_on_hint">Mods load top to bottom. Where two change the same file, the higher one wins.</string>
     <string name="mods_off_title">Off</string>
     <string name="mods_load_order">Load order %1$d</string>
-    <string name="mods_move_up">Move %1$s up</string>
-    <string name="mods_move_down">Move %1$s down</string>
 
     <string name="mods_import">Import a mod</string>
     <string name="mods_import_hint">Pick a .zip file on this device</string>
@@ -41,24 +39,8 @@
     <string name="mods_save_failed">Couldn\'t save which mods are on: %1$s</string>
     <string name="mods_load_failed">Couldn\'t read the mods: %1$s</string>
 
-    <string name="bottom_mod_on">On, load order %1$d</string>
-    <string name="bottom_mod_off">Off</string>
     <string name="bottom_mod_xmls">Riivolution files</string>
     <string name="bottom_mod_no_xmls">No Riivolution XML files found</string>
-    <string name="bottom_summary_title">Your mods</string>
     <string name="bottom_summary_none_installed">No mods yet. Import one, or find one in Discover.</string>
-    <plurals name="bottom_summary_all_on">
-        <item quantity="one">Your mod is on</item>
-        <item quantity="other">All %1$d mods are on</item>
-    </plurals>
-    <plurals name="bottom_summary_all_off">
-        <item quantity="one">Your mod is off</item>
-        <item quantity="other">All %1$d mods are off</item>
-    </plurals>
-    <plurals name="bottom_summary_some_on">
-        <item quantity="one">%1$d of %2$d mods is on</item>
-        <item quantity="other">%1$d of %2$d mods are on</item>
-    </plurals>
     <string name="bottom_summary_no_game">Game files not found. Follow the steps on the top screen.</string>
-    <string name="bottom_summary_hint">Highlight a mod on the top screen to see its details here.</string>
 </resources>

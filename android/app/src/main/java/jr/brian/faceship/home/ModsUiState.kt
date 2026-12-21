@@ -11,8 +11,13 @@ data class ModsUiState(
     val mods: List<ModItem> = emptyList(),
     val importing: Boolean = false,
     val message: HomeMessage? = null,
-    /** The mod whose row has gamepad focus; null while Play, Import or a banner has it. */
+    /**
+     * The mod the showcase shows: the filmstrip tile last focused or the deck row last tapped. Null
+     * until either happens; [showcased] then falls back to the first mod.
+     */
     val selectedMod: String? = null,
+    /** The mod picked up with Y to reorder; left and right move it until A or Y drops it. */
+    val carrying: String? = null,
 ) {
     val canPlay: Boolean get() = !loading && gameFilesPresent
 
@@ -21,6 +26,9 @@ data class ModsUiState(
 
     /** [selectedMod] if it is still in the list. */
     val selectedItem: ModItem? get() = selectedMod?.let { name -> mods.firstOrNull { it.name == name } }
+
+    /** What both screens highlight: [selectedItem], else the first mod. */
+    val showcased: ModItem? get() = selectedItem ?: mods.firstOrNull()
 }
 
 @Immutable
@@ -34,7 +42,16 @@ data class ModItem(
     val canMoveDown: Boolean = false,
     /** The XML files in its `riivolution` folder. */
     val xmls: List<String> = emptyList(),
+    /** Who made it, when known (mods installed from GameBanana, later). */
+    val author: String? = null,
+    /** Its size on disk, when known. */
+    val sizeBytes: Long? = null,
+    /** Its picture, when known (mods installed from GameBanana, later); a gradient tile otherwise. */
+    val thumbnailUrl: String? = null,
 )
+
+/** This list with the item at [from] taken out and put back at [to]. */
+fun <T> List<T>.moved(from: Int, to: Int): List<T> = toMutableList().apply { add(to, removeAt(from)) }
 
 /** One message at a time, shown under Play until acted on or dismissed. */
 sealed interface HomeMessage {
@@ -73,8 +90,23 @@ sealed interface ModsIntent {
 
     data object DismissMessage : ModsIntent
 
-    /** A row gained focus: [name] for a mod, null for Play, Import or a banner. */
-    data class SelectMod(val name: String?) : ModsIntent
+    /** A filmstrip tile gained focus or a deck row was tapped: both screens show [name]. */
+    data class SelectMod(val name: String) : ModsIntent
+
+    /** Drag on the deck: puts [name] (on) at [index] of the load order. */
+    data class MoveTo(val name: String, val index: Int) : ModsIntent
+
+    /** Y: picks up [name] (on) to reorder it with the gamepad. */
+    data class PickUp(val name: String) : ModsIntent
+
+    /** Left or right while carrying: moves the carried mod [by] places, unsaved until [Drop]. */
+    data class MoveCarried(val by: Int) : ModsIntent
+
+    /** A or Y while carrying: saves the new order. */
+    data object Drop : ModsIntent
+
+    /** B while carrying (or leaving the Loadout): puts the carried mod back where it was. */
+    data object CancelCarry : ModsIntent
 
     /** Import from the bottom screen: opens the same file picker as the top screen's Import. */
     data object PickZip : ModsIntent
