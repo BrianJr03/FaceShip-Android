@@ -240,13 +240,16 @@ Installing is what a player does by hand, done for them, in the same steps and o
 screen as in a checkout:
 
 1. The release's setup program for this system (`FaceShip-Setup-<tag>-windows-x64.exe`,
-   `-linux-x86_64`, or `-macos-arm64.zip`) is downloaded into `target/update` of the copy. It is
-   taken only from that release's own downloads on GitHub (the address is checked before and
-   after GitHub's redirect, HTTPS only), and kept only if its SHA-256 is the one the release's
+   `-linux-x86_64.AppImage`, or `-macos-arm64.zip`; on Linux, a release from before 1.1.3 has
+   the plain `-linux-x86_64`, taken where there is no AppImage) is downloaded into
+   `target/update` of the copy. It is taken only from that release's own downloads on GitHub
+   (the address is checked before and after GitHub's redirect, HTTPS only), and kept only if its SHA-256 is the one the release's
    `SHA256SUMS.txt` gives, and GitHub's own digest of the file where it gives one. Anything else
    is refused with nothing changed.
 2. The programs in use are moved aside, as in a checkout.
-3. The setup program is run on the copy with its questions answered: `setup --yes --no-start
+3. The setup program is run on the copy with its questions answered (an AppImage is first
+   unpacked into `target/update` with its own `--appimage-extract`, so that it needs no FUSE,
+   and the unpacked folder is removed afterwards): `setup --yes --no-start
    --no-shortcuts --no-steam --no-desktop --out <the copy>`, with the choices of the optional
    parts (`--hd`, `--no-dlss`, ...). It writes the new source over the old (removing what is
    gone), finds the game's files in the copy, and builds as `sb4 build` does; what it prints is

@@ -308,7 +308,11 @@ pub struct Kits {
 
 /// Under the Upscaler row while DLSS is chosen and can run: what NVIDIA Streamline does that
 /// the game cannot turn off (see PLAN.md, "Upscalers").
+#[cfg(not(target_os = "linux"))]
 pub const DLSS_UPDATER_NOTE: &str = "While DLSS is on, NVIDIA's driver updater runs at each start and contacts NVIDIA.";
+/// (Linux: see `sb4_hd::choices::DLSS_NOTICE`.)
+#[cfg(target_os = "linux")]
+pub const DLSS_UPDATER_NOTE: &str = "While DLSS is on, NVIDIA's driver updater runs at each start; it contacts NVIDIA where the system's NGX configuration allows it.";
 
 /// Under the Upscaler row while FSR is chosen and AMD's program is not what runs: the game's own
 /// passes of AMD's upscaler (its source is under the MIT licence), which need nothing fetched.
@@ -330,6 +334,10 @@ pub fn upscaler_missing_note(upscaler: Upscaler) -> &'static str {
         Upscaler::Fsr => FSR_CARD_NOTE,
         Upscaler::MetalFx if cfg!(target_os = "macos") => "MetalFX needs a MoltenVK that hands over its Metal objects (VK_EXT_metal_objects): drawn without it.",
         Upscaler::MetalFx => "MetalFX is Apple's, part of macOS: here the game is drawn without it.",
+        Upscaler::Dlss if cfg!(all(target_os = "linux", target_arch = "x86_64")) => {
+            "Needs NVIDIA's kit (`sb4 build --dlss` fetches it) and an NVIDIA RTX card: drawn without it."
+        }
+        Upscaler::Xess if cfg!(all(target_os = "linux", target_arch = "x86_64")) => "XeSS's kit is a Windows program: here the game is drawn without it.",
         _ if !cfg!(windows) => "XeSS's and DLSS's kits are Windows programs: here the game is drawn without them.",
         Upscaler::Xess => "Its kit was not fetched (`sb4 build --xess` fetches it): drawn without it.",
         _ => "Its kit was not fetched (`sb4 build --dlss` fetches it): drawn without it.",

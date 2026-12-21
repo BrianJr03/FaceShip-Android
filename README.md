@@ -230,14 +230,16 @@ disc: the North American, European, Japanese or Asian version (see
 translated ahead of time into Rust and runs natively against a Rust reimplementation of the
 console: no emulator core, no interpreter, no JIT.
 
-**Version 1.1.2.** Windows is the main platform: the whole game has been played on it. The Linux
+**Version 1.1.3.** Windows is the main platform: the whole game has been played on it. The Linux
 and macOS ports are experimental: contributors have played on Linux, on the monitor and in a VR
 headset, and on a Mac the game has been run through most galaxies. 1.1
 is the first update with new features since 1.0: all four versions of the game, mods, a real Wii
 Remote, two new ways to play in a VR headset (Immersive, and First person through Mario's eyes),
 path tracing that lights surfaces by what they are made of and runs much faster, AMD FSR on every
 system and Apple's MetalFX on a Mac, and many fixes (see [Status](#status)). From 1.1.2 on, a
-copy the setup program made updates itself from its launcher (see [Updates](#updates)).
+copy the setup program made updates itself from its launcher (see [Updates](#updates)). 1.1.3
+makes Linux's setup program an AppImage, brings DLSS to Linux through NVIDIA's driver, and has
+fixes from players' issues and contributors' pull requests.
 
 ## What it does
 
@@ -249,11 +251,13 @@ copy the setup program made updates itself from its launcher (see [Updates](#upd
   stretched, and the menus covering the whole width. Windowed, borderless or exclusive
   fullscreen, on any screen.
 - **Any frame rate.** The game keeps its own 60 ticks a second, and frames are drawn between them,
-  uncapped or up to a cap, so the picture moves at your screen's rate.
+  uncapped or up to a cap (on Linux, the screen's refresh rate by default), so the picture moves
+  at your screen's rate.
 - **Graphics.** Vulkan, MSAA, a render resolution from 50% to 800% of the window's, native HDR (HDR10 and
   scRGB) with a calibration screen, and on Windows the upscalers NVIDIA DLSS (with Ray
   Reconstruction and frame generation), AMD FSR 3 (with frame generation) and Intel XeSS; on Linux
-  and macOS the game's own FSR 3.1 upscaler (not yet run there). NVIDIA
+  NVIDIA DLSS with Ray Reconstruction, through NVIDIA's driver (x86-64), and on Linux and macOS
+  the game's own FSR 3.1 upscaler (not yet run there). NVIDIA
   Reflex on Windows, and on Linux where NVIDIA's driver offers it. On macOS, HDR through EDR and a
   Low latency mode (experimental).
 - **Path tracing.** The whole game can be path traced: light, shadows, light from around and
@@ -271,7 +275,7 @@ copy the setup program made updates itself from its launcher (see [Updates](#upd
   own shakes and tilts and its vibration (off until switched on; written to the remote's known
   protocol and tested against a simulated remote, not yet with a real one in hand). While the game
   waits in a menu, the mouse's left button is A and its right one B.
-- **In the game.** A settings menu (F2) with every option, a real pause, fast-forward, text speed,
+- **In the game.** A settings menu (F2, or both sticks held in) with every option, a real pause, fast-forward, text speed,
   saves kept with backups, and crash reports that are kept. An optional Discord status shows the level,
   stars and lives you have (Game page; off with one switch; see PLAN.md for what it needs); it and
   the button prompts follow the game's language, in all seven of them.
@@ -298,10 +302,11 @@ has no use for.
 | Path tracing | yes | with the port's own denoiser; not yet seen on a Linux GPU | no (MoltenVK has no ray tracing) |
 | FSR 3.1 upscaler | AMD's program, or the game's own passes | the game's own passes (not yet run on Linux) | the game's own passes |
 | Apple MetalFX upscaler | no | no | yes |
-| DLSS, XeSS, frame generation | yes | no | no |
+| DLSS and Ray Reconstruction | yes | through NVIDIA's driver, on x86-64 (run by a contributor on an RTX 4080 SUPER) | no |
+| XeSS, frame generation | yes | no | no |
 | NVIDIA Reflex | yes | where NVIDIA's driver offers it | a Low latency mode in its place |
 | HDR | yes | KDE Plasma 6 on Wayland, or gamescope | through EDR, on screens that have it |
-| HD texture pack builder | yes | not yet tried (`sb4 build --no-hd` leaves it out) | through Metal; not yet tried |
+| HD texture pack builder | yes | built by a contributor on an AMD card (RX 9070 XT: 3400 textures in 37 minutes) | through wgpu onto Metal; not yet run (Burn's own Metal kernels failed on an M4) |
 | VR | yes | played in a Meta Quest 3 through WiVRn by a contributor | no |
 
 The game needs a GPU with Vulkan 1.3: on macOS through MoltenVK. The launcher draws with Vulkan
@@ -371,9 +376,9 @@ archive is not read (unpack it first, then give setup the disc image or folder t
 The simplest way is the setup program, one file that does everything. From the repository's
 Releases page, download the one for your system:
 
-- Windows 10 and 11: `FaceShip-Setup-v1.1.2-windows-x64.exe`
-- Linux, x86-64 (experimental): `FaceShip-Setup-v1.1.2-linux-x86_64`
-- macOS, Apple Silicon (experimental): `FaceShip-Setup-v1.1.2-macos-arm64.zip`
+- Windows 10 and 11: `FaceShip-Setup-v1.1.3-windows-x64.exe`
+- Linux, x86-64 (experimental): `FaceShip-Setup-v1.1.3-linux-x86_64.AppImage`
+- macOS, Apple Silicon (experimental): `FaceShip-Setup-v1.1.3-macos-arm64.zip`
 
 Put your disc image (or extracted game folder) beside it, or leave it in your Downloads, Desktop
 or Documents folder, and start it:
@@ -381,8 +386,10 @@ or Documents folder, and start it:
 - **Windows:** double-click it. It is not signed, so Windows may say "Windows protected your
   PC": choose More info, then Run anyway.
 - **Linux:** allow it to run as a program (in the file manager's Properties, or
-  `chmod +x FaceShip-Setup-v1.1.2-linux-x86_64` in a terminal), then double-click it or start it
-  from a terminal. Its window needs Vulkan; where none can open, it asks in a terminal instead.
+  `chmod +x FaceShip-Setup-v1.1.3-linux-x86_64.AppImage` in a terminal), then double-click it or
+  start it from a terminal. Its window needs Vulkan; where none can open, it asks in a terminal
+  instead. It is an AppImage, which runs in place through the system's FUSE; where there is none,
+  start it from a terminal with `--appimage-extract-and-run` after its name.
   On a Steam Deck, do this in Desktop Mode (Steam button, Power, Switch to Desktop). Playing in
   Game Mode has not been tried.
 - **macOS:** the download is a zip with one app in it, `FaceShip Setup`. Safari unpacks it by
@@ -459,7 +466,7 @@ files, your choices and the HD pack. (Version 1.0.0 was called
 Starship: a copy in a folder named Starship is updated where it is.) To add or leave out an optional part, run it again and
 change them. `SHA256SUMS.txt` on the release lists the programs' checksums. The setup program is
 `sb4` with the release's source in it, so it takes `sb4`'s commands too, from a terminal:
-`FaceShip-Setup-v1.1.2-windows-x64.exe setup <disc image> --out <folder>` asks its questions
+`FaceShip-Setup-v1.1.3-windows-x64.exe setup <disc image> --out <folder>` asks its questions
 there instead (`--common-key <file>`, `--no-shortcuts`, `--no-steam`, `--no-start`, `--yes` to agree to the
 installs beforehand, and `sb4 build`'s options also work). On Windows it is a windowed program,
 so start it with `start /wait` in cmd, or `Start-Process -Wait -NoNewWindow` in PowerShell, for
@@ -537,6 +544,15 @@ and NVIDIA DLSS (276 MB; the Streamline kit with Ray Reconstruction, frame gener
 GeForce RTX cards only). NVIDIA's programs come under NVIDIA's own licences, which are kept with
 them in `hd/kits/dlss`, and while DLSS is on in the game, NVIDIA's driver updater runs at each
 start and contacts NVIDIA. `sb4 kits --list` lists the kits; `sb4 kits <kit>` fetches one alone.
+
+On Linux (x86-64) the DLSS kit is instead DLSS's own Linux programs from NVIDIA's DLSS SDK
+310.9.16 (108 MB; super resolution and Ray Reconstruction, no frame generation), fetched from
+`github.com/NVIDIA/DLSS` and pinned the same way. Streamline has no Linux release, so the game runs
+them through NGX, which comes with NVIDIA's Linux driver (`libnvidia-ngx.so.1`;
+`crates/render/src/kits/dlss_ngx.rs`). NGX starts the driver's updater (`nvidia-ngx-updater`)
+too, which by the driver's README downloads newer DLSS from NVIDIA only where the system's NGX
+configuration allows it (`allow_ngx_updater` in `nvidia-ngx-conf.json`). FSR 3's frame generation
+and XeSS are Windows programs: on Linux they are neither offered nor fetched.
 
 If the checkout is deep, the Windows linker can fail with `LNK1104` (paths over 260 characters):
 `sb4 build` then points cargo's intermediate files at a short folder itself, and says when the
@@ -637,7 +653,8 @@ does not ask about them), and the programs' `.ico` icons. For gamepads it copies
 `libSDL3.dylib` beside the game (or SDL's own release, which setup downloads); without SDL it goes on,
 and the pads are read without motion, touchpad and vibration. `sb4 sdl` does that step alone.
 `SB4_SDL3_PATH` names another SDL 3 library, and `SB4_VULKAN_LIB` another Vulkan loader. The HD
-texture pack is made on the Mac's GPU through Metal, with the same models and the same checks.
+texture pack is made on the Mac's GPU, through wgpu onto Metal with WGSL kernels, with the same
+models and the same checks (not yet run there since that change).
 
 **HDR** uses EDR, on a screen that can show it: a MacBook Pro's XDR display, a Pro Display XDR,
 or an HDR monitor with High Dynamic Range turned on under System Settings, Displays. Elsewhere
@@ -716,7 +733,9 @@ sudo pacman -S --needed vulkan-icd-loader sdl3               # Arch, with vulkan
 None of that is needed for the build, only to run, and the SDL package not at all: where the
 system has no SDL 3 (Ubuntu 24.04), the build puts Debian 13's `libSDL3.so.0` (SDL
 3.2.10, from deb.debian.org, checked against its SHA-256) beside the programs, where they look
-first. That build of SDL needs glibc 2.38 or newer: on an older system (Ubuntu 22.04, Debian
+first. That build of SDL needs `libsndio.so.7`, which Ubuntu, Fedora and Bazzite do not install
+(where it does not load, the programs say so in their log and load the system's SDL 3 instead),
+and glibc 2.38 or newer: on an older system (Ubuntu 22.04, Debian
 12) it does not load, the build says so, and SDL 3 has to be built from its source. On SteamOS nothing is installed into the system at all: its files are read-only and an
 update would wipe them.
 
@@ -725,8 +744,9 @@ sh sb4.sh build                                   # builds the tools, then every
 ```
 
 `sb4.sh` builds `sb4` (fetching the C toolchain first where the system has no working compiler) and runs it; `cargo build --release -p sb4` and `target/release/sb4 build` do
-the same. On Linux, `sb4 build` leaves out the upscaler kits (DLSS, FSR 3, XeSS and their
-frame generation are Windows programs; the FSR upscaler is the game's own) and SDL3.dll. Each program's icon is a PNG file beside it:
+the same. On Linux, `sb4 build` fetches of the upscaler kits only NVIDIA DLSS's Linux programs (on
+x86-64, where the player chooses it; FSR 3's, XeSS's and frame generation's kits are Windows
+programs, and the FSR upscaler is the game's own) and leaves out SDL3.dll. Each program's icon is a PNG file beside it:
 `target/release/sb4-launcher.png` and `game/target/release/sb4-game.png`. Last, the build puts
 `sb4-launcher.desktop` and `sb4-game.desktop` in `~/.local/share/applications`, so the launcher
 is in the desktop's app menu as FaceShip Launcher, and the game's window has its name and icon.
@@ -736,9 +756,10 @@ found. The programs are `target/release/sb4-launcher` and `game/target/release/s
 What is different from Windows:
 
 - **Graphics.** The AMD FSR 3.1 upscaler is there: the game runs its own passes of it (AMD's
-  source, MIT licence), with nothing to download. The XeSS and DLSS rows and frame generation are
-  not shown (their kits are Windows programs). Path tracing uses the
-  port's own denoiser. Reflex is offered where NVIDIA's driver has `VK_NV_low_latency2`.
+  source, MIT licence), with nothing to download. On an NVIDIA RTX card, DLSS with Ray
+  Reconstruction is there where its kit was fetched (on x86-64, run by NVIDIA's driver: see
+  *Upscaler kits*). The XeSS row and frame generation are not shown (their kits are Windows
+  programs). Path tracing uses the port's own denoiser, or DLSS Ray Reconstruction. Reflex is offered where NVIDIA's driver has `VK_NV_low_latency2`.
 - **AMD cards.** Mesa 26.3.0 and 26.3.1 have a driver crash at the title screen, which the game
   works around by itself (it says so in its log). Mesa 26.3.2 or newer does not have it.
 - **HDR.** HDR10 works where the desktop offers it to games: KDE Plasma 6 on Wayland, or
@@ -772,8 +793,15 @@ added to. Running it again updates the entry instead of adding another, and keep
 on it in Steam.
 
 In the game, F2 opens the settings menu (on macOS also Cmd+,): graphics, sound, controls and the
-game's own options, and Quit Game. Settings are kept in one file the launcher and the game share
-(on Windows in `%APPDATA%\sb4-recomp`).
+game's own options, and Quit Game. On a gamepad, press both sticks in and hold them a moment; on
+a real Wii Remote, hold Home; in VR, press both controllers' sticks in and hold them (on Vive
+wands and other controllers without sticks, both menu buttons). Settings are kept in one file the
+launcher and the game share (on Windows in `%APPDATA%\sb4-recomp`, on Linux in
+`~/.config/sb4-recomp`). Where the launcher does not find the game program (a launcher run in a
+sandbox, say), `game_program = "<path to sb4-game>"` under `[game]` in that file tells it where
+the program is. On a system where the launcher's first start cannot show its message box (on
+Linux it needs zenity), `sb4-launcher --game-folder <extracted game folder>` gives it the game's
+folder.
 
 **A real Wii Remote.** Under Controls, switch on *Play with a real Wii Remote*, pair the remote
 with the computer's Bluetooth and press a button on it. On Windows, as other programs that read
@@ -915,6 +943,11 @@ a crash of one graphics driver on Linux and gave the programs the name FaceShip;
 [its release notes](https://github.com/tangerineturtle1/Faceship/releases/tag/v1.0.1) say how far
 those repairs were tried.
 
+1.1.3 makes Linux's setup program an AppImage, brings DLSS with Ray Reconstruction to Linux
+through NVIDIA's driver, and has fixes for Linux's speed and pictures, gamepads in a VR headset,
+the launcher on minimal Linux systems and the Mac's pack builder, and contributors' work for
+Qualcomm's Adreno driver and a watch for the game's failures
+([its release notes](https://github.com/tangerineturtle1/Faceship/releases/tag/v1.1.3)).
 1.1.2 lets a copy the setup program made update itself from its launcher
 ([its release notes](https://github.com/tangerineturtle1/Faceship/releases/tag/v1.1.2)).
 1.1.1 is the first update with new features since 1.0
@@ -957,7 +990,7 @@ Known gaps:
   in the headset: wipes the game draws in 3D, and effects it places by where they are on the
   screen.
 - On Linux, the game's sound and pads have not been reported on; the HD texture pack builder has
-  not been tried (build with `sb4 build --no-hd`); and HDR needs KDE Plasma 6 on Wayland or
+  been run by one contributor (on an AMD card); and HDR needs KDE Plasma 6 on Wayland or
   gamescope.
 - On macOS there is no path tracing, DLSS, XeSS or VR: the upscalers are Apple's MetalFX and the
   game's own FSR passes, a Low latency mode stands in for Reflex, and HDR goes through EDR. With

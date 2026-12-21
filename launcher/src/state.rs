@@ -69,7 +69,19 @@ impl Looked {
         let files_version = crate::gamefiles::chosen_version(game);
         let disc_version = game.disc_image.as_deref().and_then(crate::gamefiles::disc_image_version);
         let dir = launcher_dir();
-        // The game may be built while the launcher is open; look again where it could appear.
+        // The game may be built while the launcher is open; look again where it could appear,
+        // unless the settings say where it is.
+        if let Some(chosen) = &game.game_program {
+            return Looked {
+                checks,
+                files_version,
+                disc_version,
+                game_built: chosen.is_file(),
+                game_exe: chosen.clone(),
+                hd_pack: dir.as_deref().and_then(find_hd_pack),
+                kits: dir.as_deref().and_then(find_kits),
+            };
+        }
         let mut game_exe = game_exe.to_path_buf();
         if !game_exe.is_file()
             && let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()))
@@ -398,7 +410,7 @@ impl State {
             .and_then(|p| p.parent().map(|d| d.to_path_buf()))
             .unwrap_or_else(|| PathBuf::from("."));
         let launcher_dir = launcher_dir().unwrap_or_else(|| exe_dir.clone());
-        let game_exe = find_game_exe(&exe_dir);
+        let game_exe = settings.game.game_program.clone().unwrap_or_else(|| find_game_exe(&exe_dir));
         let monitors = crate::monitors::enumerate();
         // Written with the next change, or as the game is started.
         let mut settings = settings;

@@ -9,6 +9,8 @@ mod layers;
 use crate::weights::Weights;
 use burn::tensor::{Device, FloatDType, Tensor};
 
+pub use dispatch::DISPATCH_MACS;
+
 enum Kind {
     Compact(compact::Compact),
     Esrgan(esrgan::Esrgan),

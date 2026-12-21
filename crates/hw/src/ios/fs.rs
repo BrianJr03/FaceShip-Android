@@ -295,7 +295,14 @@ impl Device for FileSystem {
                     note_change();
                     let created =
                         if request == ioctl::CREATE_DIR { fs::create_dir(&host) } else { File::create(&host).map(drop) };
-                    created.map(|_| err::OK).map_err(|_| fs_err::EINVAL)
+                    created.map(|_| err::OK).map_err(|e| {
+                        // (Said, and kept for a crash report: the game only hears that it failed,
+                        // and tells the player its save could not be made.)
+                        let line = format!("[fs] {path} could not be made in {}: {e}", host.parent().unwrap_or(&host).display());
+                        eprintln!("{line}");
+                        crate::crash::note(line);
+                        fs_err::EINVAL
+                    })
                 }
                 ioctl::SET_ATTR => {
                     let (_, host) = self.resolve(mem, input.addr + 6)?;

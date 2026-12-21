@@ -12,6 +12,9 @@ const USAGE: &str = "\
 sb4-launcher [options]: the FaceShip launcher
 
   --settings <file>              use this settings file instead of the default one
+  --game-folder <folder>         use this extracted game folder, and keep it in the settings once
+                                 it is found to hold the game (for a system where the first
+                                 start's message box cannot be shown: on Linux it needs zenity)
   --silent                       do not open an audio device
   --list-assets <folder> [text]  list the fonts, pictures and sounds found in an extracted
                                  game folder; with [text], also list every picture and sound
@@ -137,6 +140,7 @@ fn run() -> Result<(), String> {
             "--settings" => {
                 options.settings_path = Some(PathBuf::from(value(&mut i, "--settings")?))
             }
+            "--game-folder" => options.game_folder = Some(PathBuf::from(value(&mut i, "--game-folder")?)),
             "--silent" => options.silent = true,
             "--screenshot" => {
                 options.screenshot = Some(PathBuf::from(value(&mut i, "--screenshot")?))
