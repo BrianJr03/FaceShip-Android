@@ -174,7 +174,7 @@ impl Backend {
             .name("fsr-start".into())
             .spawn(move || ffx.upscaler(&instance, device, physical, input, output, debug, hdr))
             .ok()?;
-        Some(Warming { sizes: (input, output), hdr, made })
+        Some(Warming { sizes: (input, output), hdr, made: Made::Making(made) })
     }
 
     /// Shuts the kit down for good, where it has to be before the device goes (Streamline,
@@ -405,7 +405,31 @@ pub(crate) struct Warming {
     sizes: (vk::Extent2D, vk::Extent2D),
     /// Made for an HDR picture (FSR 4 is given those another way).
     hdr: bool,
-    made: std::thread::JoinHandle<Result<ffx::Context, String>>,
+    made: Made,
+}
+
+/// The upscaler made ahead: on its way, or here (`None` where its thread failed).
+enum Made {
+    Making(std::thread::JoinHandle<Result<ffx::Context, String>>),
+    Here(Option<Result<ffx::Context, String>>),
+}
+
+impl Warming {
+    /// Waits for it, if it is still on its way: which FSR runs is known from then on.
+    fn settle(&mut self) {
+        if let Made::Making(making) = std::mem::replace(&mut self.made, Made::Here(None)) {
+            self.made = Made::Here(making.join().ok());
+        }
+    }
+
+    /// It, waited for.
+    fn take(mut self) -> Option<Result<ffx::Context, String>> {
+        self.settle();
+        match self.made {
+            Made::Here(made) => made,
+            Made::Making(_) => None,
+        }
+    }
 }
 
 /// An upscaler at work: its backend, the images it takes and makes, and where it is in its
@@ -954,6 +978,11 @@ impl Upscale {
         // (MetalFX writes the picture's own format: what it writes is shown as it is, as the
         // picture's commands after it run apart from those before.)
         let out_format = if matches!(self.backend, Backend::MetalFx) { color_format } else { kit_format(color_format) };
+        // (Asked for on a card that has none, FSR 4 is FSR 3.1: known before anything is made for it, or
+        // all of it was made twice, a second and more at the start.)
+        if kit && let Some(warming) = &mut self.warming {
+            warming.settle();
+        }
         // (FSR 4's goes into an image of its own always: the steadying pass reads it, and what that
         // makes is copied over.)
         let steadied = kit && self.backend.network() && !self.steady_failed;
@@ -1073,9 +1102,9 @@ impl Upscale {
             }
             Backend::Fsr(ffx) => {
                 // The one made ahead, if it is for these sizes (else let go of).
-                let ahead = self.warming.take().and_then(|warming| match (warming.made.join(), warming.sizes == (input, output) && warming.hdr == hdr) {
-                    (Ok(Ok(context)), true) => Some(context),
-                    (Ok(Ok(context)), false) => {
+                let ahead = self.warming.take().and_then(|warming| match (warming.sizes == (input, output) && warming.hdr == hdr, warming.take()) {
+                    (true, Some(Ok(context))) => Some(context),
+                    (false, Some(Ok(context))) => {
                         ffx.destroy(context);
                         None
                     }
@@ -1136,7 +1165,7 @@ impl Upscale {
     /// ends before the first picture used it.
     pub(crate) fn let_go_of_warming(&mut self) {
         let Some(warming) = self.warming.take() else { return };
-        if let (Ok(Ok(context)), Backend::Fsr(ffx)) = (warming.made.join(), &self.backend) {
+        if let (Some(Ok(context)), Backend::Fsr(ffx)) = (warming.take(), &self.backend) {
             ffx.destroy(context);
         }
     }

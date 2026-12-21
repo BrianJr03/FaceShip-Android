@@ -167,6 +167,12 @@ impl Presenter {
         }
     }
 
+    /// What presents came to so far was of a swapchain that is let go of: it says nothing of the next (which
+    /// was made again at once for it).
+    pub(crate) fn forget_outcome(&self) {
+        lock(&self.shared.state).outcome = None;
+    }
+
     /// Development aid (the frame log): when pictures were presented since this was last asked.
     pub(crate) fn times(&self) -> Vec<Instant> {
         std::mem::take(lock(&self.shared.state).times.get_or_insert_default())

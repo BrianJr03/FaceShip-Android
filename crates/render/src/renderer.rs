@@ -30,7 +30,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-pub(crate) const FRAMES_IN_FLIGHT: usize = 2;
+/// Pictures recorded and not yet done by the graphics card, at most: each has its own buffers and
+/// descriptors. How many there are is [`Renderer::in_flight`].
+pub(crate) const FRAMES_IN_FLIGHT: usize = 3;
+/// And where the presenter does not show them: two are enough to keep the card busy with pictures that
+/// cost as much each.
+const FEWER_IN_FLIGHT: usize = 2;
 pub const EFB_WIDTH: u32 = 640;
 pub const EFB_HEIGHT: u32 = 528;
 /// The framebuffer lines the picture shows.
@@ -2747,6 +2752,13 @@ pub struct Renderer {
     pool: vk::CommandPool,
     frames: Vec<PerFrame>,
     current: usize,
+    /// How many pictures may be on their way at once: three where the presenter shows them at their
+    /// turns ([`crate::presenter`]). Of a game frame's pictures there one takes the card ten times as
+    /// long as the others, and the drawing thread three milliseconds and more: with two on their
+    /// way it could begin that one only when the last but one of the frame before was done, and the
+    /// card stood idle for the rest. (Cosmic Cove's pool: 90 pictures a second, or the game slowed to 56
+    /// frames; with three, 164 and 60.)
+    in_flight: usize,
     /// The render target drawn into: multisampled with `samples` above 1.
     efb_color: Image,
     efb_depth: Image,
@@ -4208,6 +4220,7 @@ impl Renderer {
         let mix_shown_lines = settings.line_blend || std::env::var("SB4_COPY_FILTER").as_deref() == Ok("console");
         let log = settings.frame_log.clone().map(FrameLog::new);
         let ahead = Arc::new(StagingAhead::new(gpu.host_buffer_maker(), if hd.is_some() { HD_UPLOAD_BUDGET as u64 } else { 0 }));
+        let in_flight = if gpu.presenter.is_some() { FRAMES_IN_FLIGHT } else { FEWER_IN_FLIGHT };
         let mut renderer = Renderer {
             gpu,
             alloc,
@@ -4280,6 +4293,7 @@ impl Renderer {
             pool,
             frames,
             current: 0,
+            in_flight,
             efb_color,
             efb_depth,
             scene_depth: None,
@@ -4982,7 +4996,7 @@ impl Renderer {
         // (Large enough for the interface drawn over the upscaled picture too: see `Split`.)
         let words = [Some(self.efb_extent()), self.picture_extent().filter(|_| self.motion_wanted())].into_iter().flatten().map(cover_words).max().unwrap_or(0);
         self.cover_words = words;
-        for _ in 0..FRAMES_IN_FLIGHT {
+        for _ in 0..self.in_flight {
             match self.gpu.create_arena(words, 4, vk::BufferUsageFlags::STORAGE_BUFFER) {
                 Ok(arena) => self.cover.push(arena),
                 Err(e) => {
@@ -6700,7 +6714,7 @@ impl Renderer {
         }
         let d = self.gpu.device.clone();
         let f = self.current;
-        self.current = (self.current + 1) % FRAMES_IN_FLIGHT;
+        self.current = (self.current + 1) % self.in_flight;
         self.overlay.poll(&self.gpu, &mut self.alloc, self.setup_cmd);
         self.collect_pipelines();
         // Another frame than the last one drawn (0 numbers none): its register blocks are its own.
@@ -7764,7 +7778,7 @@ impl Renderer {
         // were held up went on and off with XeSS and lost up to a third. Not with vsync, where
         // presenting waits for the screen as it should.
         let draining = Instant::now();
-        let before = (f + FRAMES_IN_FLIGHT - 1) % FRAMES_IN_FLIGHT;
+        let before = (f + self.in_flight - 1) % self.in_flight;
         let unsynced = self.swapchain.as_ref().is_some_and(|sc| matches!(sc.mode, vk::PresentModeKHR::MAILBOX | vk::PresentModeKHR::IMMEDIATE));
         // (At a picture size of its own, as for the headset, the upscaler is not used. And it is
         // NVIDIA's presenting that holds the thread up: on a Radeon RX 7900 XT the wait only costs.)

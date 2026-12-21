@@ -2319,6 +2319,10 @@ impl Gpu {
     /// Lets go of `s`, with the GPU done with it: its views and semaphores, and the swapchain
     /// itself unless another took it over (see [`Gpu::create_swapchain`]).
     pub fn destroy_swapchain(&self, mut s: Swapchain) {
+        if let Some(presenter) = self.presenter.as_ref().filter(|_| s.apart) {
+            presenter.drain();
+            presenter.forget_outcome();
+        }
         unsafe {
             for &sem in &s.rendered {
                 self.device.destroy_semaphore(sem, None);

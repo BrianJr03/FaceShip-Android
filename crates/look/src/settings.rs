@@ -353,9 +353,11 @@ pub fn upscaler_missing_note(upscaler: Upscaler) -> &'static str {
 /// ("AMD Radeon(TM) Graphics") and older Radeons are not among them; the card's driver has the last word, which
 /// FidelityFX gives once the game runs.
 pub fn may_run_fsr4(gpu: &str) -> bool {
+    // (Its number, of four figures: an RX 640 is an older card's name.)
     let after = |marker: &str| {
         let lower = gpu.to_ascii_lowercase();
-        lower.find(marker).and_then(|at| lower[at + marker.len()..].chars().next()).and_then(|c| c.to_digit(10))
+        let number: String = lower.find(marker).map(|at| lower[at + marker.len()..].chars().take_while(char::is_ascii_digit).collect())?;
+        (number.len() == 4).then(|| number.chars().next().and_then(|c| c.to_digit(10))).flatten()
     };
     let named = |names: &[&str]| names.iter().any(|name| gpu.to_ascii_lowercase().contains(name));
     let card = [" rx ", " pro w"].iter().any(|marker| after(marker).is_some_and(|first| first >= 6));
@@ -3342,6 +3344,7 @@ mod tests {
         assert!(!may_run_fsr4("NVIDIA GeForce RTX 5090") && !may_run_fsr4("AMD Radeon(TM) Graphics") && !may_run_fsr4("AMD Radeon RX 580"));
         assert!(may_run_fsr4("AMD Radeon RX 7900 XT") && may_run_fsr4("AMD Radeon RX 6600") && may_run_fsr4("AMD Radeon RX 9070 XT") && may_run_fsr4("AMD Radeon PRO W7800"));
         assert!(may_run_fsr4("AMD Radeon(TM) 890M Graphics") && may_run_fsr4("AMD Radeon(TM) 8060S Graphics") && !may_run_fsr4("AMD Radeon 780M Graphics"));
+        assert!(may_run_fsr4("AMD Radeon RX 6600M") && !may_run_fsr4("AMD Radeon RX 640") && !may_run_fsr4("AMD Radeon RX 5700 XT") && !may_run_fsr4("Radeon RX Vega"));
     }
 
     /// FSR 4 chosen where only FSR 3.1 runs: the frame generation row is FSR's, not "its kit is not there".
