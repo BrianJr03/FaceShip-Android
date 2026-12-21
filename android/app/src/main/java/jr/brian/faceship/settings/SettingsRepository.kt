@@ -4,6 +4,8 @@ import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
 import jr.brian.faceship.R
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 /**
  * Where the player dragged the ship on the top screen, as shares (0 to 1) of the room it can move
@@ -55,6 +57,10 @@ data class AppSettings(
     val theme: ThemeChoice = ThemeChoice.Observatory,
     /** Discover hides GameBanana mods whose files show no Riivolution mod. */
     val discoverRiivolutionOnly: Boolean = false,
+    /** The Galaxy theme draws the pictures taken from the game files; false keeps it to colors. */
+    val useGameArt: Boolean = true,
+    /** The home screen's "Try the Galaxy theme" banner was acted on or dismissed, so it stays away. */
+    val galaxyBannerDismissed: Boolean = false,
 )
 
 interface SettingsRepository {
@@ -75,4 +81,15 @@ interface SettingsRepository {
     suspend fun setTheme(choice: ThemeChoice): Result<Unit>
 
     suspend fun setDiscoverRiivolutionOnly(on: Boolean): Result<Unit>
+
+    /**
+     * The saved "Use game art" choice, then each change: whether the Galaxy theme draws its
+     * pictures (LocalFsThemeArt reads this) or keeps to its colors.
+     */
+    val useGameArt: Flow<Boolean>
+        get() = settings.map { it.useGameArt }.distinctUntilChanged()
+
+    suspend fun setUseGameArt(on: Boolean): Result<Unit>
+
+    suspend fun setGalaxyBannerDismissed(): Result<Unit>
 }

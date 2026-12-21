@@ -297,7 +297,7 @@ class HomeActivity : ComponentActivity() {
             tab = tab,
             onBackToLoadout = onBackToLoadout,
             loadout = {
-                LoadoutShowcaseRoute(mods = mods, safeMode = safeMode, deckShowing = deckShowing)
+                LoadoutShowcaseRoute(mods = mods, safeMode = safeMode, settings = settings, deckShowing = deckShowing)
             },
             discover = {
                 BrowseRoute(

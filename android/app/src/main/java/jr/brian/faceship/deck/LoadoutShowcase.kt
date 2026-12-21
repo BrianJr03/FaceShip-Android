@@ -31,6 +31,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import jr.brian.faceship.R
+import jr.brian.faceship.home.GalaxyTryItBanner
 import jr.brian.faceship.home.MessageBanner
 import jr.brian.faceship.home.ModItem
 import jr.brian.faceship.home.ModsIntent
@@ -45,6 +46,8 @@ import jr.brian.faceship.safemode.SafeModeIntent
 import jr.brian.faceship.safemode.SafeModeUiState
 import jr.brian.faceship.safemode.SafeModeViewModel
 import jr.brian.faceship.safemode.crashSuggestion
+import jr.brian.faceship.settings.SettingsIntent
+import jr.brian.faceship.settings.SettingsViewModel
 import jr.brian.faceship.ui.components.NebulaBackground
 import jr.brian.faceship.ui.focus.FocusRoom
 import jr.brian.faceship.ui.focus.FocusTop
@@ -59,19 +62,25 @@ import jr.brian.faceship.ui.theme.FsTheme
 private const val KEY_HEADER = "header"
 private const val KEY_HERO = "hero"
 private const val KEY_MESSAGE = "message"
+private const val KEY_GALAXY = "galaxy"
 private const val KEY_FILMSTRIP = "filmstrip"
 private const val KEY_HINT = "hint"
 
-/** The top screen's Loadout wired to [mods] and [safeMode]; HomeEffects must be composed too. */
+/**
+ * The top screen's Loadout wired to [mods], [safeMode] and [settings] (the Galaxy banner shows
+ * once setup is complete); HomeEffects must be composed too.
+ */
 @Composable
 fun LoadoutShowcaseRoute(
     mods: ModsViewModel,
     safeMode: SafeModeViewModel,
+    settings: SettingsViewModel,
     deckShowing: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val state by mods.state.collectAsStateWithLifecycle()
     val safeModeState by safeMode.state.collectAsStateWithLifecycle()
+    val settingsState by settings.state.collectAsStateWithLifecycle()
     LoadoutShowcase(
         state = state,
         onIntent = mods::onIntent,
@@ -79,6 +88,8 @@ fun LoadoutShowcaseRoute(
         modifier = modifier,
         safeMode = safeModeState,
         onSafeModeIntent = safeMode::onIntent,
+        galaxyBanner = !state.loading && state.gameFilesPresent && settingsState.offersGalaxy,
+        onGalaxyIntent = settings::onIntent,
     )
 }
 
@@ -89,6 +100,7 @@ fun LoadoutShowcaseRoute(
  * are missing; the message banner, then the filmstrip of your mods and the button hints. X toggles the showcased mod and
  * Y picks it up to reorder ([LoadoutKeys]). Import and Discover live on the deck, on the bottom
  * screen or ([deckShowing] false) the rail beside this, so the button hints say how to reach it.
+ * [galaxyBanner] offers the Galaxy theme under the message, through [onGalaxyIntent].
  */
 @Composable
 fun LoadoutShowcase(
@@ -98,9 +110,12 @@ fun LoadoutShowcase(
     modifier: Modifier = Modifier,
     safeMode: SafeModeUiState = SafeModeUiState(),
     onSafeModeIntent: (SafeModeIntent) -> Unit = {},
+    galaxyBanner: Boolean = false,
+    onGalaxyIntent: (SettingsIntent) -> Unit = {},
 ) {
     // Play, or Check again while Play is off: where focus starts and returns.
     val primary = remember { FocusRequester() }
+    GalaxyBannerFocus(shown = galaxyBanner, primary = primary)
     val listState = rememberLazyListState()
     val currentState by rememberUpdatedState(state)
     val currentOnIntent by rememberUpdatedState(onIntent)
@@ -181,6 +196,14 @@ fun LoadoutShowcase(
                     MessageBanner(message = message, onIntent = onIntent)
                 }
             }
+            if (galaxyBanner) {
+                item(key = KEY_GALAXY) {
+                    GalaxyTryItBanner(
+                        onTry = { onGalaxyIntent(SettingsIntent.TryGalaxy) },
+                        onDismiss = { onGalaxyIntent(SettingsIntent.DismissGalaxyBanner) },
+                    )
+                }
+            }
             if (state.mods.isNotEmpty()) {
                 item(key = KEY_FILMSTRIP) {
                     CompositionLocalProvider(LocalFocusRoom provides filmstripRoom) {
@@ -242,6 +265,19 @@ private fun LoadoutFocusEffects(state: ModsUiState, primary: FocusRequester, lis
     }
 }
 
+/** Its buttons take the banner away with them, so focus goes back to [primary] once it's gone. */
+@Composable
+private fun GalaxyBannerFocus(shown: Boolean, primary: FocusRequester) {
+    var wasShown by remember { mutableStateOf(shown) }
+    LaunchedEffect(shown) {
+        if (wasShown && !shown) {
+            withFrameNanos { }
+            runCatching { primary.requestFocus() }
+        }
+        wasShown = shown
+    }
+}
+
 @Composable
 private fun previewLoadout(carrying: Boolean = false): ModsUiState {
     val name = stringResource(R.string.preview_mod_name)
@@ -261,7 +297,7 @@ private fun previewLoadout(carrying: Boolean = false): ModsUiState {
 @Composable
 private fun LoadoutShowcasePreview() {
     FsTheme {
-        LoadoutShowcase(state = previewLoadout(), onIntent = {}, deckShowing = true)
+        LoadoutShowcase(state = previewLoadout(), onIntent = {}, deckShowing = true, galaxyBanner = true)
     }
 }
 

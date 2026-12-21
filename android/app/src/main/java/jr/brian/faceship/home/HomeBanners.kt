@@ -87,6 +87,23 @@ private fun installedText(mods: List<String>): String =
         pluralStringResource(R.plurals.mods_installed_many, mods.size, mods.size)
     }
 
+/**
+ * Offers the Galaxy theme once setup is done: Try it picks it, No thanks keeps the current theme;
+ * either way it doesn't come back. It leaves focus on Play, so it never gets in the way.
+ */
+@Composable
+fun GalaxyTryItBanner(onTry: () -> Unit, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
+    MessageBannerContent(
+        tone = StatusTone.Info,
+        title = stringResource(R.string.galaxy_banner_title),
+        text = stringResource(R.string.galaxy_banner_message),
+        primary = stringResource(R.string.galaxy_banner_try) to onTry,
+        secondary = stringResource(R.string.galaxy_banner_dismiss) to onDismiss,
+        modifier = modifier,
+        takeFocus = false,
+    )
+}
+
 @Composable
 private fun ErrorBanner(text: String, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
     MessageBannerContent(
@@ -107,9 +124,10 @@ private fun MessageBannerContent(
     primary: Pair<String, () -> Unit>,
     secondary: Pair<String, () -> Unit>?,
     modifier: Modifier = Modifier,
+    takeFocus: Boolean = true,
 ) {
     val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focus.requestFocus() }
+    LaunchedEffect(Unit) { if (takeFocus) focus.requestFocus() }
     StatusBanner(
         tone = tone,
         title = title,
@@ -149,6 +167,7 @@ private fun HomeBannersPreview() {
         ) {
             MessageBanner(message = HomeMessage.Installed(listOf(stringResource(R.string.preview_mod_name))), onIntent = {})
             MessageBanner(message = HomeMessage.ImportFailed(stringResource(R.string.preview_mod_error)), onIntent = {})
+            GalaxyTryItBanner(onTry = {}, onDismiss = {})
         }
     }
 }

@@ -27,7 +27,7 @@ private val ARCHIVE_TYPES = arrayOf(
 /**
  * The home screen's effects, for the activity's top level so they run whichever tab shows: reloads
  * and looks for a crash on every resume (such as back from the game) and whenever [refreshKey]
- * changes, watches for game files arriving while started, opens the file picker, and sends every Play through [safeMode], which records the launch.
+ * changes, checks the Galaxy theme's art on every resume, watches for game files arriving while started, opens the file picker, and sends every Play through [safeMode], which records the launch.
  * After an import that made mods, [onImported] (the deck goes to Loadout, where the new mod shows).
  */
 @Composable
@@ -43,6 +43,10 @@ fun HomeEffects(
     LifecycleResumeEffect(viewModel, refreshKey) {
         viewModel.onIntent(ModsIntent.Refresh)
         safeMode.onIntent(SafeModeIntent.Check)
+        onPauseOrDispose { }
+    }
+    LifecycleResumeEffect(viewModel) {
+        viewModel.onIntent(ModsIntent.Resumed)
         onPauseOrDispose { }
     }
     LifecycleStartEffect(viewModel) {

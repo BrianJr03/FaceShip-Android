@@ -15,16 +15,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import jr.brian.faceship.R
+import jr.brian.faceship.themeart.ThemeArtState
 import jr.brian.faceship.ui.components.FsCard
 import jr.brian.faceship.ui.components.FsFocusRow
 import jr.brian.faceship.ui.components.FsRowText
@@ -34,17 +38,16 @@ import jr.brian.faceship.ui.theme.FsTheme
 import jr.brian.faceship.ui.theme.fsColorsFor
 
 /**
- * One row per theme, each with a swatch of its ground, panel and accent; "In use" marks [current].
- * A press applies the theme at once on both screens. A theme [canChoose] turns down stays listed,
- * dimmed, and says what it needs instead of its description.
+ * One row per theme, each with a swatch of its ground, panel and accent; "In use" marks the
+ * current one. A press applies the theme at once on both screens. A theme the state can't choose
+ * yet stays listed, dimmed, and says what it needs instead of its description. Under Galaxy, its
+ * art: how a build is going, then rebuild, clear and "Use game art" ([ThemeArtRows]).
  */
 @Composable
-internal fun ColumnScope.ThemeRows(
-    current: ThemeChoice,
-    canChoose: (ThemeChoice) -> Boolean,
-    onIntent: (SettingsIntent) -> Unit,
-) {
+internal fun ColumnScope.ThemeRows(state: SettingsUiState, onIntent: (SettingsIntent) -> Unit) {
     val systemDark = isSystemInDarkTheme()
+    val current = state.theme
+    val galaxyRow = remember { FocusRequester() }
     Text(
         text = stringResource(R.string.settings_theme_title),
         style = FsTheme.typography.label,
@@ -56,21 +59,30 @@ internal fun ColumnScope.ThemeRows(
             theme = theme,
             palette = fsColorsFor(theme, systemDark),
             inUse = theme == current,
-            enabled = theme == current || canChoose(theme),
+            enabled = theme == current || state.canChoose(theme),
             onClick = { onIntent(SettingsIntent.SetTheme(theme)) },
+            modifier = if (theme == ThemeChoice.Galaxy) Modifier.focusRequester(galaxyRow) else Modifier,
         )
+        if (theme == ThemeChoice.Galaxy) ThemeArtRows(state = state, onIntent = onIntent, galaxyRow = galaxyRow)
     }
     Spacer(Modifier.height(FsTheme.spacing.sm))
 }
 
 @Composable
-private fun ThemeRow(theme: ThemeChoice, palette: FsColors, inUse: Boolean, enabled: Boolean, onClick: () -> Unit) {
+private fun ThemeRow(
+    theme: ThemeChoice,
+    palette: FsColors,
+    inUse: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     FsFocusRow(
         onClick = onClick,
         selected = inUse,
         role = Role.RadioButton,
         enabled = enabled,
-        modifier = Modifier.semantics { selected = inUse },
+        modifier = modifier.semantics { selected = inUse },
     ) {
         ThemeSwatch(
             palette = palette,
@@ -145,7 +157,7 @@ private fun ThemeSwatch(palette: FsColors, starGlyph: Boolean, modifier: Modifie
 private fun ThemeRowsPreview() {
     FsTheme {
         FsCard(modifier = Modifier.background(FsTheme.colors.background).padding(FsTheme.spacing.xl)) {
-            ThemeRows(current = ThemeChoice.Observatory, canChoose = { !it.needsGameFiles }, onIntent = {})
+            ThemeRows(state = SettingsUiState(theme = ThemeChoice.Observatory), onIntent = {})
         }
     }
 }
@@ -155,7 +167,7 @@ private fun ThemeRowsPreview() {
 private fun ThemeRowsOledPreview() {
     FsTheme(theme = ThemeChoice.Oled) {
         FsCard(modifier = Modifier.background(FsTheme.colors.background).padding(FsTheme.spacing.xl)) {
-            ThemeRows(current = ThemeChoice.Oled, canChoose = { true }, onIntent = {})
+            ThemeRows(state = SettingsUiState(theme = ThemeChoice.Oled, files = previewGameFiles()), onIntent = {})
         }
     }
 }
@@ -165,7 +177,14 @@ private fun ThemeRowsOledPreview() {
 private fun ThemeRowsGalaxyPreview() {
     FsTheme(theme = ThemeChoice.Galaxy) {
         FsCard(modifier = Modifier.background(FsTheme.colors.background).padding(FsTheme.spacing.xl)) {
-            ThemeRows(current = ThemeChoice.Galaxy, canChoose = { true }, onIntent = {})
+            ThemeRows(
+                state = SettingsUiState(
+                    theme = ThemeChoice.Galaxy,
+                    files = previewGameFiles(),
+                    themeArt = ThemeArtState.Building(PREVIEW_ART_PROGRESS),
+                ),
+                onIntent = {},
+            )
         }
     }
 }

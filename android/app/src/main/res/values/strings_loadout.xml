@@ -14,4 +14,9 @@
     <string name="loadout_drag_handle">Drag %1$s to change its load order</string>
     <string name="loadout_select_row">Show %1$s on the top screen</string>
     <string name="loadout_toggle">Turn %1$s on or off</string>
+    <!-- Shown once on the home screen after setup, while another theme is in use. -->
+    <string name="galaxy_banner_title">New: a Galaxy theme made from your game files</string>
+    <string name="galaxy_banner_message">Its colors and pictures come from your own copy of the game, right on this device.</string>
+    <string name="galaxy_banner_try">Try it</string>
+    <string name="galaxy_banner_dismiss">No thanks</string>
 </resources>

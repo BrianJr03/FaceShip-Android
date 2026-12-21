@@ -56,6 +56,9 @@ internal class ThemeArtStore(private val home: File) {
         if (dir.parentFile == root && dir != manifest()?.let(::currentDir)) dir.deleteRecursively()
     }
 
+    /** The bytes every build takes, of every cache layout. */
+    fun bytes(): Long = home.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+
     /** Deletes every build, of every cache layout. */
     fun clear() {
         home.deleteRecursively()

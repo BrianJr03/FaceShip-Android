@@ -21,6 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.res.stringResource
@@ -33,6 +34,7 @@ import jr.brian.faceship.settings.SettingsIntent
 import jr.brian.faceship.settings.SettingsList
 import jr.brian.faceship.settings.SettingsStartFocus
 import jr.brian.faceship.settings.SettingsUiState
+import jr.brian.faceship.settings.ThemeArtReadySnackbar
 import jr.brian.faceship.ui.components.LocalShowcaseGround
 import jr.brian.faceship.ui.components.NebulaBackground
 import jr.brian.faceship.ui.focus.listEndMargin
@@ -73,7 +75,7 @@ fun TopShowcase(
  * on the "Use the second screen" switch when flipping it just swapped the layout (two screens and
  * the rail each compose their own showcase), so the gamepad stays where it was. No planet here:
  * the rows run the full width under it. It opens the share sheet for [effects], whichever screen
- * asked.
+ * asked, and says "Galaxy theme ready." when a build the player started ends with art.
  */
 @Composable
 fun SettingsShowcase(
@@ -128,6 +130,13 @@ fun SettingsShowcase(
                 modifier = Modifier.fillMaxWidth(),
             )
         }
+        ThemeArtReadySnackbar(
+            readyCount = state.themeArtReadyCount,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(FsTheme.spacing.xl),
+        )
     }
 }
 

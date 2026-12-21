@@ -45,6 +45,19 @@ interface ThemeArtRepository {
 
     /** Deletes the saved art. */
     fun clear()
+
+    /** How much room the saved art takes, in bytes; 0 with none. */
+    suspend fun savedBytes(): Long
+
+    /** No art and nothing built, for screens and tests that don't use it. */
+    object None : ThemeArtRepository {
+        override val state: StateFlow<ThemeArtState> = MutableStateFlow(ThemeArtState.None)
+        override fun refresh() = Unit
+        override fun build() = Unit
+        override fun cancel() = Unit
+        override fun clear() = Unit
+        override suspend fun savedBytes(): Long = 0L
+    }
 }
 
 @Singleton
@@ -111,6 +124,8 @@ class DeviceThemeArtRepository internal constructor(
             _state.value = ThemeArtState.None
         }
     }
+
+    override suspend fun savedBytes(): Long = files { store.bytes() }
 
     private suspend fun showSaved(): ThemeArtStore.Saved? {
         val saved = files { store.load() }

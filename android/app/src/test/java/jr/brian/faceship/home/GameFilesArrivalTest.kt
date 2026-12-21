@@ -5,6 +5,7 @@ import jr.brian.faceship.settings.FakeGameDataRepository
 import jr.brian.faceship.settings.FolderContents
 import jr.brian.faceship.settings.GameFilesSnapshot
 import jr.brian.faceship.settings.GameFolder
+import jr.brian.faceship.themeart.FakeThemeArtRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -42,8 +43,10 @@ class GameFilesArrivalTest {
     @After
     fun tearDown() = Dispatchers.resetMain()
 
+    private val themeArt = FakeThemeArtRepository()
+
     private fun TestScope.watching(saved: SavedStateHandle = SavedStateHandle()): ModsViewModel =
-        ModsViewModel(FakeModRepository(), gameData, FakeSafeModeStore(), saved).also {
+        ModsViewModel(FakeModRepository(), gameData, FakeSafeModeStore(), saved, themeArt = themeArt).also {
             it.onIntent(ModsIntent.Refresh)
             it.onIntent(ModsIntent.WatchGameFiles(on = true))
             runCurrent()
@@ -71,6 +74,7 @@ class GameFilesArrivalTest {
         runCurrent()
         assertTrue(vm.state.value.gameFilesPresent)
         assertTrue(vm.state.value.canPlay)
+        assertEquals("theme art checked against the new files", 1, themeArt.refreshes)
 
         val asked = gameData.gameFilesAsked.size
         advanceTimeBy(GAME_FILES_SETTLE_MILLIS * 4)
@@ -121,5 +125,18 @@ class GameFilesArrivalTest {
 
     private fun withGameFiles(present: Boolean) = FakeGameDataRepository.status().let {
         it.copy(gameFiles = it.gameFiles.copy(present = present))
+    }
+
+    @Test
+    fun `coming back to the home screen checks the theme art`() = runTest(dispatcher) {
+        val vm = watching()
+        assertEquals(0, themeArt.refreshes)
+
+        vm.onIntent(ModsIntent.Resumed)
+        assertEquals(1, themeArt.refreshes)
+        vm.onIntent(ModsIntent.Refresh)
+        runCurrent()
+        assertEquals("a tab change doesn't", 1, themeArt.refreshes)
+        vm.onIntent(ModsIntent.WatchGameFiles(on = false))
     }
 }

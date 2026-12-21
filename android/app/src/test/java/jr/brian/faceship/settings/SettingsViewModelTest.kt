@@ -1,5 +1,6 @@
 package jr.brian.faceship.settings
 
+import jr.brian.faceship.themeart.FakeThemeArtRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
@@ -22,7 +23,9 @@ class SettingsViewModelTest {
     private val prefs = FakeSharedPreferences()
     private val gameData = FakeGameDataRepository()
 
-    private fun viewModel() = SettingsViewModel(PrefsSettingsRepository(lazyOf(prefs), dispatcher), gameData)
+    private val themeArt = FakeThemeArtRepository()
+
+    private fun viewModel() = SettingsViewModel(PrefsSettingsRepository(lazyOf(prefs), dispatcher), gameData, themeArt)
 
     @Before
     fun setUp() = Dispatchers.setMain(dispatcher)

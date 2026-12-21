@@ -21,6 +21,25 @@
     <string name="settings_theme_galaxy_description">Violet void, teal nebulas and star gold, always dark</string>
     <!-- A theme that can't be chosen until the game's files are in place. -->
     <string name="settings_theme_needs_game_files">Needs your game files. Finish setup first.</string>
+    <!-- The Galaxy theme's pictures, taken from the player's own game files on this device. -->
+    <string name="settings_theme_art_building">Getting art from your game files… %1$d%%</string>
+    <string name="settings_theme_art_cancel">Cancel</string>
+    <string name="settings_theme_art_retry">Retry</string>
+    <string name="settings_theme_art_ready">Galaxy theme ready.</string>
+    <string name="settings_theme_art_partial">Some art could not be found. Using colors instead.</string>
+    <string name="settings_theme_art_no_game_files">Couldn\'t get the art: your game files weren\'t found. Using colors instead.</string>
+    <string name="settings_theme_art_nothing_found">No art was found in your game files. Using colors instead.</string>
+    <string name="settings_theme_art_not_saved">Couldn\'t save the art. Free up some space, then retry. Using colors instead.</string>
+    <string name="settings_theme_art_rebuild_title">Rebuild theme art</string>
+    <string name="settings_theme_art_rebuild_description">Gets the pictures from your game files again</string>
+    <string name="settings_theme_art_build_title">Get theme art</string>
+    <string name="settings_theme_art_build_description">Takes the Galaxy theme\'s pictures from your game files</string>
+    <string name="settings_theme_art_clear_title">Clear theme art</string>
+    <string name="settings_theme_art_clear_description">Deletes the saved pictures. Your game files stay as they are</string>
+    <string name="settings_theme_art_clear_confirm_title">Press again to clear %1$s of theme art</string>
+    <string name="settings_theme_art_clear_confirm_description">The Galaxy theme keeps its colors, and you can get the art again any time</string>
+    <string name="settings_use_game_art_title">Use game art</string>
+    <string name="settings_use_game_art_description">Pictures from your game files on the Galaxy theme. Off keeps it to colors</string>
     <string name="settings_animate_stars_title">Animate background stars</string>
     <string name="settings_animate_stars_description">Stars twinkle and slowly drift behind every screen</string>
     <string name="settings_animate_stars_reduced">Stars stay still while system animations are off</string>

@@ -7,6 +7,8 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import jr.brian.faceship.R
+import jr.brian.faceship.themeart.ThemeArtRepository
+import jr.brian.faceship.themeart.ThemeArtState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -15,6 +17,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
@@ -49,12 +52,28 @@ data class SettingsUiState(
      * showcase spends it, not the one it replaces going away.
      */
     val refocusScreenSwitch: Boolean = false,
+    /** The saved settings were read; until then the values above are defaults. */
+    val loaded: Boolean = false,
+    /** The Galaxy theme's pictures: none, building, ready or why the last build stopped. */
+    val themeArt: ThemeArtState = ThemeArtState.None,
+    val useGameArt: Boolean = AppSettings().useGameArt,
+    val galaxyBannerDismissed: Boolean = AppSettings().galaxyBannerDismissed,
+    /** Clear theme art was pressed once: the bytes it would free. A second press clears. */
+    val confirmClearArt: Long? = null,
+    /** Goes up each time a build the player watched ends with art; each new one is announced once. */
+    val themeArtReadyCount: Int = 0,
 ) {
     /** The game's files were found the last time they were looked at. */
     val gameFilesPresent: Boolean get() = files?.gameFiles?.present == true
 
     /** [theme] can be picked now; one that needs the game's files waits for them. */
     fun canChoose(theme: ThemeChoice): Boolean = !theme.needsGameFiles || gameFilesPresent
+
+    /** The Galaxy theme's art rows (rebuild, clear, "Use game art") show under it. */
+    val showsThemeArtRows: Boolean get() = theme == ThemeChoice.Galaxy || themeArt is ThemeArtState.Ready
+
+    /** The home screen may offer the Galaxy theme, once its setup is complete. */
+    val offersGalaxy: Boolean get() = loaded && theme != ThemeChoice.Galaxy && !galaxyBannerDismissed
 
     /** Where a top-screen Settings that appears now puts gamepad focus first. */
     val startFocus: SettingsStartFocus
@@ -80,7 +99,25 @@ sealed interface SettingsIntent {
 
     data class SetUseSecondScreen(val on: Boolean) : SettingsIntent
 
+    /** Applies the theme at once; Galaxy also builds its art when there is none yet. */
     data class SetTheme(val choice: ThemeChoice) : SettingsIntent
+
+    /** Builds the Galaxy theme's art again (Rebuild, or Retry after a failure). */
+    data object BuildThemeArt : SettingsIntent
+
+    /** Stops the art build; the art from before (or none) stays. */
+    data object CancelThemeArt : SettingsIntent
+
+    /** The first press asks to confirm, with the room it frees; the second deletes the art. */
+    data object ClearThemeArt : SettingsIntent
+
+    data class SetUseGameArt(val on: Boolean) : SettingsIntent
+
+    /** The home screen's banner: picks Galaxy, and the banner doesn't come back. */
+    data object TryGalaxy : SettingsIntent
+
+    /** The home screen's banner was dismissed for good. */
+    data object DismissGalaxyBanner : SettingsIntent
 
     /**
      * The top-screen Settings that started with [SettingsUiState.refocusScreenSwitch] put focus
@@ -110,6 +147,8 @@ private data class FilesState(
     val notice: SettingsNotice? = null,
     val hasSecondScreen: Boolean = false,
     val refocusScreenSwitch: Boolean = false,
+    val confirmClearArt: Long? = null,
+    val themeArtReadyCount: Int = 0,
 )
 
 /**
@@ -120,11 +159,15 @@ private data class FilesState(
 class SettingsViewModel @Inject constructor(
     private val repository: SettingsRepository,
     private val gameData: GameDataRepository,
+    private val themeArt: ThemeArtRepository,
 ) : ViewModel() {
 
     private val filesState = MutableStateFlow(FilesState())
     private val effectChannel = Channel<SettingsEffect>(Channel.BUFFERED)
     private var refreshing: Job? = null
+
+    /** Cancel was pressed, so the build ending on the old art isn't announced as ready. */
+    private var artCanceled = false
 
     val effects: Flow<SettingsEffect> = effectChannel.receiveAsFlow()
 
@@ -134,7 +177,7 @@ class SettingsViewModel @Inject constructor(
     /** The saved theme, then each change; no default before the first read. */
     val theme: Flow<ThemeChoice> = repository.settings.map { it.theme }.distinctUntilChanged()
 
-    val state: StateFlow<SettingsUiState> = combine(repository.settings, filesState) { settings, files ->
+    val state: StateFlow<SettingsUiState> = combine(repository.settings, filesState, themeArt.state) { settings, files, art ->
         SettingsUiState(
             animateStars = settings.animateStars,
             shipPosition = settings.shipPosition,
@@ -148,15 +191,23 @@ class SettingsViewModel @Inject constructor(
             confirmDelete = files.confirmDelete,
             notice = files.notice,
             refocusScreenSwitch = files.refocusScreenSwitch,
+            loaded = true,
+            themeArt = art,
+            useGameArt = settings.useGameArt,
+            galaxyBannerDismissed = settings.galaxyBannerDismissed,
+            confirmClearArt = files.confirmClearArt,
+            themeArtReadyCount = files.themeArtReadyCount,
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, SettingsUiState())
 
     init {
         refresh()
+        viewModelScope.launch { announceReadyArt() }
     }
 
     fun onIntent(intent: SettingsIntent) {
         if (!intent.keepsDeleteConfirmation()) filesState.update { it.copy(confirmDelete = null) }
+        if (!intent.keepsClearArtConfirmation()) filesState.update { it.copy(confirmClearArt = null) }
         when (intent) {
             // A failed save leaves the switch where it was, which is the feedback.
             is SettingsIntent.SetAnimateStars -> viewModelScope.launch { repository.setAnimateStars(intent.on) }
@@ -167,9 +218,31 @@ class SettingsViewModel @Inject constructor(
             is SettingsIntent.SetShipSize -> viewModelScope.launch { repository.setShipSize(intent.size) }
             SettingsIntent.Refresh -> refresh()
             is SettingsIntent.SetDriver -> viewModelScope.launch { repository.setDriver(intent.choice) }
-            is SettingsIntent.SetTheme -> if (state.value.canChoose(intent.choice)) {
-                viewModelScope.launch { repository.setTheme(intent.choice) }
+            is SettingsIntent.SetTheme -> when {
+                !canChoose(intent.choice) -> Unit
+                intent.choice == ThemeChoice.Galaxy -> viewModelScope.launch { pickGalaxy() }
+                else -> viewModelScope.launch { repository.setTheme(intent.choice) }
             }
+            SettingsIntent.BuildThemeArt -> themeArt.build()
+            SettingsIntent.CancelThemeArt -> if (themeArt.state.value is ThemeArtState.Building) {
+                artCanceled = true
+                themeArt.cancel()
+            }
+            SettingsIntent.ClearThemeArt -> clearArt()
+            is SettingsIntent.SetUseGameArt -> viewModelScope.launch {
+                repository.setUseGameArt(intent.on).onSuccess {
+                    if (intent.on && state.value.theme == ThemeChoice.Galaxy && themeArt.state.value == ThemeArtState.None) {
+                        themeArt.build()
+                    }
+                }
+            }
+            SettingsIntent.TryGalaxy -> viewModelScope.launch {
+                repository.setGalaxyBannerDismissed()
+                // Home may have seen the game files arrive before this screen looked.
+                if (!canChoose(ThemeChoice.Galaxy)) load()
+                if (canChoose(ThemeChoice.Galaxy)) pickGalaxy()
+            }
+            SettingsIntent.DismissGalaxyBanner -> viewModelScope.launch { repository.setGalaxyBannerDismissed() }
             is SettingsIntent.SetUseSecondScreen -> {
                 filesState.update { it.copy(refocusScreenSwitch = true) }
                 viewModelScope.launch {
@@ -186,10 +259,50 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    private fun SettingsIntent.keepsDeleteConfirmation(): Boolean =
-        this is SettingsIntent.DeleteCrashReport ||
-            this is SettingsIntent.SecondScreenPresent ||
-            this == SettingsIntent.ScreenSwitchRefocusDone
+    private fun SettingsIntent.keepsDeleteConfirmation(): Boolean = this is SettingsIntent.DeleteCrashReport || passive()
+
+    private fun SettingsIntent.keepsClearArtConfirmation(): Boolean = this == SettingsIntent.ClearThemeArt || passive()
+
+    /** Intents the player didn't press, which leave a pending confirmation alone. */
+    private fun SettingsIntent.passive(): Boolean =
+        this is SettingsIntent.SecondScreenPresent || this == SettingsIntent.ScreenSwitchRefocusDone
+
+    /** Read from what this view model holds, so it is current inside a coroutine too. */
+    private fun canChoose(theme: ThemeChoice): Boolean =
+        !theme.needsGameFiles || filesState.value.files?.gameFiles?.present == true
+
+    /** The palette applies at once; the art is built when there is none yet and game art is on. */
+    private suspend fun pickGalaxy() {
+        repository.setTheme(ThemeChoice.Galaxy).onSuccess {
+            val art = themeArt.state.value
+            val useGameArt = repository.settings.first().useGameArt
+            if (useGameArt && art !is ThemeArtState.Ready && art !is ThemeArtState.Building) themeArt.build()
+        }
+    }
+
+    private fun clearArt() {
+        if (filesState.value.confirmClearArt == null) {
+            viewModelScope.launch {
+                val bytes = themeArt.savedBytes()
+                filesState.update { it.copy(confirmClearArt = bytes) }
+            }
+            return
+        }
+        filesState.update { it.copy(confirmClearArt = null) }
+        themeArt.clear()
+    }
+
+    /** Counts each watched build that ends with art; a silent rebuild never shows Building. */
+    private suspend fun announceReadyArt() {
+        var previous: ThemeArtState? = null
+        themeArt.state.collect { now ->
+            if (previous is ThemeArtState.Building && now is ThemeArtState.Ready && !artCanceled) {
+                filesState.update { it.copy(themeArtReadyCount = it.themeArtReadyCount + 1) }
+            }
+            if (now !is ThemeArtState.Building) artCanceled = false
+            previous = now
+        }
+    }
 
     /** Both screens ask as the tab shows; one look at a time is enough. */
     private fun refresh() {

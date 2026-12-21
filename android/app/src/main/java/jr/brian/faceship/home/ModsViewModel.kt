@@ -10,6 +10,7 @@ import jr.brian.faceship.mods.CoverRepository
 import jr.brian.faceship.mods.ModRepository
 import jr.brian.faceship.safemode.SafeModeStore
 import jr.brian.faceship.settings.GameDataRepository
+import jr.brian.faceship.themeart.ThemeArtRepository
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -34,6 +35,7 @@ class ModsViewModel @Inject constructor(
     private val safeMode: SafeModeStore,
     saved: SavedStateHandle = SavedStateHandle(),
     private val covers: CoverRepository = CoverRepository.None,
+    private val themeArt: ThemeArtRepository = ThemeArtRepository.None,
 ) : ViewModel() {
 
     private val fakeNoGameFiles = BuildConfig.DEV_EXTRAS && saved.get<Boolean>(EXTRA_FAKE_NO_GAME_FILES) == true
@@ -64,6 +66,8 @@ class ModsViewModel @Inject constructor(
     fun onIntent(intent: ModsIntent) {
         when (intent) {
             ModsIntent.Refresh -> refresh()
+            // The game files may have changed while away (a new dump, say): saved art follows them.
+            ModsIntent.Resumed -> themeArt.refresh()
             is ModsIntent.WatchGameFiles -> {
                 watchingGameFiles = intent.on
                 updateGameFilesWatch()
@@ -136,6 +140,7 @@ class ModsViewModel @Inject constructor(
                 },
             )
             refresh()
+            themeArt.refresh()
         }
     }
 

@@ -44,4 +44,10 @@ object ThemeSetting {
             context.getSharedPreferences(PrefsSettingsRepository.PREFS, Context.MODE_PRIVATE)
                 .getString(PrefsSettingsRepository.KEY_THEME, null),
         )
+
+    /** The saved "Use game art" choice, for the `:game` process's screens. */
+    @JvmStatic
+    fun useGameArt(context: Context): Boolean =
+        context.getSharedPreferences(PrefsSettingsRepository.PREFS, Context.MODE_PRIVATE)
+            .getBoolean(PrefsSettingsRepository.KEY_USE_GAME_ART, AppSettings().useGameArt)
 }

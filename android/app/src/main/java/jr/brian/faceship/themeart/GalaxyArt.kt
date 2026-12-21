@@ -5,11 +5,8 @@ import java.io.File
 import jr.brian.faceship.settings.AppSettings
 import jr.brian.faceship.settings.ThemeChoice
 
-/**
- * The player's "Use game art" switch. The one place the screens read it: on until the setting
- * exists, then [settings]'s value.
- */
-fun useGameArt(@Suppress("UNUSED_PARAMETER") settings: AppSettings): Boolean = true
+/** The player's "Use game art" switch: the one place the screens read it. */
+fun useGameArt(settings: AppSettings): Boolean = settings.useGameArt
 
 /** The art the screens draw: built art, in Galaxy, with the switch on; null shows the fallbacks. */
 fun themeArtFor(theme: ThemeChoice, useGameArt: Boolean, state: ThemeArtState): ThemeArt? =
