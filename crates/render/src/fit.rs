@@ -13,22 +13,23 @@
 use std::time::{Duration, Instant};
 
 /// A game frame's pictures fit while they take no more than this share of the time between two.
-const FITS: f32 = 0.97;
+const FITS: f32 = 0.96;
 /// They are given up after this many game frames in a row over it (half a second)…
 const OVER_FOR: u32 = 30;
 /// …or sooner where they take this much of it: the game itself slows then.
-const FAR_OVER: f32 = 1.08;
+const FAR_OVER: f32 = 1.03;
 const FAR_OVER_FOR: u32 = 8;
 /// Traced pictures timed after a change before the count is judged: until then the average has
 /// the costs of the count before in it, and the card its clock.
-const SETTLED: u32 = 24;
+const SETTLED: u32 = 16;
 /// The least and the most time before one more is tried again: twice as long after each try that
 /// did not hold.
 const LEAST_WAIT: Duration = Duration::from_secs(4);
 const MOST_WAIT: Duration = Duration::from_secs(64);
-/// It is tried without the wait where a traced picture costs this much less than when it was given up:
-/// a lighter view.
-const LIGHTER: f32 = 0.9;
+/// It is tried without the wait, but not in its first second and a half, where a traced picture costs
+/// this much less than when it was given up: a lighter view.
+const LIGHTER: f32 = 0.88;
+const LIGHTER_AFTER: Duration = Duration::from_millis(1500);
 /// Not tried where the pictures would take more than this many times the time there is, more
 /// than a lowered clock makes of them.
 const NO_USE: f32 = 2.2;
@@ -41,6 +42,7 @@ pub(crate) struct UnderLoad {
     more_from: Option<Instant>,
     wait: Duration,
     added_at: Option<Instant>,
+    given_up: Option<Instant>,
     /// What a traced picture cost once the count that fits had settled, after one more did not.
     given_up_at: Option<f32>,
 }
@@ -48,7 +50,7 @@ pub(crate) struct UnderLoad {
 impl Default for UnderLoad {
     /// As many as the screen shows, to begin with: they are timed as they are shown.
     fn default() -> UnderLoad {
-        UnderLoad { shown: u32::MAX, over: 0, more_from: None, wait: Duration::ZERO, added_at: None, given_up_at: None }
+        UnderLoad { shown: u32::MAX, over: 0, more_from: None, wait: Duration::ZERO, added_at: None, given_up: None, given_up_at: None }
     }
 }
 
@@ -80,14 +82,14 @@ impl UnderLoad {
             let held = (2 * self.wait.max(LEAST_WAIT)).min(Duration::from_secs(30));
             let tried = self.added_at.take().is_some_and(|at| now < at + held);
             self.wait = if tried { (2 * self.wait).clamp(LEAST_WAIT, MOST_WAIT) } else { LEAST_WAIT };
-            (self.more_from, self.given_up_at) = (Some(now + self.wait), None);
+            (self.more_from, self.given_up, self.given_up_at) = (Some(now + self.wait), Some(now), None);
             (self.shown, self.over) = (self.shown - 1, 0);
             return self.shown;
         }
         self.over = 0;
         if self.shown < most {
             let given_up_at = *self.given_up_at.get_or_insert(traced);
-            let lighter = traced < LIGHTER * given_up_at;
+            let lighter = traced < LIGHTER * given_up_at && self.given_up.is_none_or(|at| now >= at + LIGHTER_AFTER);
             if lighter {
                 // (What did not hold was of another view: nothing is waited for.)
                 (self.more_from, self.wait) = (None, Duration::ZERO);
@@ -133,9 +135,9 @@ mod tests {
         // (A view that takes 14.8 ms a traced picture: one fits, and two are tried for moments.)
         let heavy = play(&mut count, start, 10, 10, 14.8, 1.6);
         assert!(heavy[150..].iter().filter(|&&n| n == 1).count() > 360, "{heavy:?}");
-        // Lighter again: three are back in under a second and a half.
+        // Lighter again: three are back in two seconds.
         let light = play(&mut count, start, 20, 10, 8.0, 1.4);
-        assert!(light[90..].iter().all(|&n| n == 3), "{:?}", light.iter().position(|&n| n == 3));
+        assert!(light[120..].iter().all(|&n| n == 3), "{:?}", light.iter().position(|&n| n == 3));
     }
 
     /// Where two fit and three do not, two are shown, and three are tried less and less often.

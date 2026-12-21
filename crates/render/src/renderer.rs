@@ -6309,7 +6309,11 @@ impl Renderer {
     /// doubled the wait, up to a minute, and nothing but a new size or new settings undid it: the
     /// longer a session was played, the longer each stretch at one picture a game frame lasted,
     /// in scenes that could show two.) What pictures cost on average is kept, to be timed anew.
-    fn pace_scene_anew(&mut self) {
+    /// (The window says when: a cut between two game frames, not every time the pictures before are
+    /// forgotten, which one game frame shown as it comes after another blended was too: the wait
+    /// was gone each time one more did not hold, and the pool's scene, which had time for one, tried two
+    /// or three twice a second.)
+    pub fn pace_scene_anew(&mut self) {
         (self.shown_more_after, self.shown_more_from, self.shown_added_at) = (Duration::ZERO, None, None);
         self.gpu_most = self.gpu_ms;
         self.under_load.scene_anew();
@@ -6497,9 +6501,6 @@ impl Renderer {
             return;
         }
         self.trace_cut |= reset || before.is_none();
-        if reset || before.is_none() {
-            self.pace_scene_anew();
-        }
         let mut kept = self.motion_before.take().unwrap_or_else(|| std::mem::take(&mut self.motion_spare));
         kept.clear();
         self.motion_reset |= reset || before.is_none();

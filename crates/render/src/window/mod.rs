@@ -1055,6 +1055,10 @@ struct Pace {
     /// and the blocks of the picture shown before the one being drawn.
     shown_at: Option<f32>,
     shown_frame: Option<Arc<Frame>>,
+    /// Where the picture the upscaler made last was, when `shown_frame` was the one being blended towards
+    /// and the next game frame is shown as it comes: a share of the way from that frame to the
+    /// next, below 0.
+    shown_back: Option<f32>,
     /// `shown_frame` came whole and was drawn as it came: it is the one drawn again under the
     /// settings menu, `whole` being empty then (see [`App::draw_again`]).
     shown_whole: bool,
@@ -1135,6 +1139,7 @@ impl Pace {
             whole: None,
             shown_at: None,
             shown_frame: None,
+            shown_back: None,
             shown_whole: false,
             motion_blocks: Vec::new(),
             behind: false,
@@ -1658,6 +1663,13 @@ impl App {
                     pace.behind_due = None;
                 }
                 pace.split = !shows(&frame) && !frame.commands.is_empty();
+                // (What the upscaler and the tracer gathered goes on: the picture shown last was on its
+                // way to `current`. Forgotten here, each change between frames between and none was
+                // a picture of bare noise and stairs.)
+                if let Some(last) = pace.current.take().filter(|_| pace.behind && whole) {
+                    (pace.shown_frame, pace.shown_whole) = (Some(last), true);
+                    pace.shown_back = pace.shown_at.map(|t| t - 1.0);
+                }
                 (pace.before, pace.current, pace.pairing) = (None, None, None);
                 pace.current_due = None;
                 // In VR each game frame is shown as it comes: the headset's frames show the last.
@@ -1679,6 +1691,14 @@ impl App {
             }
             pace.whole = None;
             pace.fast_unshown = false;
+            pace.shown_back = None;
+            // (And from game frames shown as they came: the last is the one before this.)
+            if pace.current.is_none()
+                && std::mem::take(&mut pace.shown_whole)
+                && let Some(last) = pace.shown_frame.take().filter(|last| last.number + 1 == frame.number)
+            {
+                (pace.current, pace.shown_at) = (Some(last), Some(1.0));
+            }
             pace.before = pace.current.take();
             if pace.before.is_some() {
                 let shown_apart = match (frame.due, pace.current_due) {
@@ -1707,6 +1727,9 @@ impl App {
             let pairing = Instant::now();
             // (Made while the frame waited for its turn, if it had to.)
             pace.pairing = pace.before.as_ref().map(|before| pace.pairer.take(before, &frame).unwrap_or_else(|| Pairing::new(before, &frame, camera.as_ref())));
+            if pace.pairing.as_ref().is_some_and(|p| p.cut) {
+                self.renderer.pace_scene_anew();
+            }
             self.renderer.log_arrival(&frame, received, pairing.elapsed());
             let pace = &mut self.pace;
             pace.current = Some(frame);
@@ -1918,10 +1941,14 @@ impl App {
         if moving {
             let pace = &mut self.pace;
             let pairing = pace.shown_frame.as_ref().map(|before| Pairing::new(before, &frame, None));
+            let shown_at = pace.shown_back.take().unwrap_or(0.0);
+            if pairing.as_ref().is_some_and(|p| p.cut) {
+                self.renderer.pace_scene_anew();
+            }
             let result = match (pace.shown_frame.as_ref(), pairing.as_ref()) {
                 (Some(before), Some(pairing)) => {
                     let mut between = Between { pairing, before, current: &frame, t: None, shown: None };
-                    let reset = motion_from(&mut between, Some(0.0), &mut pace.motion_blocks);
+                    let reset = motion_from(&mut between, Some(shown_at), &mut pace.motion_blocks);
                     self.renderer.set_motion(Some(&mut pace.motion_blocks), reset);
                     self.renderer.render_blended(&frame, Some(&between), show)
                 }
