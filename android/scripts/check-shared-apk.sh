@@ -25,7 +25,7 @@ FOUND=0
 if grep -E '^lib/[^/]+/libmain\.so$' "$WORK/files.txt"; then
   FOUND=1
 fi
-if grep -E '^mipmap/ic_launcher|/ship_hero$' "$WORK/resources.txt"; then
+if grep -E '^mipmap/ic_launcher(_round)?$|/ship_hero$' "$WORK/resources.txt"; then
   FOUND=1
 fi
 if [ "$FOUND" -ne 0 ]; then

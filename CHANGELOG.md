@@ -5,6 +5,7 @@ All notable changes to FaceShip Android (the Android app in `android/`) are list
 ## [Unreleased]
 
 ### Added
+- FaceShip has its own launcher icon: a ringed planet with a small moon, drawn for the app (nothing in it comes from the game). It adapts to your launcher's icon shape and, on Android 13 and later, follows themed icons. Before, downloaded builds showed Android's blank default icon.
 - Avoid camera cutout in Settings, on phones whose screen has a camera hole or notch (the AYN Thor has none, so nothing changes there). On by default: the game draws beside the camera with a black band there instead of under it, and the menus keep their buttons and text clear of it. Off draws everything to the screen's edge, under the camera. The menus follow at once; the game on its next start.
 
 ### Fixed

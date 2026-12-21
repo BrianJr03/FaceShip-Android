@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The planet icon's sky: Observatory's void with its violet and blue nebula glows and a few
+     sparkles. Original art; nothing comes from the game (CLAUDE.md hard rules). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FF070A1A"
+        android:pathData="M0,0h108v108h-108z" />
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="32"
+                android:centerY="30"
+                android:gradientRadius="64"
+                android:type="radial">
+                <item android:color="#FF2B1C63" android:offset="0" />
+                <item android:color="#002B1C63" android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="82"
+                android:centerY="86"
+                android:gradientRadius="56"
+                android:type="radial">
+                <item android:color="#FF0C3254" android:offset="0" />
+                <item android:color="#000C3254" android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path
+        android:fillAlpha="0.95"
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M29,27.8Q29,31 32.2,31Q29,31 29,34.2Q29,31 25.8,31Q29,31 29,27.8z" />
+    <path
+        android:fillAlpha="0.8"
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M83,70.8Q83,73 85.2,73Q83,73 83,75.2Q83,73 80.8,73Q83,73 83,70.8z" />
+    <path
+        android:fillAlpha="0.7"
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M20.2,50a0.8,0.8 0 1,0 1.6,0a0.8,0.8 0 1,0 -1.6,0z M39.4,21a0.6,0.6 0 1,0 1.2,0a0.6,0.6 0 1,0 -1.2,0z M69.3,87a0.7,0.7 0 1,0 1.4,0a0.7,0.7 0 1,0 -1.4,0z M87.4,22a0.6,0.6 0 1,0 1.2,0a0.6,0.6 0 1,0 -1.2,0z M44.4,84a0.5,0.5 0 1,0 1,0a0.5,0.5 0 1,0 -1,0z" />
+</vector>

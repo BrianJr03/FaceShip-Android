@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The planet icon for Android 13+ themed icons: one tint, the sphere lighter than its ring, and
+     the ring's far half cut away behind the sphere. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:scaleX="0.85"
+        android:scaleY="0.85">
+        <group>
+            <clip-path android:pathData="M0,0H108V108H0Z M54,33.9A20.1,20.1 0 0,0 54,74.1A20.1,20.1 0 0,0 54,33.9Z" />
+            <group
+                android:pivotX="54"
+                android:pivotY="54"
+                android:rotation="-18">
+                <path
+                    android:pathData="M24,54a30,7.4 0 1,0 60,0a30,7.4 0 1,0 -60,0"
+                    android:strokeColor="#FFFFFFFF"
+                    android:strokeWidth="2.8" />
+            </group>
+        </group>
+        <path
+            android:fillAlpha="0.55"
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M35.5,54a18.5,18.5 0 1,0 37,0a18.5,18.5 0 1,0 -37,0z" />
+        <group
+            android:pivotX="54"
+            android:pivotY="54"
+            android:rotation="-18">
+            <path
+                android:pathData="M84,54a30,7.4 0 0,1 -60,0"
+                android:strokeColor="#FFFFFFFF"
+                android:strokeLineCap="round"
+                android:strokeWidth="2.8" />
+        </group>
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M71.4,31a3.6,3.6 0 1,0 7.2,0a3.6,3.6 0 1,0 -7.2,0z" />
+    </group>
+</vector>

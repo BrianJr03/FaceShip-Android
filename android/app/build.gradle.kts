@@ -44,15 +44,17 @@ android {
         )
     }
 
-    // The ship icon from the player's game files (make-icon.sh) in local builds; else Android's
-    // default icon.
+    // The ship icon from the player's game files (make-icon.sh) in local builds; else the app's own
+    // planet (res/mipmap-anydpi/ic_launcher_planet), which every shared build has.
     val gameIcon = file("icon-from-game")
     val useGameIcon = !shared && gameIcon.isDirectory
     if (useGameIcon) {
         sourceSets.getByName("main").res.srcDir(gameIcon)
     }
     defaultConfig.manifestPlaceholders["appIcon"] =
-        if (useGameIcon) "@mipmap/ic_launcher" else "@android:drawable/sym_def_app_icon"
+        if (useGameIcon) "@mipmap/ic_launcher" else "@mipmap/ic_launcher_planet"
+    defaultConfig.manifestPlaceholders["appRoundIcon"] =
+        if (useGameIcon) "@mipmap/ic_launcher" else "@mipmap/ic_launcher_planet_round"
 
     signingConfigs {
         keystoreProps.getProperty("storeFile")?.let { store ->

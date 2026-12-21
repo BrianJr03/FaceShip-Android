@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- FaceShip's planet launcher icon, full 108dp adaptive canvas (background + foreground).
+     Twin of app/src/main/res/drawable/ic_launcher_planet_*.xml; keep the two in step. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="432" height="432" viewBox="0 0 108 108">
+  <defs>
+    <radialGradient id="glowViolet" gradientUnits="userSpaceOnUse" cx="32" cy="30" r="64">
+      <stop offset="0" stop-color="#2B1C63"/>
+      <stop offset="1" stop-color="#2B1C63" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowBlue" gradientUnits="userSpaceOnUse" cx="82" cy="86" r="56">
+      <stop offset="0" stop-color="#0C3254"/>
+      <stop offset="1" stop-color="#0C3254" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sphere" gradientUnits="userSpaceOnUse" x1="35.5" y1="35.5" x2="72.5" y2="72.5">
+      <stop offset="0" stop-color="#FFC59A"/>
+      <stop offset="0.5" stop-color="#C2508F"/>
+      <stop offset="1" stop-color="#2E1660"/>
+    </linearGradient>
+    <radialGradient id="shine" gradientUnits="userSpaceOnUse" cx="47.3" cy="46.6" r="27.75">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.4"/>
+      <stop offset="0.6" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="moon" gradientUnits="userSpaceOnUse" x1="72.4" y1="28" x2="77.6" y2="34">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#6B67B0"/>
+    </linearGradient>
+  </defs>
+  <g id="background">
+    <rect width="108" height="108" fill="#070A1A"/>
+    <rect width="108" height="108" fill="url(#glowViolet)"/>
+    <rect width="108" height="108" fill="url(#glowBlue)"/>
+    <path fill="#FFFFFF" fill-opacity="0.95" d="M29,27.8Q29,31 32.2,31Q29,31 29,34.2Q29,31 25.8,31Q29,31 29,27.8z"/>
+    <path fill="#FFFFFF" fill-opacity="0.8" d="M83,70.8Q83,73 85.2,73Q83,73 83,75.2Q83,73 80.8,73Q83,73 83,70.8z"/>
+    <g fill="#FFFFFF" fill-opacity="0.7">
+      <circle cx="21" cy="50" r="0.8"/>
+      <circle cx="40" cy="21" r="0.6"/>
+      <circle cx="70" cy="87" r="0.7"/>
+      <circle cx="88" cy="22" r="0.6"/>
+      <circle cx="44.9" cy="84" r="0.5"/>
+    </g>
+  </g>
+  <g id="foreground">
+    <ellipse cx="54" cy="54" rx="30" ry="7.4" transform="rotate(-18 54 54)" fill="none" stroke="#FFD36E" stroke-opacity="0.45" stroke-width="2.4"/>
+    <circle cx="54" cy="54" r="18.5" fill="url(#sphere)"/>
+    <circle cx="54" cy="54" r="18.5" fill="url(#shine)"/>
+    <g transform="rotate(-18 54 54)" fill="none" stroke-linecap="round">
+      <path d="M84,54a30,7.4 0 0,1 -60,0" stroke="#2E1660" stroke-opacity="0.5" stroke-width="4.8"/>
+      <path d="M84,54a30,7.4 0 0,1 -60,0" stroke="#FFD36E" stroke-width="2.4"/>
+    </g>
+    <circle cx="75" cy="31" r="3.6" fill="url(#moon)"/>
+  </g>
+</svg>
