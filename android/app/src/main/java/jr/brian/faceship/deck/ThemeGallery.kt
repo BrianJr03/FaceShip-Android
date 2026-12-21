@@ -89,3 +89,7 @@ private fun DeepSpaceGalleryPreview() = ThemeGallery(ThemeChoice.DeepSpace)
 @GalleryDarkOnlyPreview
 @Composable
 private fun OledGalleryPreview() = ThemeGallery(ThemeChoice.Oled)
+
+@GalleryDarkOnlyPreview
+@Composable
+private fun GalaxyGalleryPreview() = ThemeGallery(ThemeChoice.Galaxy)

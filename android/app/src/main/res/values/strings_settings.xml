@@ -17,6 +17,10 @@
     <string name="settings_theme_deep_space_description">Teal and sea blue, cool and calm</string>
     <string name="settings_theme_oled">OLED black</string>
     <string name="settings_theme_oled_description">True black for OLED screens, always dark</string>
+    <string name="settings_theme_galaxy">Galaxy</string>
+    <string name="settings_theme_galaxy_description">Violet void, teal nebulas and star gold, always dark</string>
+    <!-- A theme that can't be chosen until the game's files are in place. -->
+    <string name="settings_theme_needs_game_files">Needs your game files. Finish setup first.</string>
     <string name="settings_animate_stars_title">Animate background stars</string>
     <string name="settings_animate_stars_description">Stars twinkle and slowly drift behind every screen</string>
     <string name="settings_animate_stars_reduced">Stars stay still while system animations are off</string>

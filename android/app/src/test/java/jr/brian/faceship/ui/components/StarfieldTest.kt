@@ -1,6 +1,9 @@
 package jr.brian.faceship.ui.components
 
+import androidx.compose.ui.graphics.Color
+import jr.brian.faceship.settings.ThemeChoice
 import jr.brian.faceship.ui.theme.FsSky
+import jr.brian.faceship.ui.theme.fsSkyFor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
@@ -9,6 +12,17 @@ import org.junit.Test
 class StarfieldTest {
 
     private val sky = FsSky()
+
+    @Test
+    fun sparklesTakeTheSkysColorsInTurnOrTheStarColor() {
+        assertEquals(Color.White, sparkleColor(sky, 3, Color.White))
+        val galaxy = fsSkyFor(ThemeChoice.Galaxy)
+        val colors = galaxy.sparkleColors
+        assertTrue(colors.size > 1)
+        assertEquals(colors[0], sparkleColor(galaxy, 0, Color.White))
+        assertEquals(colors[1], sparkleColor(galaxy, 1, Color.White))
+        assertEquals(colors[0], sparkleColor(galaxy, colors.size, Color.White))
+    }
 
     @Test
     fun sameSeedGivesTheSameSky() {

@@ -3,6 +3,7 @@ package jr.brian.faceship.ui.theme
 import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Immutable
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -64,6 +65,8 @@ data class FsSky(
     val starCount: Int = 140,
     /** Bright four-point sparkles among the stars. */
     val sparkleCount: Int = 6,
+    /** Sparkles take these colors in turn; empty draws them in [FsColors.star] like the stars. */
+    val sparkleColors: List<Color> = emptyList(),
     val starRadiusMin: Dp = 0.6.dp,
     val starRadiusMax: Dp = 1.4.dp,
     val sparkleRadius: Dp = 4.dp,
@@ -85,6 +88,8 @@ data class FsSky(
     val swatchWidth: Dp = 56.dp,
     val swatchHeight: Dp = 40.dp,
     val swatchDot: Dp = 12.dp,
+    /** A theme that can't be chosen yet shows its swatch at this opacity. */
+    val swatchDisabledAlpha: Float = 0.4f,
     /** Home's ship: as tall as [planetLarge]'s sphere, so it keeps the planet's clearances. */
     val ship: Dp = 120.dp,
     /** The ship's gold halo: radius as a share of [ship], and strength at its center. */

@@ -62,7 +62,8 @@ fun FsCard(
 
 /**
  * A focusable row inside an [FsCard]: raises and shows the focus ring under D-pad focus, fires
- * [onClick] on A or a tap, and scrolls itself into view.
+ * [onClick] on A or a tap, and scrolls itself into view. While not [enabled] it stays focusable
+ * (so the player can still read why) but does nothing.
  */
 @Composable
 fun FsFocusRow(
@@ -70,6 +71,7 @@ fun FsFocusRow(
     modifier: Modifier = Modifier,
     selected: Boolean = false,
     role: Role = Role.Button,
+    enabled: Boolean = true,
     interactionSource: MutableInteractionSource? = null,
     content: @Composable RowScope.() -> Unit,
 ) {
@@ -89,9 +91,9 @@ fun FsFocusRow(
             .fsFocusIndication(source, shape, FsTheme.focus.scaleRow)
             .clip(shape)
             .background(fill)
-            .focusControl(onActivate = onClick, interactionSource = source)
+            .focusControl(onActivate = { if (enabled) onClick() }, interactionSource = source)
             .focusProperties { canFocus = false }
-            .clickable(interactionSource = source, indication = ripple(), role = role, onClick = onClick)
+            .clickable(interactionSource = source, indication = ripple(), enabled = enabled, role = role, onClick = onClick)
             .padding(horizontal = FsTheme.spacing.md, vertical = FsTheme.spacing.md),
         verticalAlignment = Alignment.CenterVertically,
         content = content,

@@ -11,11 +11,20 @@ enum class ThemeChoice(
     @param:StringRes val descriptionRes: Int,
     /** Ignores the system's light mode. */
     val alwaysDark: Boolean = false,
+    /** Shown but not choosable until the player's game files are in place. */
+    val needsGameFiles: Boolean = false,
 ) {
     Observatory("observatory", R.string.settings_theme_observatory, R.string.settings_theme_observatory_description),
     Dawn("dawn", R.string.settings_theme_dawn, R.string.settings_theme_dawn_description),
     DeepSpace("deep_space", R.string.settings_theme_deep_space, R.string.settings_theme_deep_space_description),
     Oled("oled", R.string.settings_theme_oled, R.string.settings_theme_oled_description, alwaysDark = true),
+    Galaxy(
+        "galaxy",
+        R.string.settings_theme_galaxy,
+        R.string.settings_theme_galaxy_description,
+        alwaysDark = true,
+        needsGameFiles = true,
+    ),
     ;
 
     companion object {

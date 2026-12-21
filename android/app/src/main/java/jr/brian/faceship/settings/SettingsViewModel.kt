@@ -50,6 +50,12 @@ data class SettingsUiState(
      */
     val refocusScreenSwitch: Boolean = false,
 ) {
+    /** The game's files were found the last time they were looked at. */
+    val gameFilesPresent: Boolean get() = files?.gameFiles?.present == true
+
+    /** [theme] can be picked now; one that needs the game's files waits for them. */
+    fun canChoose(theme: ThemeChoice): Boolean = !theme.needsGameFiles || gameFilesPresent
+
     /** Where a top-screen Settings that appears now puts gamepad focus first. */
     val startFocus: SettingsStartFocus
         get() = if (refocusScreenSwitch && hasSecondScreen) SettingsStartFocus.ScreenSwitch else SettingsStartFocus.FirstRow
@@ -161,7 +167,9 @@ class SettingsViewModel @Inject constructor(
             is SettingsIntent.SetShipSize -> viewModelScope.launch { repository.setShipSize(intent.size) }
             SettingsIntent.Refresh -> refresh()
             is SettingsIntent.SetDriver -> viewModelScope.launch { repository.setDriver(intent.choice) }
-            is SettingsIntent.SetTheme -> viewModelScope.launch { repository.setTheme(intent.choice) }
+            is SettingsIntent.SetTheme -> if (state.value.canChoose(intent.choice)) {
+                viewModelScope.launch { repository.setTheme(intent.choice) }
+            }
             is SettingsIntent.SetUseSecondScreen -> {
                 filesState.update { it.copy(refocusScreenSwitch = true) }
                 viewModelScope.launch {

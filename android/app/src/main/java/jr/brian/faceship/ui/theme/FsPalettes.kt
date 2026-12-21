@@ -180,14 +180,68 @@ val OledFsSky = FsSky(
     nebulaGlow = false,
 )
 
+/**
+ * Galaxy: an indigo-violet void with violet and teal nebulas, violet glass on a faint gold edge,
+ * and a brighter star gold as the accent. The drawn planet is a grassy world with a red cap.
+ * Always dark.
+ */
+val GalaxyFsColors = FsColors(
+    background = Color(0xFF0B0820),
+    nebulaPrimary = Color(0xFF3A1A6E),
+    nebulaSecondary = Color(0xFF0B3C4C),
+    star = Color(0xFFFFF8E6),
+    surface = Color(0xFF130E2E),
+    surfaceHigh = Color(0xFF1F1745),
+    border = Color(0xFF372C68),
+    glass = Color(0xD1150F33),
+    glassHigh = Color(0xE0271D57),
+    glassBorder = Color(0x33FFD23F),
+    accent = Color(0xFFFFD23F),
+    accentFill = Color(0xFFFFD23F),
+    accentFillHigh = Color(0xFFFFE98C),
+    onAccent = Color(0xFF3A2300),
+    focusRing = Color(0xFFFFE98C),
+    focusGlow = Color(0xFFFFD23F),
+    textPrimary = Color(0xFFF6F2FF),
+    textSecondary = Color(0xFFBFB6E6),
+    textTertiary = Color(0xFF7D74A3),
+    danger = Color(0xFFFF8A8A),
+    warning = Color(0xFFFFA45C),
+    success = Color(0xFF5ADBA0),
+    info = Color(0xFF8FB4FF),
+    shadow = Color(0xFF05030F),
+    planetLight = Color(0xFFE8493A),
+    planetMid = Color(0xFF4FBF4A),
+    planetDark = Color(0xFF1B5A2A),
+    planetHighlight = Color(0x66FFFFFF),
+    isDark = true,
+)
+
+/** Galaxy's sky: a few more sparkles, each a candy color in turn. */
+val GalaxyFsSky = FsSky(
+    sparkleCount = 10,
+    sparkleColors = listOf(
+        Color(0xFFFF7EC7),
+        Color(0xFF6FD3FF),
+        Color(0xFF8CF27A),
+        Color(0xFFFFE45C),
+        Color(0xFFB993FF),
+    ),
+)
+
 /** [theme]'s colors in the system's [dark] mode; an always-dark theme ignores it. */
 fun fsColorsFor(theme: ThemeChoice, dark: Boolean): FsColors = when (theme) {
     ThemeChoice.Observatory -> if (dark) DarkFsColors else LightFsColors
     ThemeChoice.Dawn -> if (dark) DawnDarkFsColors else DawnLightFsColors
     ThemeChoice.DeepSpace -> if (dark) DeepSpaceDarkFsColors else DeepSpaceLightFsColors
     ThemeChoice.Oled -> OledFsColors
+    ThemeChoice.Galaxy -> GalaxyFsColors
 }
 
 private val DefaultFsSky = FsSky()
 
-fun fsSkyFor(theme: ThemeChoice): FsSky = if (theme == ThemeChoice.Oled) OledFsSky else DefaultFsSky
+fun fsSkyFor(theme: ThemeChoice): FsSky = when (theme) {
+    ThemeChoice.Oled -> OledFsSky
+    ThemeChoice.Galaxy -> GalaxyFsSky
+    else -> DefaultFsSky
+}

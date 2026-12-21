@@ -31,6 +31,24 @@ class SettingsViewModelTest {
     fun tearDown() = Dispatchers.resetMain()
 
     @Test
+    fun `Galaxy can be chosen only once the game files are found`() = runTest(dispatcher) {
+        gameData.status = FakeGameDataRepository.status().copy(gameFiles = GameFolder(present = false, path = "extracted"))
+        val vm = viewModel()
+        assertFalse(vm.state.value.canChoose(ThemeChoice.Galaxy))
+        assertTrue(vm.state.value.canChoose(ThemeChoice.Oled))
+
+        vm.onIntent(SettingsIntent.SetTheme(ThemeChoice.Galaxy))
+        assertEquals(ThemeChoice.Observatory, vm.state.value.theme)
+
+        gameData.status = FakeGameDataRepository.status()
+        vm.onIntent(SettingsIntent.Refresh)
+        assertTrue(vm.state.value.canChoose(ThemeChoice.Galaxy))
+        vm.onIntent(SettingsIntent.SetTheme(ThemeChoice.Galaxy))
+        assertEquals(ThemeChoice.Galaxy, vm.state.value.theme)
+        assertEquals(ThemeChoice.Galaxy, viewModel().state.value.theme)
+    }
+
+    @Test
     fun `the switch follows what is saved`() = runTest(dispatcher) {
         val vm = viewModel()
         assertEquals(true, vm.state.value.animateStars)

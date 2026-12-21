@@ -62,7 +62,7 @@ fun SettingsList(
             )
         }
         SettingsSection(title = stringResource(R.string.settings_section_appearance)) {
-            ThemeRows(current = state.theme, onIntent = onIntent)
+            ThemeRows(current = state.theme, canChoose = state::canChoose, onIntent = onIntent)
             FsSwitchRow(
                 title = stringResource(R.string.settings_animate_stars_title),
                 description = stringResource(

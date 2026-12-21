@@ -13,6 +13,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.util.lerp
@@ -57,6 +58,10 @@ internal fun seededStars(seed: Int, sky: FsSky): List<Star> {
     }
 }
 
+/** The [sparkle]th sparkle's color: the sky's sparkle colors in turn, or [star] when it has none. */
+internal fun sparkleColor(sky: FsSky, sparkle: Int, star: Color): Color =
+    if (sky.sparkleColors.isEmpty()) star else sky.sparkleColors[sparkle % sky.sparkleColors.size]
+
 /** Brightness of a twinkling star at [cycle] (0..1): full at its phase, dimmed by [depth] halfway. */
 internal fun twinkleAlpha(alpha: Float, phase: Float, cycle: Float, depth: Float): Float {
     val wave = 0.5f - 0.5f * cos(2f * PI.toFloat() * (cycle + phase))
@@ -73,7 +78,8 @@ internal fun driftX(x: Float, cycle: Float, lanes: Int): Float {
 }
 
 /**
- * A quiet field of seeded stars and a few sparkles, drawn in one pass. While [animated] (by
+ * A quiet field of seeded stars and a few sparkles (in the sky's sparkle colors, if it has any),
+ * drawn in one pass. While [animated] (by
  * default the player's setting, and never under reduced motion) some stars slowly twinkle and the
  * whole field drifts sideways, nearer stars faster; otherwise it holds still and schedules no frames.
  */
@@ -98,7 +104,7 @@ fun Starfield(
             onDrawBehind {
                 val now = twinkle?.value
                 val shift = drift?.value ?: 0f
-                stars.forEach { star ->
+                stars.forEachIndexed { index, star ->
                     val alpha = if (now != null && star.twinkles) {
                         twinkleAlpha(star.alpha, star.phase, now, sky.twinkleDepth)
                     } else {
@@ -107,7 +113,8 @@ fun Starfield(
                     val lanes = if (star.size > NEAR_SIZE) 2 else 1
                     val center = Offset(driftX(star.x, shift, lanes) * size.width, star.y * size.height)
                     if (star.sparkle) {
-                        translate(center.x, center.y) { drawPath(sparkle, color, alpha = alpha) }
+                        val tint = sparkleColor(sky, index - sky.starCount, color)
+                        translate(center.x, center.y) { drawPath(sparkle, tint, alpha = alpha) }
                     } else {
                         drawCircle(color, radius = lerp(minRadius, maxRadius, star.size), center = center, alpha = alpha)
                     }

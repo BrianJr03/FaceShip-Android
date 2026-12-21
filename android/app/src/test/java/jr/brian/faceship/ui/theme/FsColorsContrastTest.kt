@@ -41,6 +41,19 @@ class FsColorsContrastTest {
     }
 
     @Test
+    fun `Galaxy is always dark, waits for the game files, and has colored sparkles`() {
+        assertEquals(GalaxyFsColors, fsColorsFor(ThemeChoice.Galaxy, dark = false))
+        assertTrue(ThemeChoice.Galaxy.alwaysDark && ThemeChoice.Galaxy.needsGameFiles)
+        assertEquals(ThemeChoice.Galaxy, ThemeChoice.entries.last())
+        assertEquals(DarkFsColors.danger, GalaxyFsColors.danger)
+        assertTrue(fsSkyFor(ThemeChoice.Galaxy).sparkleColors.isNotEmpty())
+        ThemeChoice.entries.filter { it != ThemeChoice.Galaxy }.forEach {
+            assertFalse(it.key, it.needsGameFiles)
+            assertTrue(it.key, fsSkyFor(it).sparkleColors.isEmpty())
+        }
+    }
+
+    @Test
     fun `each theme follows the system's light and dark mode unless it is always dark`() =
         ThemeChoice.entries.forEach { theme ->
             assertTrue(fsColorsFor(theme, dark = true).isDark)
