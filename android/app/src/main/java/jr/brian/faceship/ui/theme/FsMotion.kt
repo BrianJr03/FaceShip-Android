@@ -29,6 +29,8 @@ data class FsMotion(
     val durationAmbient: Int = 8000,
     /** The background stars' drift: the farthest ones cross the screen once per cycle. */
     val durationDrift: Int = 300_000,
+    /** A one-off celebration, such as the Star Bit burst. */
+    val durationBurst: Int = 700,
     val standard: Easing = FastOutSlowInEasing,
     val emphasized: Easing = CubicBezierEasing(0.2f, 0f, 0f, 1f),
 ) {
@@ -40,6 +42,12 @@ data class FsMotion(
 
     /** Entering content and success moments. */
     fun <T> enter(): AnimationSpec<T> = spec(durationLong, emphasized)
+
+    /** A one-off 0..1 celebration; snaps under reduced motion, so use [fade] there instead. */
+    fun burst(): AnimationSpec<Float> = spec(durationBurst, emphasized)
+
+    /** Opacity only, so it runs under reduced motion too: the calm stand-in for movement. */
+    fun <T> fade(): AnimationSpec<T> = tween(durationMillis = durationLong, easing = standard)
 
     /** False under reduced motion: callers then skip the ambient animation entirely (no frames). */
     val ambientEnabled: Boolean get() = !reduced

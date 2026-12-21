@@ -15,6 +15,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.tooling.preview.Preview
 import jr.brian.faceship.settings.ThemeChoice
+import jr.brian.faceship.themeart.ThemeArt
 
 val LocalFsColors = staticCompositionLocalOf { DarkFsColors }
 val LocalFsTypography = staticCompositionLocalOf { DefaultFsTypography }
@@ -26,9 +27,17 @@ val LocalFsMotion = staticCompositionLocalOf { FsMotion(reduced = false) }
 val LocalFsSky = staticCompositionLocalOf { FsSky() }
 
 /**
+ * The Galaxy theme's pictures from the player's game files; null in every other theme, while the
+ * player has game art off, before it is built, and in previews, tests and the theme gallery.
+ * Everything that draws from it has a drawn fallback.
+ */
+val LocalFsThemeArt = staticCompositionLocalOf<ThemeArt?> { null }
+
+/**
  * The app theme. FaceShip components read [FsTheme]'s tokens; Material components (Switch, ripple,
  * text defaults) get the same roles through [MaterialTheme]. [theme] picks the colors and sky;
  * shapes, spacing, type and motion are the same in every theme so layouts never shift.
+ * [themeArt] reaches [LocalFsThemeArt] in Galaxy only.
  */
 @Composable
 fun FsTheme(
@@ -36,6 +45,7 @@ fun FsTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     reducedMotion: Boolean = FsMotion.systemReduced(),
     animateStars: Boolean = true,
+    themeArt: ThemeArt? = null,
     content: @Composable () -> Unit,
 ) {
     val colors = fsColorsFor(theme, darkTheme)
@@ -48,6 +58,7 @@ fun FsTheme(
         LocalFsShapes provides shapes,
         LocalFsMotion provides motion,
         LocalFsSky provides sky,
+        LocalFsThemeArt provides themeArt.takeIf { theme == ThemeChoice.Galaxy },
     ) {
         MaterialTheme(
             colorScheme = remember(colors) { colors.toMaterial() },
@@ -75,6 +86,8 @@ object FsTheme {
         @Composable @ReadOnlyComposable get() = LocalFsMotion.current
     val sky: FsSky
         @Composable @ReadOnlyComposable get() = LocalFsSky.current
+    val themeArt: ThemeArt?
+        @Composable @ReadOnlyComposable get() = LocalFsThemeArt.current
 }
 
 /** Light, dark, and dark at a large font scale. */

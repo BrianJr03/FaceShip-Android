@@ -125,7 +125,7 @@ fun Starfield(
 }
 
 /** A four-point star centered on the origin. */
-private fun sparklePath(radius: Float): Path {
+internal fun sparklePath(radius: Float): Path {
     val waist = radius * SPARKLE_WAIST
     return Path().apply {
         moveTo(0f, -radius)

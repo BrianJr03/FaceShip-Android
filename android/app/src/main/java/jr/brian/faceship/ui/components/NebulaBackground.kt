@@ -26,8 +26,8 @@ private val SecondaryGlowAt = Offset(0.06f, 1.1f)
 private const val SECONDARY_REACH = 0.85f
 
 /**
- * A screen's ground: the void lit by two nebula glows (when [FsSky.nebulaGlow]), a [Starfield]
- * and, with [planet], the [HeroMark] in the bottom end corner clear of the system bars, or
+ * A screen's ground: the void lit by two nebula glows (when [FsSky.nebulaGlow]), in the top
+ * screen's showcase the game's skybox when the theme has it ([ShowcaseBackdrop]), a [Starfield] and, with [planet], the [HeroMark] in the bottom end corner clear of the system bars, or
  * wherever the player dragged it ([LocalShipPlacement]). Content gets [FsTheme]'s primary text color.
  */
 @Composable
@@ -64,11 +64,16 @@ fun NebulaBackground(
                 }
             },
     ) {
+        ShowcaseBackdrop(modifier = Modifier.matchParentSize())
         Starfield(modifier = Modifier.matchParentSize())
         if (planet) {
             ShipLayer(drag = drag, modifier = Modifier.matchParentSize())
         }
-        CompositionLocalProvider(LocalContentColor provides colors.textPrimary) {
+        // A ground drawn inside this one sits on the skybox already.
+        CompositionLocalProvider(
+            LocalContentColor provides colors.textPrimary,
+            LocalShowcaseGround provides false,
+        ) {
             content()
         }
     }

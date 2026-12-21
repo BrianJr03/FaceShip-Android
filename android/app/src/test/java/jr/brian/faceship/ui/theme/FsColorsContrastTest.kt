@@ -136,6 +136,16 @@ class FsColorsContrastTest {
         }
     }
 
+    /** The game's skybox under its scrim, at its worst: a pure white pixel. */
+    @Test
+    fun textIsReadableOnTheSkyboxScrim() = palettes.forEach { (mode, c) ->
+        val scrim = c.background.copy(alpha = sky(mode).backdropScrimAlpha).compositeOver(Color.White)
+        assertContrast("$mode textPrimary on scrim", c.textPrimary, scrim, BODY)
+        assertContrast("$mode textSecondary on scrim", c.textSecondary, scrim, BODY)
+        assertContrast("$mode accent on scrim", c.accent, scrim, BODY)
+        assertContrast("$mode focusRing on scrim", c.focusRing, scrim, NON_TEXT)
+    }
+
     private companion object {
         const val BODY = 4.5
         const val NON_TEXT = 3.0

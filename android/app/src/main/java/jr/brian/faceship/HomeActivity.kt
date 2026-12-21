@@ -24,6 +24,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import coil3.compose.setSingletonImageLoaderFactory
 import dagger.hilt.android.AndroidEntryPoint
+import javax.inject.Inject
 import jr.brian.faceship.browse.BrowseRoute
 import jr.brian.faceship.browse.BrowseViewModel
 import jr.brian.faceship.browse.DiscoverDeckRoute
@@ -51,15 +52,21 @@ import jr.brian.faceship.home.ModsViewModel
 import jr.brian.faceship.loadouts.LoadoutsViewModel
 import jr.brian.faceship.safemode.SafeModeViewModel
 import jr.brian.faceship.settings.ScreenSetting
+import jr.brian.faceship.settings.SettingsRepository
 import jr.brian.faceship.settings.SettingsIntent
 import jr.brian.faceship.settings.SettingsViewModel
 import jr.brian.faceship.settings.ThemeChoice
 import jr.brian.faceship.settings.ThemeSetting
+import jr.brian.faceship.themeart.ThemeArtRepository
+import jr.brian.faceship.themeart.themeArtFor
+import jr.brian.faceship.themeart.useGameArt
 import jr.brian.faceship.ui.components.LocalShipPlacement
 import jr.brian.faceship.ui.components.ShipPlacement
+import jr.brian.faceship.ui.components.releaseThemeArt
 import jr.brian.faceship.ui.focus.ActivationFallback
 import jr.brian.faceship.ui.focus.LocalActivationFallback
 import jr.brian.faceship.ui.theme.FsTheme
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
@@ -88,6 +95,17 @@ class HomeActivity : ComponentActivity() {
     private var deckShowing by mutableStateOf(false)
     private var railFocus by mutableStateOf(RailFocusState())
     private lateinit var savedTheme: ThemeChoice
+
+    @Inject lateinit var themeArt: ThemeArtRepository
+
+    @Inject lateinit var settingsRepository: SettingsRepository
+
+    /**
+     * False once the game is on its way, so the screens let go of the game's pictures before
+     * this activity stops (a stopped activity doesn't recompose). True again when it comes back.
+     */
+    private var holdThemeArt by mutableStateOf(true)
+    private var gameStarting = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -142,6 +160,16 @@ class HomeActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         deckShowing = bottomScreen.showing
+        holdThemeArt = true
+        gameStarting = false
+    }
+
+    override fun onPause() {
+        super.onPause()
+        if (gameStarting) {
+            holdThemeArt = false
+            releaseThemeArt(this)
+        }
     }
 
     /** True when [event] was a deck button (L1, R1, Start, Select on one screen), handled on its first down. */
@@ -178,7 +206,11 @@ class HomeActivity : ComponentActivity() {
     private fun AppTheme(content: @Composable () -> Unit) {
         val settingsState by settings.state.collectAsStateWithLifecycle()
         val theme by settings.theme.collectAsStateWithLifecycle(initialValue = savedTheme)
-        FsTheme(theme = theme, animateStars = settingsState.animateStars, content = content)
+        val artState by themeArt.state.collectAsStateWithLifecycle()
+        val gameArtOn by remember { settingsRepository.settings.map(::useGameArt) }
+            .collectAsStateWithLifecycle(initialValue = false)
+        val art = if (holdThemeArt) themeArtFor(theme, gameArtOn, artState) else null
+        FsTheme(theme = theme, animateStars = settingsState.animateStars, themeArt = art, content = content)
     }
 
     /** Light or dark system bar icons to match the theme (OLED stays dark in the system's light mode). */
@@ -292,6 +324,7 @@ class HomeActivity : ComponentActivity() {
                 intent.getStringExtra(key)?.let { game.putExtra(key, it) }
             }
         }
+        gameStarting = true
         startActivity(game)
     }
 

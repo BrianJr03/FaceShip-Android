@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -32,6 +33,7 @@ import jr.brian.faceship.settings.SettingsIntent
 import jr.brian.faceship.settings.SettingsList
 import jr.brian.faceship.settings.SettingsStartFocus
 import jr.brian.faceship.settings.SettingsUiState
+import jr.brian.faceship.ui.components.LocalShowcaseGround
 import jr.brian.faceship.ui.components.NebulaBackground
 import jr.brian.faceship.ui.focus.listEndMargin
 import jr.brian.faceship.ui.theme.FsPreviews
@@ -40,7 +42,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 
 /**
- * The top screen: whatever the deck's [tab] shows, driven by the gamepad. Only the selected tab
+ * The top screen: whatever the deck's [tab] shows, driven by the gamepad, on the showcase ground
+ * ([LocalShowcaseGround]). Only the selected tab
  * is composed, so each one starts with its own first focus. B on any tab but Loadout goes back to
  * it (a mod page's own Back runs first).
  */
@@ -55,10 +58,12 @@ fun TopShowcase(
 ) {
     BackHandler(enabled = tab != DeckTab.Loadout, onBack = onBackToLoadout)
     Box(modifier = modifier.fillMaxSize()) {
-        when (tab) {
-            DeckTab.Loadout -> loadout()
-            DeckTab.Discover -> discover()
-            DeckTab.Settings -> settings()
+        CompositionLocalProvider(LocalShowcaseGround provides true) {
+            when (tab) {
+                DeckTab.Loadout -> loadout()
+                DeckTab.Discover -> discover()
+                DeckTab.Settings -> settings()
+            }
         }
     }
 }

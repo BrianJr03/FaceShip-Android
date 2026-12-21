@@ -20,6 +20,9 @@ import jr.brian.faceship.dual.BottomScreenController
 import jr.brian.faceship.mods.FrontModRepository
 import jr.brian.faceship.settings.PrefsSettingsRepository
 import jr.brian.faceship.settings.ThemeSetting
+import jr.brian.faceship.themeart.ThemeArt
+import jr.brian.faceship.themeart.readSavedThemeArt
+import jr.brian.faceship.themeart.useGameArt
 import jr.brian.faceship.ui.theme.FsTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -69,6 +72,10 @@ class InGameScreenController(
     /** The game's process has its own copy of the settings, read once; they can't change mid-run. */
     private val animateStars = MutableStateFlow(false)
     private val theme = MutableStateFlow(ThemeSetting.theme(activity))
+    private val gameArtOn = MutableStateFlow(false)
+
+    /** The Galaxy art as saved; this process never builds it. */
+    private val themeArt = MutableStateFlow<ThemeArt?>(null)
 
     val state: StateFlow<InGameUiState> = mutableState.asStateFlow()
 
@@ -92,7 +99,11 @@ class InGameScreenController(
             PrefsSettingsRepository(activity.applicationContext).settings.collect {
                 animateStars.value = it.animateStars
                 theme.value = it.theme
+                gameArtOn.value = useGameArt(it)
             }
+        }
+        scope.launch {
+            themeArt.value = withContext(Dispatchers.IO) { readSavedThemeArt(activity.applicationContext) }
         }
     }
 
@@ -100,7 +111,14 @@ class InGameScreenController(
     private fun InGameTheme(content: @Composable () -> Unit) {
         val stars by animateStars.collectAsStateWithLifecycle()
         val current by theme.collectAsStateWithLifecycle()
-        FsTheme(theme = current, animateStars = stars, content = content)
+        val artOn by gameArtOn.collectAsStateWithLifecycle()
+        val art by themeArt.collectAsStateWithLifecycle()
+        FsTheme(
+            theme = current,
+            animateStars = stars,
+            themeArt = art.takeIf { artOn },
+            content = content,
+        )
     }
 
     fun onIntent(intent: InGameIntent) {

@@ -100,4 +100,19 @@ data class FsSky(
     /** The Small and Medium ship size settings as shares of the full marks ([ship], [planetLarge]). */
     val shipScaleSmall: Float = 0.5f,
     val shipScaleMedium: Float = 0.75f,
+    /**
+     * The game's skybox behind the top screen's showcase (Galaxy, with game art) sits under the
+     * void at this opacity, so text keeps its contrast even over the skybox's brightest pixels.
+     */
+    val backdropScrimAlpha: Float = 0.82f,
+    /** The Loadout showcase opens with a header: the game's logo, else the app name (Galaxy). */
+    val showcaseHeader: Boolean = false,
+    val logoHeight: Dp = 56.dp,
+    val logoMaxWidth: Dp = 280.dp,
+    /** A burst of Star Bits when a mod is installed and ready to play (Galaxy). */
+    val starBitBurst: Boolean = false,
+    val starBitCount: Int = 14,
+    val starBitRadius: Dp = 6.dp,
+    /** How far the Star Bits fly from the center. */
+    val starBitReach: Dp = 140.dp,
 )

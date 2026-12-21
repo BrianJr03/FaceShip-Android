@@ -56,6 +56,7 @@ import jr.brian.faceship.ui.theme.FsBesideRailPreviews
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
 
+private const val KEY_HEADER = "header"
 private const val KEY_HERO = "hero"
 private const val KEY_MESSAGE = "message"
 private const val KEY_FILMSTRIP = "filmstrip"
@@ -82,7 +83,8 @@ fun LoadoutShowcaseRoute(
 }
 
 /**
- * The showcased mod with Play (focused first) and Turn on/Turn off, or the [CrashCard] in its
+ * The theme's [LoadoutHeader] if it has one, then the showcased mod with Play (focused first)
+ * and Turn on/Turn off, or the [CrashCard] in its
  * place while the last run's crash is not dealt with, or the [SetupChecklist] while the game files
  * are missing; the message banner, then the filmstrip of your mods and the button hints. X toggles the showcased mod and
  * Y picks it up to reorder ([LoadoutKeys]). Import and Discover live on the deck, on the bottom
@@ -113,6 +115,7 @@ fun LoadoutShowcase(
     val filmstripRoom = FocusRoom(below = with(LocalDensity.current) { hintHeight.toDp() } + gap)
     // Up from the filmstrip lands on a hero button: scroll back to the top so the cover shows whole.
     val heroTop = remember(listState) { FocusTop { listState.layoutInfo.viewportSize.height } }
+    val header = hasLoadoutHeader()
     NebulaBackground(planet = true, modifier = modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
@@ -140,6 +143,9 @@ fun LoadoutShowcase(
                     }
                 },
         ) {
+            if (header) {
+                item(key = KEY_HEADER) { LoadoutHeader() }
+            }
             item(key = KEY_HERO) {
                 HeroItem(top = heroTop) {
                     val crash = safeMode.crash

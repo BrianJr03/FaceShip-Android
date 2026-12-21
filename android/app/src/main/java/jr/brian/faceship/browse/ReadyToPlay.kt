@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -22,10 +23,12 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.res.stringResource
 import jr.brian.faceship.R
 import jr.brian.faceship.home.ModsIntent
+import jr.brian.faceship.settings.ThemeChoice
 import jr.brian.faceship.ui.components.EmptyState
 import jr.brian.faceship.ui.components.FsButton
 import jr.brian.faceship.ui.components.FsButtonStyle
 import jr.brian.faceship.ui.components.NebulaBackground
+import jr.brian.faceship.ui.components.StarBitBurst
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
 
@@ -77,8 +80,8 @@ fun answerReady(
 }
 
 /**
- * A finished install: [modName] is in the mods folder, off, or updated and still on ([on]). The
- * first of [readyAnswers] has focus; B is Not now (the caller's Back handler).
+ * A finished install: [modName] is in the mods folder, off, or updated and still on ([on]), with
+ * the theme's [StarBitBurst] behind the news. The first of [readyAnswers] has focus; B is Not now (the caller's Back handler).
  */
 @Composable
 fun ReadyToPlayScreen(
@@ -99,6 +102,7 @@ fun ReadyToPlayScreen(
                 .windowInsetsPadding(WindowInsets.safeDrawing),
             contentAlignment = Alignment.Center,
         ) {
+            StarBitBurst(modifier = Modifier.size(FsTheme.sky.starBitReach * 2))
             EmptyState(
                 title = stringResource(R.string.discover_ready_title),
                 message = stringResource(readyMessageRes(on), modName),
@@ -139,6 +143,14 @@ private fun ReadyButtons(
 @Composable
 private fun ReadyToPlayScreenPreview() {
     FsTheme {
+        ReadyToPlayScreen(modName = stringResource(R.string.preview_mod_name), onAnswer = {})
+    }
+}
+
+@FsPreviews
+@Composable
+private fun ReadyToPlayGalaxyPreview() {
+    FsTheme(theme = ThemeChoice.Galaxy, reducedMotion = true) {
         ReadyToPlayScreen(modName = stringResource(R.string.preview_mod_name), onAnswer = {})
     }
 }
