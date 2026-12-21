@@ -40,6 +40,7 @@ class ModsViewModel @Inject constructor(
 
     private var installed: List<String> = emptyList()
     private var enabled: List<String> = emptyList()
+    private var xmls: Map<String, List<String>> = emptyMap()
 
     fun onIntent(intent: ModsIntent) {
         when (intent) {
@@ -51,6 +52,8 @@ class ModsViewModel @Inject constructor(
             ModsIntent.TurnOnInstalled -> turnOnInstalled()
             ModsIntent.Play -> play()
             ModsIntent.DismissMessage -> _state.update { it.copy(message = null) }
+            is ModsIntent.SelectMod -> _state.update { it.copy(selectedMod = intent.name) }
+            ModsIntent.PickZip -> if (!_state.value.importing) _effects.trySend(ModsEffect.PickZip)
         }
     }
 
@@ -136,9 +139,11 @@ class ModsViewModel @Inject constructor(
 
     /** Reads the mods folder and the enabled list; the failure, if either read failed. */
     private suspend fun load(): Throwable? {
-        val names = repository.listMods().getOrElse { return it }.map { it.name }
+        val mods = repository.listMods().getOrElse { return it }
+        val names = mods.map { it.name }
         val on = repository.enabledMods().getOrElse { return it }
         installed = names
+        xmls = mods.associate { it.name to it.xmls }
         // Names of folders no longer there are dropped from the list on the next save.
         enabled = on.filter { it in names }.distinct()
         return null
@@ -152,12 +157,13 @@ class ModsViewModel @Inject constructor(
                 position = i + 1,
                 canMoveUp = i > 0,
                 canMoveDown = i < enabled.lastIndex,
+                xmls = xmls[name].orEmpty(),
             )
         }
         val off = installed
             .filterNot { it in enabled }
             .sortedWith(String.CASE_INSENSITIVE_ORDER)
-            .map { ModItem(name = it, enabled = false) }
+            .map { ModItem(name = it, enabled = false, xmls = xmls[it].orEmpty()) }
         return on + off
     }
 

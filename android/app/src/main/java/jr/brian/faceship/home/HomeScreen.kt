@@ -68,15 +68,16 @@ fun HomeRoute(
         viewModel.onIntent(ModsIntent.Refresh)
         onPauseOrDispose { }
     }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) viewModel.onIntent(ModsIntent.Import(uri.toString()))
+    }
     LaunchedEffect(viewModel) {
         viewModel.effects.collect { effect ->
             when (effect) {
                 ModsEffect.StartGame -> currentOnPlay()
+                ModsEffect.PickZip -> picker.launch(ZIP_TYPES)
             }
         }
-    }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) viewModel.onIntent(ModsIntent.Import(uri.toString()))
     }
     HomeScreen(
         state = state,
@@ -115,6 +116,7 @@ fun HomeScreen(
                     enabled = state.gameFilesPresent,
                     modifier = Modifier
                         .padding(vertical = FsTheme.spacing.lg)
+                        .selectOnFocus(null, onIntent)
                         .then(if (state.gameFilesPresent) Modifier.focusRequester(primary) else Modifier),
                 )
             }
@@ -123,11 +125,14 @@ fun HomeScreen(
                     SetupBanner(
                         onCheckAgain = { onIntent(ModsIntent.Refresh) },
                         checkAgainModifier = Modifier.focusRequester(primary),
+                        modifier = Modifier.selectOnFocus(null, onIntent),
                     )
                 }
             }
             state.message?.let { message ->
-                item(key = KEY_MESSAGE) { MessageBanner(message = message, onIntent = onIntent) }
+                item(key = KEY_MESSAGE) {
+                    MessageBanner(message = message, onIntent = onIntent, modifier = Modifier.selectOnFocus(null, onIntent))
+                }
             }
             if (!state.loading) modSections(state = state, onIntent = onIntent, onImport = onImport)
         }
@@ -164,7 +169,13 @@ private fun LazyListScope.modSections(
     onImport: () -> Unit,
 ) {
     if (state.mods.isEmpty()) {
-        item(key = KEY_EMPTY) { EmptyMods(importing = state.importing, onImport = onImport) }
+        item(key = KEY_EMPTY) {
+            EmptyMods(
+                importing = state.importing,
+                onImport = onImport,
+                modifier = Modifier.selectOnFocus(null, onIntent),
+            )
+        }
         return
     }
     // One items() call for headers and mods alike: a mod that changes section keeps its
@@ -176,14 +187,20 @@ private fun LazyListScope.modSections(
                 hint = if (row.on) stringResource(R.string.mods_on_hint) else null,
                 modifier = Modifier.fillMaxWidth(),
             )
-            is HomeRow.Mod -> ModRow(mod = row.mod, onIntent = onIntent)
+            is HomeRow.Mod -> ModRow(
+                mod = row.mod,
+                onIntent = onIntent,
+                modifier = Modifier.selectOnFocus(row.mod.name, onIntent),
+            )
         }
     }
     item(key = KEY_IMPORT) {
         ImportRow(
             importing = state.importing,
             onImport = onImport,
-            modifier = Modifier.padding(top = FsTheme.spacing.lg),
+            modifier = Modifier
+                .padding(top = FsTheme.spacing.lg)
+                .selectOnFocus(null, onIntent),
         )
     }
 }

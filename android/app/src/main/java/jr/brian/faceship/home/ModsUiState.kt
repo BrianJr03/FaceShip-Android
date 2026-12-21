@@ -11,8 +11,13 @@ data class ModsUiState(
     val mods: List<ModItem> = emptyList(),
     val importing: Boolean = false,
     val message: HomeMessage? = null,
+    /** The mod whose row has gamepad focus; null while Play, Import or a banner has it. */
+    val selectedMod: String? = null,
 ) {
     val canPlay: Boolean get() = !loading && gameFilesPresent
+
+    /** [selectedMod] if it is still in the list. */
+    val selectedItem: ModItem? get() = selectedMod?.let { name -> mods.firstOrNull { it.name == name } }
 }
 
 @Immutable
@@ -24,6 +29,8 @@ data class ModItem(
     val position: Int? = null,
     val canMoveUp: Boolean = false,
     val canMoveDown: Boolean = false,
+    /** The XML files in its `riivolution` folder. */
+    val xmls: List<String> = emptyList(),
 )
 
 /** One message at a time, shown under Play until acted on or dismissed. */
@@ -59,9 +66,17 @@ sealed interface ModsIntent {
     data object Play : ModsIntent
 
     data object DismissMessage : ModsIntent
+
+    /** A row gained focus: [name] for a mod, null for Play, Import or a banner. */
+    data class SelectMod(val name: String?) : ModsIntent
+
+    /** Import from the bottom screen: opens the same file picker as the top screen's Import. */
+    data object PickZip : ModsIntent
 }
 
 sealed interface ModsEffect {
     /** Every save asked for before Play is on disk, so the game reads the list as shown. */
     data object StartGame : ModsEffect
+
+    data object PickZip : ModsEffect
 }

@@ -7,6 +7,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import dagger.hilt.android.AndroidEntryPoint
+import jr.brian.faceship.dual.BottomScreenController
+import jr.brian.faceship.dual.BottomScreenRoute
 import jr.brian.faceship.home.HomeRoute
 import jr.brian.faceship.home.ModsViewModel
 import jr.brian.faceship.ui.theme.FsTheme
@@ -25,6 +27,11 @@ class HomeActivity : ComponentActivity() {
                 HomeRoute(viewModel = mods, onPlay = ::startGame)
             }
         }
+        lifecycle.addObserver(
+            BottomScreenController(this) {
+                FsTheme { BottomScreenRoute(viewModel = mods) }
+            },
+        )
         if (savedInstanceState == null && BuildConfig.DEV_EXTRAS &&
             intent.getBooleanExtra(EXTRA_AUTOSTART, false)
         ) {

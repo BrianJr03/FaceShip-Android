@@ -40,4 +40,16 @@
     <string name="mods_import_empty">That zip has no mods in it.</string>
     <string name="mods_save_failed">Couldn\'t save which mods are on: %1$s</string>
     <string name="mods_load_failed">Couldn\'t read the mods: %1$s</string>
+
+    <string name="bottom_mod_on">On, load order %1$d</string>
+    <string name="bottom_mod_off">Off</string>
+    <string name="bottom_mod_xmls">Riivolution files</string>
+    <string name="bottom_mod_no_xmls">No Riivolution XML files found</string>
+    <string name="bottom_summary_title">Your mods</string>
+    <plurals name="bottom_summary_on">
+        <item quantity="one">%1$d of %2$d mods is on</item>
+        <item quantity="other">%1$d of %2$d mods are on</item>
+    </plurals>
+    <string name="bottom_summary_no_game">Game files not found. Follow the steps on the top screen.</string>
+    <string name="bottom_summary_hint">Highlight a mod on the top screen to see its details here.</string>
 </resources>

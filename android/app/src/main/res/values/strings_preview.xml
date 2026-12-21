@@ -18,4 +18,5 @@
     <string name="preview_mod_name_2">Faster Spins</string>
     <string name="preview_mod_name_3">Blue Luma</string>
     <string name="preview_mod_error">the zip has no riivolution folder</string>
+    <string name="preview_mod_xml">ShinyStars.xml</string>
 </resources>
