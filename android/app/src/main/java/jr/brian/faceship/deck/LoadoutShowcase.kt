@@ -8,9 +8,11 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -23,6 +25,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import jr.brian.faceship.R
@@ -41,6 +45,9 @@ import jr.brian.faceship.safemode.SafeModeUiState
 import jr.brian.faceship.safemode.SafeModeViewModel
 import jr.brian.faceship.safemode.crashSuggestion
 import jr.brian.faceship.ui.components.NebulaBackground
+import jr.brian.faceship.ui.focus.FocusRoom
+import jr.brian.faceship.ui.focus.LocalFocusRoom
+import jr.brian.faceship.ui.focus.clipBelowStatusBar
 import jr.brian.faceship.ui.focus.fsScreenPadding
 import jr.brian.faceship.ui.theme.FsBesideRailPreviews
 import jr.brian.faceship.ui.theme.FsPreviews
@@ -97,14 +104,19 @@ fun LoadoutShowcase(
     DisposableEffect(Unit) {
         onDispose { currentOnIntent(ModsIntent.CancelCarry) }
     }
+    // The hint line under the filmstrip, so a focused tile scrolls it into view too.
+    var hintHeight by remember { mutableIntStateOf(0) }
+    val gap = FsTheme.spacing.lg
+    val filmstripRoom = FocusRoom(below = with(LocalDensity.current) { hintHeight.toDp() } + gap)
     NebulaBackground(planet = true, modifier = modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
             contentPadding = fsScreenPadding(),
-            verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.lg),
+            verticalArrangement = Arrangement.spacedBy(gap),
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
                 .fillMaxSize()
+                .clipBelowStatusBar()
                 .onPreviewKeyEvent { event ->
                     val native = event.nativeKeyEvent
                     val result = LoadoutKeys.resolve(
@@ -158,19 +170,21 @@ fun LoadoutShowcase(
             }
             if (state.mods.isNotEmpty()) {
                 item(key = KEY_FILMSTRIP) {
-                    Filmstrip(
-                        mods = state.mods,
-                        selected = state.showcased?.name,
-                        carrying = state.carrying,
-                        onIntent = onIntent,
-                    )
+                    CompositionLocalProvider(LocalFocusRoom provides filmstripRoom) {
+                        Filmstrip(
+                            mods = state.mods,
+                            selected = state.showcased?.name,
+                            carrying = state.carrying,
+                            onIntent = onIntent,
+                        )
+                    }
                 }
                 item(key = KEY_HINT) {
                     Text(
                         text = stringResource(if (deckShowing) R.string.loadout_hint_dual else R.string.loadout_hint_single),
                         style = FsTheme.typography.label,
                         color = FsTheme.colors.textSecondary,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().onSizeChanged { hintHeight = it.height },
                     )
                 }
             }

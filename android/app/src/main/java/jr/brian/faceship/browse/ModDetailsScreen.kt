@@ -43,6 +43,7 @@ import jr.brian.faceship.mods.GbModDetails
 import jr.brian.faceship.mods.GbScreenshot
 import jr.brian.faceship.ui.components.NebulaBackground
 import jr.brian.faceship.ui.focus.bringIntoViewOnFocus
+import jr.brian.faceship.ui.focus.clipBelowStatusBar
 import jr.brian.faceship.ui.focus.focusEdgeRoom
 import jr.brian.faceship.ui.focus.fsFocusIndication
 import jr.brian.faceship.ui.focus.fsScreenPadding
@@ -90,6 +91,7 @@ fun ModDetailsScreen(
             verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm),
             modifier = Modifier
                 .fillMaxSize()
+                .clipBelowStatusBar()
                 .scrollWhereFocusStops(listState),
         ) {
             item(key = KEY_HEADER) { DetailsHeader(state) }

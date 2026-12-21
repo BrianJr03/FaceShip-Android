@@ -2,6 +2,7 @@ package jr.brian.faceship.browse
 
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,7 +18,11 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
@@ -27,6 +32,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
@@ -40,7 +47,10 @@ import jr.brian.faceship.ui.components.FsButtonStyle
 import jr.brian.faceship.ui.components.NebulaBackground
 import jr.brian.faceship.ui.components.StatusBanner
 import jr.brian.faceship.ui.components.StatusTone
+import jr.brian.faceship.ui.focus.FocusRoom
+import jr.brian.faceship.ui.focus.LocalFocusRoom
 import jr.brian.faceship.ui.focus.bringIntoViewOnFocus
+import jr.brian.faceship.ui.focus.clipBelowStatusBar
 import jr.brian.faceship.ui.focus.fsScreenPadding
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
@@ -92,6 +102,7 @@ fun BrowseScreen(
         runCatching { (if (showSearch) searchFocus else firstCardFocus).requestFocus() }
     }
     LoadMoreEffect(gridState = gridState, onIntent = onIntent)
+    val firstRoom = firstRowRoom(state = state, showSearch = showSearch, gridState = gridState)
     NebulaBackground(modifier = modifier.fillMaxSize()) {
         LazyVerticalGrid(
             columns = GridCells.Adaptive(FsTheme.spacing.xxxl * CARD_WIDTH_STEPS),
@@ -99,15 +110,15 @@ fun BrowseScreen(
             contentPadding = fsScreenPadding(),
             horizontalArrangement = Arrangement.spacedBy(FsTheme.spacing.md),
             verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.md),
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().clipBelowStatusBar(),
         ) {
             if (showSearch) {
-                fullWidth(KEY_SEARCH) {
+                fullWidth(KEY_SEARCH, firstRoom.heights) {
                     SearchRow(state = state, onIntent = onIntent, focusRequester = searchFocus)
                 }
                 // One screen has no deck, so the categories show here for the gamepad.
                 if (state.showCategories) {
-                    fullWidth(KEY_CATEGORIES) {
+                    fullWidth(KEY_CATEGORIES, firstRoom.heights) {
                         CategoryChips(
                             categories = state.categories,
                             selectedId = state.categoryId,
@@ -117,17 +128,19 @@ fun BrowseScreen(
                     }
                 }
             }
-            fullWidth(KEY_HEADER) { ResultsHeader(state = state, deckHintRes = deckHintRes.takeUnless { showSearch }) }
-            statusItem(state = state, onIntent = onIntent)
+            fullWidth(KEY_HEADER, firstRoom.heights) { ResultsHeader(state = state, deckHintRes = deckHintRes.takeUnless { showSearch }) }
+            statusItem(state = state, onIntent = onIntent, heights = firstRoom.heights)
             items(state.mods, key = { it.id }) { mod ->
-                RestorableCard(
-                    mod = mod,
-                    restore = mod.id == restoreFocusTo,
-                    onOpen = { onOpen(mod) },
-                    onFocusRestored = onFocusRestored,
-                    onFocused = { onFocusMod(mod) },
-                    focusRequester = if (mod.id == firstId) firstCardFocus else null,
-                )
+                CompositionLocalProvider(LocalFocusRoom provides firstRoom.roomFor(mod.id)) {
+                    RestorableCard(
+                        mod = mod,
+                        restore = mod.id == restoreFocusTo,
+                        onOpen = { onOpen(mod) },
+                        onFocusRestored = onFocusRestored,
+                        onFocused = { onFocusMod(mod) },
+                        focusRequester = if (mod.id == firstId) firstCardFocus else null,
+                    )
+                }
             }
             if (state.status == BrowseStatus.Ready) {
                 fullWidth(KEY_FOOTER) { ResultsFooter(state = state, onIntent = onIntent) }
@@ -136,8 +149,59 @@ fun BrowseScreen(
     }
 }
 
-private fun LazyGridScope.fullWidth(key: String, content: @Composable LazyGridItemScope.() -> Unit) {
-    item(key = key, span = { GridItemSpan(maxLineSpan) }, content = content)
+/** A full-width item; with [heights] it records its height there, as one of the items above the cards. */
+private fun LazyGridScope.fullWidth(
+    key: String,
+    heights: MutableMap<String, Int>? = null,
+    content: @Composable LazyGridItemScope.() -> Unit,
+) {
+    item(key = key, span = { GridItemSpan(maxLineSpan) }) {
+        if (heights == null) {
+            content()
+        } else {
+            val scope = this
+            Box(modifier = Modifier.onSizeChanged { heights[key] = it.height }) { scope.content() }
+        }
+    }
+}
+
+/**
+ * The [LocalFocusRoom] for the cards: the first row asks for the items above it ([heights], kept
+ * for each lead item even while it is scrolled out) so focusing it scrolls the grid fully to the
+ * top, with the header in view.
+ */
+private class FirstRowRoom(
+    val heights: MutableMap<String, Int>,
+    private val firstRow: Set<Any>,
+    private val above: FocusRoom,
+) {
+    fun roomFor(id: Long): FocusRoom = if (id in firstRow) above else NO_ROOM
+}
+
+private val NO_ROOM = FocusRoom()
+
+@Composable
+private fun firstRowRoom(state: BrowseUiState, showSearch: Boolean, gridState: LazyGridState): FirstRowRoom {
+    val heights = remember { mutableStateMapOf<String, Int>() }
+    val firstId = state.mods.firstOrNull()?.id
+    val firstRow by remember(gridState, firstId) {
+        derivedStateOf { firstRowKeys(gridState.layoutInfo.visibleItemsInfo.map { it.key to it.row }, firstId) }
+    }
+    val leads = buildList {
+        if (showSearch) add(KEY_SEARCH)
+        if (showSearch && state.showCategories) add(KEY_CATEGORIES)
+        add(KEY_HEADER)
+        if (state.status != BrowseStatus.Ready) add(KEY_STATUS)
+    }
+    val gap = FsTheme.spacing.md
+    val above = with(LocalDensity.current) { leads.sumOf { heights[it] ?: 0 }.toDp() } + gap * leads.size
+    return FirstRowRoom(heights = heights, firstRow = firstRow, above = FocusRoom(above = above))
+}
+
+/** The keys in the same grid row as [firstKey], from each visible item's key and row. */
+internal fun firstRowKeys(rows: List<Pair<Any, Int>>, firstKey: Any?): Set<Any> {
+    val row = rows.firstOrNull { it.first == firstKey }?.second ?: return emptySet()
+    return rows.filter { it.second == row }.mapTo(mutableSetOf()) { it.first }
 }
 
 @Composable
@@ -257,23 +321,27 @@ private fun sortTitle(sort: GbSort, category: String?): String = when {
     else -> stringResource(R.string.browse_most_downloaded_in, category)
 }
 
-private fun LazyGridScope.statusItem(state: BrowseUiState, onIntent: (BrowseIntent) -> Unit) {
+private fun LazyGridScope.statusItem(
+    state: BrowseUiState,
+    onIntent: (BrowseIntent) -> Unit,
+    heights: MutableMap<String, Int>,
+) {
     when (val status = state.status) {
         BrowseStatus.Ready -> Unit
-        BrowseStatus.Loading -> fullWidth(KEY_STATUS) { LoadingRow(stringResource(R.string.browse_loading)) }
-        BrowseStatus.TooShort -> fullWidth(KEY_STATUS) {
+        BrowseStatus.Loading -> fullWidth(KEY_STATUS, heights) { LoadingRow(stringResource(R.string.browse_loading)) }
+        BrowseStatus.TooShort -> fullWidth(KEY_STATUS, heights) {
             StatusBanner(
                 tone = StatusTone.Info,
                 message = pluralStringResource(R.plurals.browse_too_short, SEARCH_MIN_LETTERS, SEARCH_MIN_LETTERS),
             )
         }
-        BrowseStatus.Empty -> fullWidth(KEY_STATUS) {
+        BrowseStatus.Empty -> fullWidth(KEY_STATUS, heights) {
             EmptyState(
                 title = stringResource(R.string.browse_empty_title),
                 message = stringResource(R.string.browse_empty_message),
             )
         }
-        is BrowseStatus.Failed -> fullWidth(KEY_STATUS) {
+        is BrowseStatus.Failed -> fullWidth(KEY_STATUS, heights) {
             ProblemState(problem = status.problem, onRetry = { onIntent(BrowseIntent.Retry) })
         }
     }

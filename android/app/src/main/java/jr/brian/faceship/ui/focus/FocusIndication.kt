@@ -13,9 +13,11 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -23,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Rect
@@ -31,6 +34,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
@@ -38,6 +42,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.util.lerp
 import jr.brian.faceship.ui.theme.FsTheme
@@ -101,6 +106,7 @@ fun animateFocusFill(focused: Boolean, rest: Color, focusedColor: Color): State<
  * same room around it that [fsScreenPadding] leaves at a list's ends (the safe drawing insets plus
  * the screen margin, more below), and [focusEdgeRoom] at the sides of a row, so the focus ring,
  * the scale lift and its card's edge stay clear of the system bars at either end of a list.
+ * [LocalFocusRoom] adds room for neighbors that must show with it (a header above, a hint below).
  * [focusControl] applies it, so every gamepad control has it.
  */
 fun Modifier.bringIntoViewOnFocus(key: Any? = null): Modifier = composed {
@@ -110,8 +116,9 @@ fun Modifier.bringIntoViewOnFocus(key: Any? = null): Modifier = composed {
     val density = LocalDensity.current
     val insets = WindowInsets.safeDrawing
     val spacing = FsTheme.spacing
-    val above = insets.getTop(density) + with(density) { spacing.xl.toPx() }
-    val below = insets.getBottom(density) + with(density) { listEndMargin().toPx() }
+    val room = LocalFocusRoom.current
+    val above = insets.getTop(density) + with(density) { (spacing.xl + room.above).toPx() }
+    val below = insets.getBottom(density) + with(density) { (listEndMargin() + room.below).toPx() }
     val side = with(density) { focusEdgeRoom().toPx() }
     LaunchedEffect(focused, key) {
         if (focused) requester.bringIntoView(focusClearance(size.toSize(), above, below, side))
@@ -119,6 +126,26 @@ fun Modifier.bringIntoViewOnFocus(key: Any? = null): Modifier = composed {
     bringIntoViewRequester(requester)
         .onSizeChanged { size = it }
         .onFocusChanged { focused = it.hasFocus }
+}
+
+/**
+ * Extra room [bringIntoViewOnFocus] asks for around the controls inside it: the height of the
+ * items [above] (a list's header, so its first row scrolls the list fully up) or [below] (a hint
+ * line) that must come into view with them.
+ */
+@Immutable
+data class FocusRoom(val above: Dp = 0.dp, val below: Dp = 0.dp)
+
+val LocalFocusRoom = compositionLocalOf { FocusRoom() }
+
+/**
+ * Keeps a list that scrolls under the status bar from drawing there: its content is clipped below
+ * the top safe drawing inset, so items scrolled past it never cover the clock and system icons.
+ * Layout and scrolling are unchanged, so [fsScreenPadding] still lets the first item start clear.
+ */
+fun Modifier.clipBelowStatusBar(): Modifier = composed {
+    val top = WindowInsets.safeDrawing.getTop(LocalDensity.current).toFloat()
+    drawWithContent { clipRect(top = top) { this@drawWithContent.drawContent() } }
 }
 
 /**
