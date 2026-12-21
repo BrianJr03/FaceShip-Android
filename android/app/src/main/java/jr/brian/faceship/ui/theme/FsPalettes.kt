@@ -225,6 +225,7 @@ val GalaxyFsSky = FsSky(
     sparkleCount = 10,
     showcaseHeader = true,
     starBitBurst = true,
+    focusPip = true,
     sparkleColors = listOf(
         Color(0xFFFF7EC7),
         Color(0xFF6FD3FF),

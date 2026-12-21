@@ -57,6 +57,10 @@ data class FsFocus(
     val glowRadius: Dp = 18.dp,
     val glowSpread: Dp = 2.dp,
     val glowAlpha: Float = 0.42f,
+    /** Galaxy's Star Pointer on the ring's top end corner ([FsSky.focusPip]): its side. */
+    val pipSize: Dp = 14.dp,
+    /** How far the pip turns (degrees) as it settles onto a newly focused control. */
+    val pipTurn: Float = 15f,
 )
 
 /** The Observatory sky: starfield density and look, and the planet and ship marks' sizes. */
@@ -115,4 +119,6 @@ data class FsSky(
     val starBitRadius: Dp = 6.dp,
     /** How far the Star Bits fly from the center. */
     val starBitReach: Dp = 140.dp,
+    /** A Star Pointer marks the gamepad focus beside the ring (Galaxy). */
+    val focusPip: Boolean = false,
 )

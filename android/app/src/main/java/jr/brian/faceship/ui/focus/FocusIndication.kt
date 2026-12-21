@@ -56,7 +56,8 @@ import jr.brian.faceship.ui.theme.FsTheme
  * ring outside [shape], a warm glow behind it and a [scale] lift. Animates with the focus motion
  * token and snaps under reduced motion. Place it before the control's clip and background; the
  * ring and glow draw outside the bounds, so parents need [FsFocus.ringGap] + [FsFocus.ringWidth]
- * of room (the glow may fade past that).
+ * of room (the glow may fade past that). In Galaxy a Star Pointer ([focusPip]) sits on the ring's
+ * top end corner within that same room.
  */
 fun Modifier.fsFocusIndication(
     interactionSource: InteractionSource,
@@ -92,7 +93,7 @@ fun Modifier.fsFocusIndication(
         translate(-inset, -inset) {
             drawOutline(ring, colors.focusRing.copy(alpha = progress), style = Stroke(stroke))
         }
-    }
+    }.focusPip { progress }
 }
 
 /** A control's fill: [rest] normally, [focusedColor] (the raised step) while it has focus. */
