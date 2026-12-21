@@ -4,10 +4,13 @@ All notable changes to FaceShip Android (the Android app in `android/`) are list
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-21
+
 ### Added
 - Crash reports now name the file a crash happened in on Android (the game library, the GPU driver or another library) and how far into it, so a driver crash can be told from a game one.
 
 ### Changed
+- The game is up to date with FaceShip 1.1.3. On the AYN Thor with a Turnip driver, alpha-tested edges (grass, flowers, fences) are smoothed again; Qualcomm's own driver keeps its workarounds.
 - The game's frame cap now follows the screen's refresh rate by default (Monitor refresh) instead of drawing as fast as it can: the same frame rate, steadier, with less work for the GPU. This is for new settings: once settings have been saved (changing any game setting or turning a mod on or off saves them), the frame cap stays as it was until you change it in the game's settings menu.
 
 ### Fixed
