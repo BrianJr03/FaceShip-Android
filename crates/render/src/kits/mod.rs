@@ -3,7 +3,14 @@
 //! there; see `tools/hd-pack/src/kits.rs`). Nothing of them is in the repository: their
 //! functions and structures are declared here as their headers lay them out, and a kit that is
 //! not there is simply not offered.
+//!
+//! DLSS on Linux (x86-64) is DLSS's own Linux programs, run by the NVIDIA driver's NGX
+//! (`dlss_ngx.rs`), in place of Streamline (`dlss.rs`), through the same functions.
 
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+pub(crate) mod dlss;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[path = "dlss_ngx.rs"]
 pub(crate) mod dlss;
 pub(crate) mod ffx;
 pub(crate) mod xess;
@@ -14,8 +21,8 @@ use std::path::{Path, PathBuf};
 use sb4_settings::Upscaler;
 
 /// A kit's program under `kits`, if the kit was fetched whole and has it. The kits are Windows
-/// programs, but FSR's: on Linux it is FSR 3.1 built from AMD's open source (see [`ffx`]), and
-/// on macOS there is none.
+/// programs, but FSR's and DLSS's: on Linux FSR's is FSR 3.1 built from AMD's open source (see
+/// [`ffx`]) and DLSS's is NVIDIA's own Linux programs (see [`dlss`]); on macOS there is none.
 fn kit_program(kits: &Path, upscaler: Upscaler, program: &str) -> Option<PathBuf> {
     let id = upscaler.kit()?;
     let path = kits.join(id).join(program);
@@ -32,7 +39,7 @@ pub(crate) fn xess_program(kits: &Path) -> Option<PathBuf> {
     kit_program(kits, Upscaler::Xess, xess::PROGRAM)
 }
 
-/// Streamline's program (DLSS's way in), where it was fetched.
+/// Streamline's program (DLSS's way in), or on Linux DLSS's own, where it was fetched.
 pub(crate) fn dlss_program(kits: &Path) -> Option<PathBuf> {
     kit_program(kits, Upscaler::Dlss, dlss::PROGRAM)
 }
@@ -50,8 +57,8 @@ pub fn frame_generation_offered(kits: Option<&Path>) -> Vec<sb4_settings::FrameG
     if kits.and_then(fsr_frame_generation).is_some() {
         offered.push(sb4_settings::FrameGeneration::Fsr);
     }
-    // DLSS's, a Streamline plugin beside the DLSS upscaler's.
-    if kits.is_some_and(|k| dlss_program(k).is_some() && sb4_hd::frame_generation_fetched(k, "dlss")) {
+    // DLSS's, a Streamline plugin beside the DLSS upscaler's (Windows only: Linux's DLSS has none).
+    if cfg!(windows) && kits.is_some_and(|k| dlss_program(k).is_some() && sb4_hd::frame_generation_fetched(k, "dlss")) {
         offered.push(sb4_settings::FrameGeneration::Dlss);
     }
     offered
@@ -213,7 +220,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&kits);
     }
 
-    /// Linux: FSR's upscaler with its Linux library, and no other kit, nor frame generation.
+    /// Linux: FSR's upscaler with its Linux library, and on x86-64 DLSS's with its, and no other
+    /// kit, nor frame generation.
     #[test]
     #[cfg(target_os = "linux")]
     fn only_fsrs_upscaler_is_offered_on_linux() {
@@ -235,6 +243,17 @@ mod tests {
         std::fs::write(kits.join("xess").join(sb4_hd::KIT_STAMP), b"").unwrap();
         std::fs::write(kits.join("xess").join(xess::PROGRAM), b"").unwrap();
         assert_eq!(offered(Some(&kits)).last(), Some(&sb4_settings::Upscaler::Fsr));
+        // DLSS: Windows' kit is not loaded here; on x86-64 its Linux library is, without frame
+        // generation.
+        std::fs::create_dir_all(kits.join("dlss")).unwrap();
+        std::fs::write(kits.join("dlss").join(sb4_hd::KIT_STAMP), b"").unwrap();
+        std::fs::write(kits.join("dlss").join("sl.interposer.dll"), b"").unwrap();
+        std::fs::write(kits.join("dlss").join(sb4_hd::frame_generation_program("dlss").unwrap()), b"").unwrap();
+        assert_eq!(offered(Some(&kits)).last(), Some(&sb4_settings::Upscaler::Fsr));
+        std::fs::write(kits.join("dlss").join(sb4_hd::DLSS_LINUX_LIBRARY), b"").unwrap();
+        let x86_64 = cfg!(target_arch = "x86_64");
+        assert_eq!(offered(Some(&kits)).last() == Some(&sb4_settings::Upscaler::Dlss), x86_64);
+        assert_eq!(frame_generation_offered(Some(&kits)), vec![sb4_settings::FrameGeneration::Off]);
         let _ = std::fs::remove_dir_all(&kits);
     }
 

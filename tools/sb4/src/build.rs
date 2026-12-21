@@ -8,7 +8,7 @@
 
 use crate::{AnyResult, check_game_folder, dol_file, load_dol, recompile, region_map, region_of, sdl};
 use sb4_settings::{Region, built::Programs};
-use sb4_hd::choices::{Choices, DLSS_NOTICE, HD_TIME, HD_TIME_SHORT, Part, Wanted};
+use sb4_hd::choices::{Choices, DLSS_GIVES, DLSS_NOTICE, HD_TIME, HD_TIME_SHORT, Part, Wanted};
 use std::error::Error;
 use std::ffi::{OsStr, OsString};
 use std::io::{BufRead, Write};
@@ -542,8 +542,9 @@ pub fn describe(part: Part) -> String {
     match part {
         Part::Hd => format!("HD texture pack: every texture upscaled four times in each direction; {HD_TIME}."),
         Part::Dlss => {
-            let size = sb4_kits::find("dlss").map(|k| k.download_words()).unwrap_or_default();
-            format!("NVIDIA DLSS ({size} to download): DLSS upscaling with Ray Reconstruction (the path tracer's denoiser), frame generation and Reflex, from NVIDIA's Streamline kit, for GeForce RTX cards only. {DLSS_NOTICE}")
+            let size = sb4_kits::for_this_system("dlss").or(sb4_kits::find("dlss")).map(|k| k.download_words()).unwrap_or_default();
+            let from = if cfg!(windows) { "NVIDIA's Streamline kit" } else { "NVIDIA's DLSS SDK, run by NVIDIA's driver" };
+            format!("NVIDIA DLSS ({size} to download): {DLSS_GIVES}, from {from}, for GeForce RTX cards only. {DLSS_NOTICE}")
         }
         Part::Fsr => {
             let size = sb4_kits::for_this_system("fsr").or(sb4_kits::find("fsr")).map(|k| k.download_words()).unwrap_or_default();
@@ -978,7 +979,7 @@ fn seconds(duration: Duration) -> String {
 
 /// Whether `part` is a kit this system takes, so asked about and fetched: on Windows each kit's
 /// own programs; on Linux FSR's upscaler, built for it by this project, once its release is
-/// pinned (see `sb4_kits::fsr_linux`); elsewhere none.
+/// pinned (see `sb4_kits::fsr_linux`), and on x86-64 DLSS's Linux programs; elsewhere none.
 pub fn kit_here(part: Part) -> bool {
     part.is_kit() && sb4_kits::for_this_system(part.id()).is_some()
 }
@@ -1527,7 +1528,9 @@ mod tests {
         assert!(shown.contains("Please answer y or n."), "{shown}");
         // What each is for, how long or how big, and NVIDIA's words where DLSS is chosen.
         assert!(shown.contains("takes") || shown.contains("about 50 minutes"), "{shown}");
-        assert!(shown.contains("276 MB") && shown.contains("Ray Reconstruction") && shown.contains("driver updater runs at each start"), "{shown}");
+        // (On x86-64 Linux the kit is the DLSS SDK's Linux programs.)
+        let size = if cfg!(all(target_os = "linux", target_arch = "x86_64")) { "108 MB" } else { "276 MB" };
+        assert!(shown.contains(size) && shown.contains("Ray Reconstruction") && shown.contains("driver updater runs at each start"), "{shown}");
         assert!(shown.contains("sb4 build --hd"), "how to add it later: {shown}");
         // The end of the input answers with the defaults.
         let (answers, _) = asks(&[Part::Hd, Part::Fsr], &defaults, "");
@@ -1557,15 +1560,17 @@ mod tests {
         assert!(!wanted.dlss && !wanted.hd);
         if !cfg!(windows) {
             // Where the kits are not programs of the system, none is asked about or wanted, even
-            // one the command line names (on Linux, FSR's alone may be).
+            // one the command line names (on Linux, FSR's and, on x86-64, DLSS's may be).
             let mut given = Options::default();
             given.given.set(Part::Dlss, true);
+            given.given.set(Part::Xess, true);
             let mut out = Vec::new();
             let (_, wanted, _) = settle(&root, &given, true, &mut "n\n".as_bytes(), &mut out, &|| true);
-            assert!(!wanted.dlss && !wanted.xess && !wanted.hd);
+            assert!(!wanted.xess && !wanted.hd);
+            assert_eq!(wanted.dlss, kit_here(Part::Dlss));
             assert_eq!(wanted.fsr, kit_here(Part::Fsr));
             let shown = String::from_utf8(out).unwrap();
-            assert!(!shown.contains("Intel XeSS") && !shown.contains("NVIDIA DLSS"), "{shown}");
+            assert!(!shown.contains("Intel XeSS") && !shown.contains("NVIDIA DLSS"), "named, so not asked: {shown}");
             assert_eq!(shown.contains("AMD FSR"), kit_here(Part::Fsr), "{shown}");
             let _ = std::fs::remove_dir_all(&root);
             return;
@@ -1627,14 +1632,20 @@ mod tests {
             assert!(said.contains("Intel XeSS") && said.contains("not fetched (it could not be)") && said.contains("sb4 build --xess"), "{said}");
             assert!(said.contains("NVIDIA DLSS") && said.contains("sb4 build --dlss") && said.contains("276 MB"), "{said}");
         } else {
-            // Elsewhere each kit says why it is not there, and nothing says how to add one.
-            for kit in ["NVIDIA DLSS", "Intel XeSS"] {
-                assert!(said.lines().any(|line| line.contains(kit) && line.contains("no (a Windows program)")), "{said}");
+            // Elsewhere each kit says why it is not there, and nothing says how to add one (but
+            // DLSS's on x86-64 Linux, which is there to fetch).
+            assert!(said.lines().any(|line| line.contains("Intel XeSS") && line.contains("no (a Windows program)")), "{said}");
+            if kit_here(Part::Dlss) {
+                let dlss = format!("sb4 build --dlss` ({} to download)", sb4_hd::choices::DLSS_DOWNLOAD);
+                assert!(said.lines().any(|line| line.contains("NVIDIA DLSS") && line.contains(&dlss)), "{said}");
+            } else {
+                assert!(said.lines().any(|line| line.contains("NVIDIA DLSS") && line.contains("no (a Windows program)")), "{said}");
+                assert!(!said.contains("sb4 build --dlss"), "{said}");
             }
             // FSR's, on Linux, once it is released for it; till then, it says so.
             let fsr = if kit_here(Part::Fsr) { "yes" } else if cfg!(target_os = "linux") { "no (not built for Linux yet)" } else { "no (a Windows program)" };
             assert!(said.lines().any(|line| line.contains("AMD FSR") && line.contains(fsr)), "{said}");
-            assert!(!said.contains("sb4 build --dlss") && !said.contains("sb4 build --xess"), "{said}");
+            assert!(!said.contains("sb4 build --xess"), "{said}");
         }
         assert!(summary(&root, &wanted, true, &[], false).join("\n").contains("sb4 hd-pack"));
         let _ = std::fs::remove_dir_all(&root);

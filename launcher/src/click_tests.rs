@@ -1478,14 +1478,16 @@ fn path_tracing_is_offered_where_a_card_traces_rays() {
     assert!(h.ctx.read_response(Id::new("path_tracing_materials").with(0usize)).is_none(), "no Materials row");
     h.click(Id::new("path_tracing").with(0usize));
     assert!(!h.state.settings.graphics.path_tracing);
-    // DLSS Ray Reconstruction denoises it where DLSS is offered (on by default, for DLSS).
+    // DLSS Ray Reconstruction denoises it where DLSS is offered (on by default, for DLSS): on
+    // Windows, and on x86-64 Linux through NVIDIA's driver.
     assert!(h.ctx.read_response(Id::new("ray_reconstruction").with(1usize)).is_none(), "no DLSS, no Ray Reconstruction");
-    if !cfg!(windows) {
+    if !cfg!(any(windows, all(target_os = "linux", target_arch = "x86_64"))) {
         return;
     }
     let kits = h.game.join("kits");
     std::fs::create_dir_all(kits.join("dlss")).unwrap();
     std::fs::write(kits.join("dlss").join(sb4_hd::KIT_STAMP), b"").unwrap();
+    std::fs::write(kits.join("dlss").join(sb4_hd::DLSS_LINUX_LIBRARY), b"").unwrap();
     h.state.kits = Some(kits);
     h.state.gpus = vec!["NVIDIA GeForce RTX 4080".into()];
     h.frame(vec![]);
@@ -1510,6 +1512,36 @@ fn linux_offers_fsr_with_its_linux_library() {
     h.click(Id::new("upscaler").with(1usize));
     assert_eq!(h.state.settings.graphics.upscaler, sb4_settings::Upscaler::Fsr);
     assert!(h.ctx.read_response(Id::new("frame_generation").with(1usize)).is_none(), "no frame generation");
+}
+
+/// x86-64 Linux offers DLSS where its kit has NVIDIA's Linux library and there is an NVIDIA card,
+/// with Ray Reconstruction for the path tracer and no frame generation.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn linux_offers_dlss_with_its_linux_library_on_an_nvidia_card() {
+    let mut h = Harness::new("upscaler-linux-dlss");
+    let kits = h.game.join("kits");
+    std::fs::create_dir_all(kits.join("dlss")).unwrap();
+    std::fs::write(kits.join("dlss").join(sb4_hd::KIT_STAMP), b"").unwrap();
+    // (Windows' frame generation plugin, were it there, is not Linux's.)
+    std::fs::write(kits.join("dlss").join("sl.dlss_g.dll"), b"").unwrap();
+    h.state.kits = Some(kits.clone());
+    h.state.gpus = vec!["NVIDIA GeForce RTX 4080".into()];
+    h.state.ray_tracing = true;
+    h.open_settings(Tab::Graphics);
+    assert!(h.ctx.read_response(Id::new("upscaler").with(2usize)).is_none(), "the kit without its Linux library: Off and FSR only");
+    std::fs::write(kits.join("dlss").join(sb4_hd::DLSS_LINUX_LIBRARY), b"").unwrap();
+    h.state.gpus = vec!["AMD Radeon RX 7900 XTX".into()];
+    h.frame(vec![]);
+    assert!(h.ctx.read_response(Id::new("upscaler").with(2usize)).is_none(), "no NVIDIA card, no DLSS");
+    h.state.gpus = vec!["NVIDIA GeForce RTX 4080".into()];
+    h.frame(vec![]);
+    h.click(Id::new("upscaler").with(2usize));
+    assert_eq!(h.state.settings.graphics.upscaler, sb4_settings::Upscaler::Dlss);
+    assert!(h.ctx.read_response(Id::new("frame_generation").with(1usize)).is_none(), "no frame generation");
+    h.click(Id::new("path_tracing").with(1usize));
+    h.frame(vec![]);
+    assert!(h.ctx.read_response(Id::new("ray_reconstruction").with(1usize)).is_some(), "Ray Reconstruction");
 }
 
 /// A Mac offers FSR and MetalFX and none of the kits' upscalers, no frame generation or path

@@ -1668,21 +1668,22 @@ fn fs_ztex(in: Varyings) -> FragOutDepth {
 }
 
 // For the upscalers that work over time: beside its colour a pixel writes how far what it shows
-// has moved since the picture before (location 1: from where it is to where it was, in
+// has moved since the picture before (location 2: from where it is to where it was, in
 // render-target pixels, x right and y down) and how little to trust the pictures before there
-// (location 2: 0 to trust them, up to 1 for not at all; the interface, which moves on its own,
+// (location 3: 0 to trust them, up to 1 for not at all; the interface, which moves on its own,
 // writes `INTERFACE_REACTIVE`). Each with a
-// weight in alpha, which the blend mixes them in by: 0 keeps what is there.
+// weight in alpha, which the blend mixes them in by: 0 keeps what is there. (Location 1 is left
+// empty: see `MOTION_SLOT` in the renderer.)
 struct FragOutMotion {
     @location(0) color: vec4<f32>,
-    @location(1) motion: vec4<f32>,
-    @location(2) reactive: vec4<f32>,
+    @location(2) motion: vec4<f32>,
+    @location(3) reactive: vec4<f32>,
 }
 
 struct FragOutMotionDepth {
     @location(0) color: vec4<f32>,
-    @location(1) motion: vec4<f32>,
-    @location(2) reactive: vec4<f32>,
+    @location(2) motion: vec4<f32>,
+    @location(3) reactive: vec4<f32>,
     @builtin(frag_depth) depth: f32,
 }
 

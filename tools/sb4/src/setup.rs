@@ -422,9 +422,63 @@ pub(crate) fn suggested_folder() -> PathBuf {
 }
 
 /// The folder a player sees this program in: its own, or, for the setup program of macOS, which
-/// is an app (`<folder>/FaceShip Setup.app/Contents/MacOS/<program>`), the folder the app is in.
+/// is an app (`<folder>/FaceShip Setup.app/Contents/MacOS/<program>`), the folder the app is in;
+/// for Linux's, which is an AppImage, the AppImage's (see [`own_file`]).
 pub(crate) fn program_folder() -> Option<PathBuf> {
-    folder_of_program(&std::env::current_exe().ok()?)
+    folder_of_program(&own_file()?)
+}
+
+/// This program's file as the player sees it. Linux's setup program is an AppImage: the program
+/// runs from inside it, from a folder its runtime mounts, or unpacks, for as long as it runs
+/// (`APPDIR`), and the AppImage itself is `APPIMAGE`. Elsewhere, and for a program started
+/// from anywhere else with those set (one this program started), its own file.
+pub(crate) fn own_file() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    if cfg!(target_os = "linux") {
+        let (image, appdir) = APPIMAGE_ENV.get().cloned().unwrap_or_else(|| (std::env::var_os("APPIMAGE"), std::env::var_os("APPDIR")));
+        if let Some(image) = appimage_of(&exe, image, appdir) {
+            return Some(image);
+        }
+    }
+    Some(exe)
+}
+
+/// `APPIMAGE` and `APPDIR` as the AppImage's runtime gave them to this program, kept by
+/// [`take_appimage_env`].
+static APPIMAGE_ENV: std::sync::OnceLock<(Option<std::ffi::OsString>, Option<std::ffi::OsString>)> = std::sync::OnceLock::new();
+
+/// Run from Linux's AppImage, takes what its runtime set in the environment (`APPIMAGE`,
+/// `APPDIR`, `ARGV0`, `OWD`) out of it, kept for [`own_file`]: the programs this one starts (the
+/// build, the launcher at the end) are not the AppImage, and would take them for their own. To
+/// be called first, before any other thread.
+pub(crate) fn take_appimage_env() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let (image, appdir) = (std::env::var_os("APPIMAGE"), std::env::var_os("APPDIR"));
+    let Ok(exe) = std::env::current_exe() else { return };
+    if appimage_of(&exe, image.clone(), appdir.clone()).is_none() {
+        // Not this program's AppImage (one that started it, a terminal say): left as it is.
+        return;
+    }
+    let _ = APPIMAGE_ENV.set((image, appdir));
+    for name in ["APPIMAGE", "APPDIR", "ARGV0", "OWD"] {
+        // SAFETY: called at the start of `main`, while no other thread reads the environment.
+        unsafe { std::env::remove_var(name) };
+    }
+}
+
+/// The AppImage `exe` runs from, where `appdir` (its runtime's `APPDIR`) holds it and `image`
+/// (`APPIMAGE`) is a file.
+fn appimage_of(exe: &Path, image: Option<std::ffi::OsString>, appdir: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let (image, appdir) = (PathBuf::from(image?), PathBuf::from(appdir?));
+    if !(image.is_absolute() && appdir.is_absolute() && image.is_file()) {
+        return None;
+    }
+    // (The program's own path is as the system resolved it, the runtime's folder as it was
+    // given, which may go through a link: a temporary folder reached through one, say.)
+    let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    (exe.starts_with(&appdir) || real(exe).starts_with(real(&appdir))).then_some(image)
 }
 
 fn folder_of_program(exe: &Path) -> Option<PathBuf> {
@@ -837,7 +891,7 @@ fn find_game(args: &Args, ask: &Ask, root: &Path) -> AnyResult<Chosen> {
         let question = "Drag your disc image (ISO, WBFS, CISO, WIA or RVZ) or extracted game folder into this window, then press Enter:";
         let Some(typed) = ask.line(question) else {
             // By this program's own file name: a player of a release has no `sb4`.
-            let program = std::env::current_exe().ok().and_then(|exe| exe.file_name().map(|name| name.to_string_lossy().into_owned())).unwrap_or_else(|| "sb4".into());
+            let program = own_file().and_then(|exe| exe.file_name().map(|name| name.to_string_lossy().into_owned())).unwrap_or_else(|| "sb4".into());
             let archives = found_archives();
             let hint = if archives.is_empty() { String::new() } else { format!(" {}", archive_words(&archives)) };
             return Err(format!("no copy of the game was found: put your disc image beside this program and run it again, or start it from a terminal as `{program} setup <disc image>`.{hint}").into());
@@ -2128,13 +2182,18 @@ fn unpack_source(root: &Path) -> AnyResult<()> {
 
 /// The script that makes the shortcuts, over the folders `SHORTCUT_FOLDERS` names.
 #[cfg(windows)]
-const SHORTCUT_SCRIPT: &str = "$shell = New-Object -ComObject WScript.Shell; \
+const SHORTCUT_SCRIPT: &str = "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; \
+    $shell = New-Object -ComObject WScript.Shell; \
+    $gone = { param($t) if (-not $t -or (Split-Path -Leaf $t) -ne 'sb4-launcher.exe') { return $false }; \
+    try { $r = [System.IO.Path]::GetPathRoot($t) } catch { return $false }; \
+    [bool]$r -and (Test-Path -LiteralPath $r) -and -not (Test-Path -LiteralPath $t) }; \
     foreach ($dir in @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('Desktop'))) { \
     $old = Join-Path $dir ($env:SB4_OLD_NAME + '.lnk'); \
-    if ((Test-Path -LiteralPath $old) -and ($shell.CreateShortcut($old).TargetPath -eq $env:SB4_LAUNCHER)) { Remove-Item -LiteralPath $old -Force } \
+    if (Test-Path -LiteralPath $old) { $t = $shell.CreateShortcut($old).TargetPath; \
+    if (($t -eq $env:SB4_LAUNCHER) -or (& $gone $t)) { Remove-Item -LiteralPath $old -Force; Write-Output \"removed $old\" } } \
     $path = Join-Path $dir ($env:SB4_NAME + '.lnk'); \
-    if (Test-Path -LiteralPath $path) { \
-    if ($shell.CreateShortcut($path).TargetPath -ne $env:SB4_LAUNCHER) { Write-Output \"kept $path\"; continue } \
+    if (Test-Path -LiteralPath $path) { $t = $shell.CreateShortcut($path).TargetPath; \
+    if (($t -ne $env:SB4_LAUNCHER) -and -not (& $gone $t)) { Write-Output \"kept $path\"; continue } \
     Remove-Item -LiteralPath $path -Force } \
     $link = $shell.CreateShortcut($path); \
     $link.TargetPath = $env:SB4_LAUNCHER; $link.WorkingDirectory = $env:SB4_ROOT; \
@@ -2173,9 +2232,10 @@ fn add_shortcuts(root: &Path) {
     }
     let launcher = long_path(&launcher);
     // A shortcut named FaceShip that starts another copy (one put there by hand, say) is left as
-    // it is. One with the old name that starts this copy gives way to the new one, and this
-    // copy's own is made anew, so that its file has the name as it is written today (Windows
-    // would keep the letters a trial build of 1.0.1 gave it: Faceship).
+    // it is. One with the old name that starts this copy, or a launcher that is gone (a copy
+    // deleted since, on a drive that is there: one on a drive unplugged stays), gives way to the new one, and this copy's own is made anew, so that its
+    // file has the name as it is written today (Windows would keep the letters a trial build of
+    // 1.0.1 gave it: Faceship). The desktop is then told of each (see `tell_the_shell`).
     let output = command("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", SHORTCUT_SCRIPT])
         .env("SB4_LAUNCHER", &launcher)
@@ -2186,15 +2246,56 @@ fn add_shortcuts(root: &Path) {
         .output();
     match output {
         Ok(out) if out.status.success() => {
+            let mut changed = Vec::new();
+            // (Written in UTF-8, which the script asks for: a folder's name can have any letters.)
             for line in String::from_utf8_lossy(&out.stdout).lines() {
+                let line = line.trim_start_matches('\u{feff}');
                 if let Some(path) = line.strip_prefix("made ") {
                     println!("Shortcut: {path}");
+                    changed.push((true, PathBuf::from(path)));
+                } else if let Some(path) = line.strip_prefix("removed ") {
+                    println!("Old shortcut removed: {path}");
+                    changed.push((false, PathBuf::from(path)));
                 } else if let Some(path) = line.strip_prefix("kept ") {
                     println!("note: {path} starts another copy of FaceShip, so it was left as it is");
                 }
             }
+            tell_the_shell(&changed);
         }
         _ => println!("note: the shortcuts could not be made; start the launcher from {}", launcher.display()),
+    }
+}
+
+/// Tells Windows' shell of the shortcuts made (true) and removed (false), and of their folders:
+/// the desktop did not always see a file deleted by another program, and kept showing the old
+/// shortcut beside the new one; that icon, its file gone, could not be deleted ("Item Not
+/// Found", issue of 1.1.2's setup run over a copy of 1.0.0).
+#[cfg(windows)]
+fn tell_the_shell(changed: &[(bool, PathBuf)]) {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn SHChangeNotify(event: i32, flags: u32, item1: *const std::ffi::c_void, item2: *const std::ffi::c_void);
+    }
+    const CREATE: i32 = 0x2;
+    const DELETE: i32 = 0x4;
+    const UPDATE_DIR: i32 = 0x1000;
+    const PATH: u32 = 0x5;
+    const FLUSH: u32 = 0x1000;
+    let wide = |path: &Path| path.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+    let mut folders: Vec<&Path> = Vec::new();
+    for (made, path) in changed {
+        let name = wide(path);
+        // SAFETY: a path, ended by a nul, that lives through the call.
+        unsafe { SHChangeNotify(if *made { CREATE } else { DELETE }, PATH, name.as_ptr().cast(), std::ptr::null()) };
+        if let Some(folder) = path.parent().filter(|f| !folders.contains(f)) {
+            folders.push(folder);
+        }
+    }
+    for folder in folders {
+        let name = wide(folder);
+        // SAFETY: as above; FLUSH waits until the shell has had it.
+        unsafe { SHChangeNotify(UPDATE_DIR, PATH | FLUSH, name.as_ptr().cast(), std::ptr::null()) };
     }
 }
 
@@ -2237,13 +2338,14 @@ pub fn reopen_in_terminal() -> bool {
 
 /// Where a Linux desktop started this program with no terminal (a double-click in a file
 /// manager): opens it again in one, so that it can ask its questions. False when none is found.
-/// The copy it opens has a terminal, so it never opens another.
+/// The copy it opens has a terminal, so it never opens another. (The AppImage, where this runs
+/// from one: what is inside it goes when this program ends, as it does once the terminal is open.)
 #[cfg(target_os = "linux")]
 pub fn reopen_in_terminal() -> bool {
     if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
         return false;
     }
-    let Ok(exe) = std::env::current_exe() else { return false };
+    let Some(exe) = own_file() else { return false };
     let terminals: [(&str, &[&str]); 9] = [
         ("x-terminal-emulator", &["-e"]),
         ("gnome-terminal", &["--"]),
@@ -2271,6 +2373,43 @@ mod tests {
         // Nobody there and nothing agreed to: nothing is installed either way.
         let nobody = super::Ask { can: false, agreed: false, admin: true };
         assert!(!nobody.install("Update Rust now?") && !nobody.install_as_admin("Run those now?"));
+    }
+
+    /// Linux's setup program is an AppImage: the program runs from the folder its runtime made
+    /// (`APPDIR`), and the player sees the AppImage (`APPIMAGE`).
+    #[test]
+    fn an_appimage_is_seen_as_the_program() {
+        use std::path::Path;
+        let dir = std::env::temp_dir().join(format!("sb4-appimage-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let image = dir.join("FaceShip-Setup-v1.1.3-linux-x86_64.AppImage");
+        std::fs::write(&image, b"").unwrap();
+        // (Where the runtime mounts it, as /tmp/.mount_FaceShAbCdEf: the folder need not be there.)
+        let mounted = &dir.join(".mount_FaceShAbCdEf");
+        let inside = mounted.join("usr").join("bin").join("faceship-setup");
+        let of = |exe: &Path, image: Option<&Path>, appdir: Option<&Path>| super::appimage_of(exe, image.map(|p| p.as_os_str().to_owned()), appdir.map(|p| p.as_os_str().to_owned()));
+        assert_eq!(of(&inside, Some(&image), Some(mounted)), Some(image.clone()));
+        // Not for a program elsewhere that was started with them set, nor when either is missing,
+        // nor when the AppImage named is not a file, nor for paths not whole.
+        assert_eq!(of(&dir.join("FaceShip").join("sb4-launcher"), Some(&image), Some(mounted)), None);
+        assert_eq!(of(&inside, None, Some(mounted)), None);
+        assert_eq!(of(&inside, Some(&image), None), None);
+        assert_eq!(of(&inside, Some(&dir.join("gone.AppImage")), Some(mounted)), None);
+        assert_eq!(of(&inside, Some(Path::new("relative.AppImage")), Some(mounted)), None);
+        assert_eq!(of(Path::new("usr/bin/faceship-setup"), Some(&image), Some(Path::new("usr"))), None);
+        // The runtime's folder given through a link, the program's path resolved.
+        #[cfg(unix)]
+        {
+            let real = dir.join("real");
+            let bin = real.join(".mount_FaceShAbCdEf").join("usr").join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            std::fs::write(bin.join("faceship-setup"), b"").unwrap();
+            let link = dir.join("link");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            let exe = std::fs::canonicalize(bin.join("faceship-setup")).unwrap();
+            assert_eq!(of(&exe, Some(&image), Some(&link.join(".mount_FaceShAbCdEf"))), Some(image.clone()));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The setup program of macOS is an app: "beside the program" is beside the app, where a
@@ -2547,7 +2686,24 @@ mod tests {
         shortcut(&start.join("Starship.lnk"), &launcher);
         shortcut(&start.join("Faceship.lnk"), &launcher);
         shortcut(&desktop.join("FaceShip.lnk"), &other);
-        let script = SHORTCUT_SCRIPT.replace(SHORTCUT_FOLDERS, "@($env:T_START, $env:T_DESKTOP)");
+        // The desktop also has the old shortcut to a copy deleted since; and a folder of its
+        // own, one called FaceShip to a deleted copy, and one with the old name to another
+        // program of that name, which stays.
+        let deleted = home.join("deleted").join("target").join("release").join("sb4-launcher.exe");
+        shortcut(&desktop.join("Starship.lnk"), &deleted);
+        // (Its name has letters past ASCII, which the paths said back keep.)
+        let third = home.join("third J\u{fc}rgen");
+        std::fs::create_dir_all(&third).unwrap();
+        shortcut(&third.join("FaceShip.lnk"), &deleted);
+        shortcut(&third.join("Starship.lnk"), &other);
+        // A fourth has both to a copy on a drive that is not there (unplugged): they stay.
+        let missing = (b'D'..=b'Z').rev().map(char::from).find(|d| !Path::new(&format!("{d}:\\")).exists()).expect("a drive letter not in use");
+        let unplugged = PathBuf::from(format!("{missing}:\\FaceShip\\target\\release\\sb4-launcher.exe"));
+        let away = home.join("away");
+        std::fs::create_dir_all(&away).unwrap();
+        shortcut(&away.join("FaceShip.lnk"), &unplugged);
+        shortcut(&away.join("Starship.lnk"), &unplugged);
+        let script = SHORTCUT_SCRIPT.replace(SHORTCUT_FOLDERS, "@($env:T_START, $env:T_DESKTOP, $env:T_THIRD, $env:T_AWAY)");
         let out = command("powershell")
             .args(["-NoProfile", "-NonInteractive", "-Command", &script])
             .env("SB4_LAUNCHER", &launcher)
@@ -2556,6 +2712,8 @@ mod tests {
             .env("SB4_OLD_NAME", OLD_NAME)
             .env("T_START", &start)
             .env("T_DESKTOP", &desktop)
+            .env("T_THIRD", &third)
+            .env("T_AWAY", &away)
             .output()
             .unwrap();
         let said = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -2566,6 +2724,11 @@ mod tests {
         let names: Vec<String> = std::fs::read_dir(&start).unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
         assert_eq!(names, ["FaceShip.lnk"], "{said}");
         assert!(said.contains("kept") && desktop.join("FaceShip.lnk").exists(), "the one to another copy stays: {said}");
+        assert!(!desktop.join("Starship.lnk").exists() && said.contains(&format!("removed {}", desktop.join("Starship.lnk").display())), "the old one to a deleted copy is gone: {said}");
+        assert!(third.join("Starship.lnk").exists(), "the old name's shortcut to another program stays: {said}");
+        assert!(said.contains(&format!("made {}", third.join("FaceShip.lnk").display())), "one to a deleted copy gives way: {said}");
+        assert!(away.join("Starship.lnk").exists() && said.contains(&format!("kept {}", away.join("FaceShip.lnk").display())), "a copy on a drive unplugged is not gone: {said}");
+        assert!(!said.starts_with('\u{feff}'), "{said}");
         std::fs::remove_dir_all(&home).unwrap();
     }
 
@@ -2589,7 +2752,7 @@ mod tests {
         let notice = wine_notice("9.0");
         assert!(notice.contains("Wine or Proton (9.0)") && notice.contains("linux-x86_64") && notice.contains("github.com/tangerineturtle1/Faceship"));
         // The file's name as the release has it, with the v of its tag.
-        assert!(notice.contains(&format!("FaceShip-Setup-v{}-linux-x86_64", env!("CARGO_PKG_VERSION"))));
+        assert!(notice.contains(&format!("FaceShip-Setup-v{}-linux-x86_64.AppImage", env!("CARGO_PKG_VERSION"))));
     }
 
     fn game_folder(dir: &Path, id: &str) {
@@ -2732,7 +2895,7 @@ mod tests {
 pub(crate) fn wine_notice(wine: &str) -> String {
     format!(
         "This is FaceShip's Windows setup program, and it is running under Wine or Proton ({wine}). It cannot build for this system: FaceShip has a Linux setup program of its own, which builds the Linux game, and needs no Wine.\n\n\
-         Download FaceShip-Setup-v{}-linux-x86_64 from the Releases page of https://github.com/tangerineturtle1/Faceship, allow it to run as a program (chmod +x, or the file manager's Properties), and start it. On a Steam Deck, do this in Desktop Mode.",
+         Download FaceShip-Setup-v{}-linux-x86_64.AppImage from the Releases page of https://github.com/tangerineturtle1/Faceship, allow it to run as a program (chmod +x, or the file manager's Properties), and start it. On a Steam Deck, do this in Desktop Mode.",
         env!("CARGO_PKG_VERSION")
     )
 }

@@ -411,6 +411,32 @@ fn unpack_by_system(archive: &Path, format: Format, to: &Path, stop: &dyn Fn() -
     Err(format!("{name} could not be unpacked ({})", failed.join("; ")))
 }
 
+/// Makes every file and folder in `dir` (and `dir`) writable by its owner; links are left as
+/// they are, and not followed.
+fn make_writable_within(dir: &Path) {
+    let Ok(meta) = std::fs::symlink_metadata(dir) else { return };
+    if meta.file_type().is_symlink() {
+        return;
+    }
+    if meta.permissions().readonly() {
+        let mut permissions = meta.permissions();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            permissions.set_mode(permissions.mode() | if meta.is_dir() { 0o700 } else { 0o200 });
+        }
+        #[cfg(not(unix))]
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        let _ = std::fs::set_permissions(dir, permissions);
+    }
+    if meta.is_dir() {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            make_writable_within(&entry.path());
+        }
+    }
+}
+
 /// A folder name for a mod: letters, digits, spaces, `-`, `_` and `.`, not starting with `.`.
 pub fn folder_name(name: &str) -> String {
     let cleaned: String = name.chars().map(|c| if c.is_alphanumeric() || " -_.".contains(c) { c } else { '_' }).collect();
@@ -439,6 +465,9 @@ pub fn install_or_stop(archive: &Path, name: &str, mods_dir: &Path, stop: &dyn F
         if stop() {
             return Err(STOPPED.into());
         }
+        // What an archive made on Windows marked read-only (a Linux unpacker keeps it so): the
+        // mod's files are the player's to change, and a mod's own save is written among them.
+        make_writable_within(&staging);
         let roots = riivolution_roots(&staging);
         if roots.is_empty() {
             return Err(
@@ -672,6 +701,26 @@ mod tests {
         remove_stale(&dir, unpacking, SystemTime::now() + STALE + Duration::from_secs(1));
         assert!(!dir.join(".unpacking-1").exists() && !dir.join(".unpacking-2").exists());
         assert!(dir.join("Luigi").is_dir(), "a mod is never touched");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_an_archive_left_read_only_is_made_writable() {
+        let dir = scratch("read-only");
+        let save = dir.join("Mod").join("SaveGame");
+        std::fs::create_dir_all(&save).unwrap();
+        let file = save.join("GameData.bin");
+        std::fs::write(&file, b"start").unwrap();
+        for path in [&file, &save] {
+            let mut p = std::fs::metadata(path).unwrap().permissions();
+            p.set_readonly(true);
+            std::fs::set_permissions(path, p).unwrap();
+        }
+        make_writable_within(&dir);
+        assert!(!std::fs::metadata(&file).unwrap().permissions().readonly());
+        assert!(!std::fs::metadata(&save).unwrap().permissions().readonly());
+        std::fs::write(save.join("new.bin"), b"made").unwrap();
+        std::fs::write(&file, b"changed").unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
