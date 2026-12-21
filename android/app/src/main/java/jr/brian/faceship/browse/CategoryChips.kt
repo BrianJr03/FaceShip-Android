@@ -30,6 +30,7 @@ import jr.brian.faceship.R
 import jr.brian.faceship.mods.GbCategory
 import jr.brian.faceship.ui.components.FsFill
 import jr.brian.faceship.ui.components.fsFill
+import jr.brian.faceship.ui.focus.LocalDeckGamepad
 import jr.brian.faceship.ui.focus.bringIntoViewOnFocus
 import jr.brian.faceship.ui.focus.focusControl
 import jr.brian.faceship.ui.focus.fsFocusIndication
@@ -38,8 +39,8 @@ import jr.brian.faceship.ui.theme.FsTheme
 
 /**
  * GameBanana's categories as one scrolling row: picking one narrows the list to it, picking it
- * again shows every category. With [gamepad] the chips take D-pad focus (the top screen); without,
- * touch only (the deck, whose window never takes focus).
+ * again shows every category. With [gamepad] the chips take D-pad focus (the top screen, the rail:
+ * the default under [LocalDeckGamepad]); without, touch only (the bottom screen's deck).
  */
 @Composable
 fun CategoryChips(
@@ -47,7 +48,7 @@ fun CategoryChips(
     selectedId: Long?,
     onPick: (Long) -> Unit,
     modifier: Modifier = Modifier,
-    gamepad: Boolean = false,
+    gamepad: Boolean = LocalDeckGamepad.current,
 ) {
     // Room for the focus ring, which draws outside each chip and would be clipped by the scroll.
     val ringRoom = FsTheme.focus.ringGap + FsTheme.focus.ringWidth
@@ -78,7 +79,7 @@ internal fun FilterChip(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    gamepad: Boolean = false,
+    gamepad: Boolean = LocalDeckGamepad.current,
 ) {
     val colors = FsTheme.colors
     val source = remember { MutableInteractionSource() }

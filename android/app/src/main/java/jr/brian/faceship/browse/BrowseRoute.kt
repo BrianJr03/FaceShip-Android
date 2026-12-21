@@ -10,13 +10,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import jr.brian.faceship.R
 import jr.brian.faceship.home.ModsIntent
 
 /**
  * GameBanana's mods: the list, a mod's page on top of it, and Turn on and play once an install
- * finishes. Back from a page returns to the same card (cancelling its download first). With
- * [twoScreens] the deck searches, so the list has no search field and tells the deck which card
- * has focus. [onModsIntent] turns installed mods on and plays.
+ * finishes. Back from a page returns to the same card (cancelling its download first). The deck
+ * searches (on the bottom screen with [twoScreens], else the rail beside this), so the list has no
+ * search field and tells the deck which card has focus. [onModsIntent] turns installed mods on
+ * and plays.
  */
 @Composable
 fun BrowseRoute(
@@ -65,8 +67,9 @@ fun BrowseRoute(
             gridState = gridState,
             restoreFocusTo = returnTo,
             onFocusRestored = { returnTo = null },
-            showSearch = !twoScreens,
-            onFocusMod = { mod -> if (twoScreens) details.onIntent(ModDetailsIntent.Focus(mod)) },
+            showSearch = false,
+            onFocusMod = { mod -> details.onIntent(ModDetailsIntent.Focus(mod)) },
+            deckHintRes = if (twoScreens) R.string.discover_deck_hint else R.string.discover_rail_hint,
         )
     }
 }

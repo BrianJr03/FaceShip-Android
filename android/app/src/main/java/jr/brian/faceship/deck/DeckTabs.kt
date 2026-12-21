@@ -20,6 +20,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import jr.brian.faceship.R
 import jr.brian.faceship.ui.components.FsFill
 import jr.brian.faceship.ui.components.fsFill
@@ -28,10 +29,16 @@ import jr.brian.faceship.ui.theme.FsTheme
 
 /**
  * The deck's tabs with the L1 and R1 hints at either end. Touch only: the tabs never take focus,
- * so a tap here leaves the gamepad on the top screen.
+ * so a tap here leaves the gamepad where it was (L1 and R1 switch them). [compact] for the narrow
+ * rail: smaller labels and padding.
  */
 @Composable
-fun DeckTabs(selected: DeckTab, onSelect: (DeckTab) -> Unit, modifier: Modifier = Modifier) {
+fun DeckTabs(
+    selected: DeckTab,
+    onSelect: (DeckTab) -> Unit,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+) {
     Row(
         modifier = modifier.selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm),
@@ -46,6 +53,7 @@ fun DeckTabs(selected: DeckTab, onSelect: (DeckTab) -> Unit, modifier: Modifier 
                 text = stringResource(tab.labelRes),
                 selected = tab == selected,
                 onClick = { onSelect(tab) },
+                compact = compact,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -57,7 +65,13 @@ fun DeckTabs(selected: DeckTab, onSelect: (DeckTab) -> Unit, modifier: Modifier 
 }
 
 @Composable
-private fun DeckTabButton(text: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+private fun DeckTabButton(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+) {
     val colors = FsTheme.colors
     val fill = if (selected) {
         FsFill(top = colors.glassHigh, border = colors.accent)
@@ -76,12 +90,14 @@ private fun DeckTabButton(text: String, selected: Boolean, onClick: () -> Unit, 
                 role = Role.Tab,
                 onClick = onClick,
             )
-            .padding(horizontal = FsTheme.spacing.md, vertical = FsTheme.spacing.sm),
+            .padding(horizontal = if (compact) FsTheme.spacing.xs else FsTheme.spacing.md, vertical = FsTheme.spacing.sm),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = text,
-            style = FsTheme.typography.title,
+            style = if (compact) FsTheme.typography.label else FsTheme.typography.title,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             color = if (selected) colors.accent else colors.textSecondary,
             textAlign = TextAlign.Center,
         )

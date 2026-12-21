@@ -45,6 +45,17 @@ class BottomScreenController(
     val showing: Boolean
         get() = shown != null
 
+    /**
+     * False keeps the bottom screen off even with a second display, so the app lays out for one
+     * screen (a debug extra now; a setting later).
+     */
+    var enabled: Boolean = true
+        set(value) {
+            if (field == value) return
+            field = value
+            apply()
+        }
+
     fun start() {
         started = true
         displays.registerDisplayListener(this, main)
@@ -73,7 +84,7 @@ class BottomScreenController(
     }
 
     private fun apply() {
-        val layout = tracker.layout
+        val layout = tracker.layout.takeIf { enabled } ?: ScreenLayout.Single
         if (layout is ScreenLayout.Dual && layout.bottomDisplayId == shown?.display?.displayId) return
         dismiss()
         if (started && layout is ScreenLayout.Dual && !activity.isFinishing) show(layout.bottomDisplayId)

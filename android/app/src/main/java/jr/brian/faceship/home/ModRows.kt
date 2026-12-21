@@ -11,9 +11,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import jr.brian.faceship.R
-import jr.brian.faceship.ui.components.FsCard
-import jr.brian.faceship.ui.components.FsFocusRow
-import jr.brian.faceship.ui.components.FsRowText
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
 
@@ -40,23 +37,6 @@ fun ModSectionHeader(
     }
 }
 
-/** Opens the system file picker for a mod zip; inert while one installs. */
-@Composable
-fun ImportRow(
-    importing: Boolean,
-    onImport: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    FsCard(modifier = modifier) {
-        FsFocusRow(onClick = { if (!importing) onImport() }) {
-            FsRowText(
-                title = stringResource(if (importing) R.string.mods_importing else R.string.mods_import),
-                description = stringResource(if (importing) R.string.mods_importing_hint else R.string.mods_import_hint),
-            )
-        }
-    }
-}
-
 @FsPreviews
 @Composable
 private fun ModRowsPreview() {
@@ -71,7 +51,6 @@ private fun ModRowsPreview() {
                 title = stringResource(R.string.mods_on_title),
                 hint = stringResource(R.string.mods_on_hint),
             )
-            ImportRow(importing = false, onImport = {})
         }
     }
 }

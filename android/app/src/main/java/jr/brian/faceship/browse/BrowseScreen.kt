@@ -1,5 +1,6 @@
 package jr.brian.faceship.browse
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -67,9 +68,10 @@ private const val KEY_FOOTER = "footer"
 
 /**
  * Search on top (focused on entry), then the results as cards, a page at a time. Without
- * [showSearch] (two screens: the deck searches) the grid fills the screen and its first card takes
- * focus each time a new list arrives; [onFocusMod] hears which card has focus. [restoreFocusTo]
- * names the card to focus when coming back from it; [onFocusRestored] clears it.
+ * [showSearch] (the deck searches) the grid fills the screen, [deckHintRes] says where the deck
+ * is, and its first card takes focus each time a new list arrives; [onFocusMod] hears which card
+ * has focus. [restoreFocusTo] names the card to focus when coming back from it; [onFocusRestored]
+ * clears it.
  */
 @Composable
 fun BrowseScreen(
@@ -82,6 +84,7 @@ fun BrowseScreen(
     onFocusRestored: () -> Unit = {},
     showSearch: Boolean = true,
     onFocusMod: (GbMod) -> Unit = {},
+    @StringRes deckHintRes: Int = R.string.discover_deck_hint,
 ) {
     val searchFocus = remember { FocusRequester() }
     val firstCardFocus = remember { FocusRequester() }
@@ -120,7 +123,7 @@ fun BrowseScreen(
                     }
                 }
             }
-            fullWidth(KEY_HEADER) { ResultsHeader(state = state, deckHint = !showSearch) }
+            fullWidth(KEY_HEADER) { ResultsHeader(state = state, deckHintRes = deckHintRes.takeUnless { showSearch }) }
             statusItem(state = state, onIntent = onIntent)
             items(state.mods, key = { it.id }) { mod ->
                 RestorableCard(
@@ -214,9 +217,9 @@ private fun SearchRow(
     }
 }
 
-/** What the grid shows, with [deckHint] saying where to search when the deck does it. */
+/** What the grid shows, with [deckHintRes] saying where to search when the deck does it. */
 @Composable
-private fun ResultsHeader(state: BrowseUiState, deckHint: Boolean, modifier: Modifier = Modifier) {
+private fun ResultsHeader(state: BrowseUiState, @StringRes deckHintRes: Int?, modifier: Modifier = Modifier) {
     val text = when {
         state.searchedQuery.isEmpty() -> stringResource(
             if (state.sort == GbSort.Newest) R.string.discover_newest else R.string.browse_most_downloaded,
@@ -238,9 +241,9 @@ private fun ResultsHeader(state: BrowseUiState, deckHint: Boolean, modifier: Mod
             color = FsTheme.colors.textPrimary,
             modifier = Modifier.weight(1f).semantics { heading() },
         )
-        if (deckHint) {
+        if (deckHintRes != null) {
             Text(
-                text = stringResource(R.string.discover_deck_hint),
+                text = stringResource(deckHintRes),
                 style = FsTheme.typography.label,
                 color = FsTheme.colors.textSecondary,
             )

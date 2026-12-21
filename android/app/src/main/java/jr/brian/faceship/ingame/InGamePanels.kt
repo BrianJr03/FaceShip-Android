@@ -11,19 +11,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
-import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import jr.brian.faceship.R
@@ -32,7 +30,7 @@ import jr.brian.faceship.ui.components.FsFill
 import jr.brian.faceship.ui.components.StatusBanner
 import jr.brian.faceship.ui.components.StatusTone
 import jr.brian.faceship.ui.components.fsFill
-import jr.brian.faceship.ui.focus.bringIntoViewOnFocus
+import jr.brian.faceship.ui.focus.deckControl
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
 
@@ -153,7 +151,7 @@ fun ReportPanel(report: InGamePanel.Report, onPick: (ProblemKind) -> Unit, modif
     }
 }
 
-/** A radio-like row, touch only, styled like the deck's selected tab. */
+/** A radio-like row styled like the deck's selected tab; takes the gamepad in the pause overlay. */
 @Composable
 private fun ProblemChoice(text: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val colors = FsTheme.colors
@@ -166,17 +164,9 @@ private fun ProblemChoice(text: String, selected: Boolean, enabled: Boolean, onC
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = FsTheme.focus.minTarget)
+            .deckControl(onClick = onClick, shape = FsTheme.shapes.medium, role = Role.RadioButton, enabled = enabled)
             .fsFill(fill, FsTheme.shapes.medium)
-            .focusProperties { canFocus = false }
-            .bringIntoViewOnFocus()
-            .selectable(
-                selected = selected,
-                enabled = enabled,
-                interactionSource = null,
-                indication = ripple(),
-                role = Role.RadioButton,
-                onClick = onClick,
-            )
+            .semantics { this.selected = selected }
             .padding(horizontal = FsTheme.spacing.lg, vertical = FsTheme.spacing.sm),
         contentAlignment = Alignment.CenterStart,
     ) {

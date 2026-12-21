@@ -1,7 +1,4 @@
 <resources>
-    <string name="browse_open">Browse GameBanana</string>
-    <string name="browse_open_hint">Find mods online and install them here</string>
-
     <string name="browse_search_hint">Search GameBanana</string>
     <string name="browse_search">Search</string>
     <string name="browse_clear_search">Clear search</string>

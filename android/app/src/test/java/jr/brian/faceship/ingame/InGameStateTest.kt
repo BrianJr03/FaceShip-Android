@@ -67,4 +67,49 @@ class InGameStateTest {
         val open = InGameUiState().reduce(InGameIntent.OpenReport).reduce(InGameIntent.PickProblem(ProblemKind.Slow))
         assertEquals(InGamePanel.Run, open.reduce(InGameIntent.CancelReport).panel)
     }
+
+    @Test
+    fun `pause opens the overlay and resume closes it`() {
+        val paused = InGameUiState().reduce(InGameIntent.Pause)
+        assertTrue(paused.paused)
+        assertFalse(paused.reduce(InGameIntent.Resume).paused)
+    }
+
+    @Test
+    fun `back in the overlay leaves a question first, then the overlay`() {
+        val asking = InGameUiState().reduce(InGameIntent.Pause).reduce(InGameIntent.RequestQuit)
+        val stillPaused = asking.reduce(InGameIntent.Back)
+        assertTrue(stillPaused.paused)
+        assertFalse(stillPaused.confirmingQuit)
+        assertFalse(stillPaused.reduce(InGameIntent.Back).paused)
+
+        val reporting = InGameUiState().reduce(InGameIntent.Pause).reduce(InGameIntent.OpenReport)
+        val backFromReport = reporting.reduce(InGameIntent.Back)
+        assertTrue(backFromReport.paused)
+        assertEquals(InGamePanel.Run, backFromReport.panel)
+    }
+
+    @Test
+    fun `back does nothing without the overlay`() {
+        val asking = InGameUiState().reduce(InGameIntent.RequestQuit)
+        assertEquals(asking, asking.reduce(InGameIntent.Back))
+    }
+
+    @Test
+    fun `confirming quit closes the overlay so the game hears it`() {
+        val quitting = InGameUiState()
+            .reduce(InGameIntent.Pause)
+            .reduce(InGameIntent.RequestQuit)
+            .reduce(InGameIntent.ConfirmQuit)
+        assertTrue(quitting.quitting)
+        assertFalse(quitting.paused)
+        assertFalse(quitting.reduce(InGameIntent.Pause).paused)
+    }
+
+    @Test
+    fun `the overlay stays while a report saves`() {
+        val saving = InGameUiState(paused = true, panel = InGamePanel.Report(ProblemKind.Mod, saving = true))
+        assertEquals(saving, saving.reduce(InGameIntent.Resume))
+        assertEquals(saving, saving.reduce(InGameIntent.Back))
+    }
 }

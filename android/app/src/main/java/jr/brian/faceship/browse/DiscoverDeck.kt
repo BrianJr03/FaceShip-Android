@@ -2,7 +2,6 @@ package jr.brian.faceship.browse
 
 import android.text.format.Formatter
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,15 +13,19 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
-import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -40,6 +43,9 @@ import jr.brian.faceship.mods.GbSort
 import jr.brian.faceship.ui.components.FsCard
 import jr.brian.faceship.ui.components.fsFill
 import jr.brian.faceship.ui.components.glassFill
+import jr.brian.faceship.ui.focus.LocalDeckGamepad
+import jr.brian.faceship.ui.focus.deckControl
+import jr.brian.faceship.ui.focus.isBackKey
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
 
@@ -64,8 +70,9 @@ fun DiscoverDeckRoute(
 }
 
 /**
- * Touch only: the search box (its keyboard opens in place of the rest), the list's order, and
- * Install for the mod in focus on the top screen, with its progress and the Turn on offer.
+ * The search box (its keyboard opens in place of the rest), the list's order, and Install for the
+ * mod in focus on the showcase, with its progress and the Turn on offer. Touch only on the bottom
+ * screen; in the rail the gamepad reaches it too, and B closes the keyboard.
  */
 @Composable
 fun DiscoverDeck(
@@ -77,11 +84,29 @@ fun DiscoverDeck(
     modifier: Modifier = Modifier,
 ) {
     var typing by rememberSaveable { mutableStateOf(false) }
+    val searchBox = remember { FocusRequester() }
+    val gamepad = LocalDeckGamepad.current
+    // In the rail, focus goes back to the box when the keyboard closes under it.
+    val closeKeyboard = {
+        typing = false
+        if (gamepad) runCatching { searchBox.requestFocus() }
+    }
     Column(
-        modifier = modifier.verticalScroll(rememberScrollState()),
+        modifier = modifier
+            .verticalScroll(rememberScrollState())
+            .onKeyEvent { event ->
+                if (!typing || !event.isBackKey()) return@onKeyEvent false
+                if (event.type == KeyEventType.KeyDown) closeKeyboard()
+                true
+            },
         verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.md),
     ) {
-        DeckSearchBox(query = browse.query, typing = typing, onClick = { typing = !typing })
+        DeckSearchBox(
+            query = browse.query,
+            typing = typing,
+            onClick = { typing = !typing },
+            modifier = Modifier.focusRequester(searchBox),
+        )
         if (typing) {
             DeckKeyboard(
                 onType = { onBrowseIntent(BrowseIntent.QueryChanged(browse.query + it)) },
@@ -89,7 +114,7 @@ fun DiscoverDeck(
                 onClear = { onBrowseIntent(BrowseIntent.ClearSearch) },
                 onSearch = {
                     onBrowseIntent(BrowseIntent.Search)
-                    typing = false
+                    closeKeyboard()
                 },
             )
         } else {
@@ -113,17 +138,15 @@ private fun DeckSearchBox(query: String, typing: Boolean, onClick: () -> Unit, m
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = FsTheme.focus.minTarget)
-            .fsFill(glassFill(focused = typing), FsTheme.shapes.pill)
-            .focusProperties { canFocus = false }
-            .clickable(
+            .deckControl(
+                onClick = onClick,
+                shape = FsTheme.shapes.pill,
+                role = Role.Button,
                 onClickLabel = stringResource(
                     if (typing) R.string.discover_keyboard_close else R.string.discover_keyboard_open,
                 ),
-                role = Role.Button,
-                indication = ripple(),
-                interactionSource = null,
-                onClick = onClick,
             )
+            .fsFill(glassFill(focused = typing), FsTheme.shapes.pill)
             .padding(horizontal = FsTheme.spacing.lg, vertical = FsTheme.spacing.sm),
         contentAlignment = Alignment.CenterStart,
     ) {

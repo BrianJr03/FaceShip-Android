@@ -15,6 +15,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.setSingletonImageLoaderFactory
 import dagger.hilt.android.AndroidEntryPoint
@@ -30,9 +31,13 @@ import jr.brian.faceship.deck.DeckKey
 import jr.brian.faceship.deck.DeckKeys
 import jr.brian.faceship.deck.DeckTab
 import jr.brian.faceship.deck.DeckViewModel
+import jr.brian.faceship.deck.RailFocusIntent
+import jr.brian.faceship.deck.RailFocusState
+import jr.brian.faceship.deck.RailLayout
 import jr.brian.faceship.deck.LoadoutShowcaseRoute
 import jr.brian.faceship.deck.SettingsShowcase
 import jr.brian.faceship.deck.TopShowcase
+import jr.brian.faceship.deck.reduce
 import jr.brian.faceship.dual.BottomScreenController
 import jr.brian.faceship.dual.BottomScreenPresentation
 import jr.brian.faceship.home.HomeEffects
@@ -51,8 +56,9 @@ import jr.brian.faceship.ui.theme.FsTheme
 /**
  * The launcher. Lives in the main process and never loads the game's libraries. With two screens
  * the bottom one is the control deck and this activity's window is the showcase that follows its
- * tab; L1/R1 switch the tab and Start plays from anywhere on the top screen. One screen: the
- * Loadout, with Import and Discover as rows under it.
+ * tab; L1/R1 switch the tab and Start plays from anywhere on the top screen. One screen (no
+ * second display, or the bottom screen turned off): the same deck docks beside the showcase as a
+ * rail, and Select moves the gamepad between them. [deckShowing] alone picks the layout.
  */
 @AndroidEntryPoint
 class HomeActivity : ComponentActivity() {
@@ -68,7 +74,10 @@ class HomeActivity : ComponentActivity() {
     private val details: ModDetailsViewModel by viewModels()
     private val activationFallback = ActivationFallback()
     private lateinit var bottomScreen: BottomScreenController
+
+    /** The bottom screen is up; false lays the deck out as a rail on this screen. */
     private var deckShowing by mutableStateOf(false)
+    private var railFocus by mutableStateOf(RailFocusState())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -91,22 +100,16 @@ class HomeActivity : ComponentActivity() {
             activity = this,
             presentation = { display ->
                 BottomScreenPresentation(this, display) {
-                    AppTheme {
-                        ControlDeckRoute(
-                            deck = deck,
-                            mods = mods,
-                            settings = settings,
-                            safeMode = safeMode,
-                            loadouts = loadouts,
-                            discover = { modifier ->
-                                DiscoverDeckRoute(browse = browse, details = details, onModsIntent = mods::onIntent, modifier = modifier)
-                            },
-                        )
-                    }
+                    AppTheme { Deck() }
                 }
             },
-            onShowingChanged = { deckShowing = it },
+            // Not while stopped (the game or the file picker is up), so the layout doesn't flip
+            // behind them; onStart catches up.
+            onShowingChanged = { showing ->
+                if (showing || lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) deckShowing = showing
+            },
         )
+        bottomScreen.enabled = !forcedSingleScreen()
         lifecycle.addObserver(bottomScreen)
         // Ahead of the views, so a text field or list never swallows the deck's buttons.
         window.callback = DeckKeyCallback(window.callback, ::onDeckKey)
@@ -117,20 +120,33 @@ class HomeActivity : ComponentActivity() {
         }
     }
 
-    /** True when [event] was a deck button (L1, R1, Start), handled on its first down. */
+    override fun onStart() {
+        super.onStart()
+        deckShowing = bottomScreen.showing
+    }
+
+    /** True when [event] was a deck button (L1, R1, Start, Select on one screen), handled on its first down. */
     private fun onDeckKey(event: KeyEvent): Boolean {
         val key = DeckKeys.of(event.keyCode) ?: return false
-        // Tabs only switch while the deck shows them; one screen keeps the Loadout until T24's rail.
-        if (key != DeckKey.Play && !bottomScreen.showing) return false
+        if (!key.answeredWith(deckShowing)) return false
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
             when (key) {
                 DeckKey.PreviousTab -> deck.onIntent(DeckIntent.Previous)
                 DeckKey.NextTab -> deck.onIntent(DeckIntent.Next)
                 DeckKey.Play -> mods.onIntent(ModsIntent.Play)
+                DeckKey.SwitchPane -> onRailFocusIntent(RailFocusIntent.Switch)
             }
         }
         return true
     }
+
+    private fun onRailFocusIntent(intent: RailFocusIntent) {
+        railFocus = railFocus.reduce(intent)
+    }
+
+    /** adb: am start -n jr.brian.faceship/.HomeActivity --ez single_screen true */
+    private fun forcedSingleScreen(): Boolean =
+        BuildConfig.DEV_EXTRAS && intent.getBooleanExtra(GameActivity.EXTRA_SINGLE_SCREEN, false)
 
     /** [FsTheme] with the player's settings, so a change shows on both screens at once. */
     @Composable
@@ -158,16 +174,40 @@ class HomeActivity : ComponentActivity() {
         val deckState by deck.state.collectAsStateWithLifecycle()
         val toLoadout = { deck.onIntent(DeckIntent.Select(DeckTab.Loadout)) }
         HomeEffects(viewModel = mods, safeMode = safeMode, onPlay = ::startGame, refreshKey = deckState.tab)
+        if (deckShowing) {
+            TabShowcase(tab = deckState.tab, onBackToLoadout = toLoadout)
+        } else {
+            RailLayout(
+                focus = railFocus,
+                onFocusIntent = ::onRailFocusIntent,
+                showcase = { TabShowcase(tab = deckState.tab, onBackToLoadout = toLoadout) },
+                rail = { Deck(rail = true) },
+            )
+        }
+    }
+
+    @Composable
+    private fun Deck(rail: Boolean = false) {
+        ControlDeckRoute(
+            deck = deck,
+            mods = mods,
+            settings = settings,
+            safeMode = safeMode,
+            loadouts = loadouts,
+            discover = { modifier ->
+                DiscoverDeckRoute(browse = browse, details = details, onModsIntent = mods::onIntent, modifier = modifier)
+            },
+            rail = rail,
+        )
+    }
+
+    @Composable
+    private fun TabShowcase(tab: DeckTab, onBackToLoadout: () -> Unit) {
         TopShowcase(
-            tab = deckState.tab,
-            onBackToLoadout = toLoadout,
+            tab = tab,
+            onBackToLoadout = onBackToLoadout,
             loadout = {
-                LoadoutShowcaseRoute(
-                    mods = mods,
-                    safeMode = safeMode,
-                    deckShowing = deckShowing,
-                    onBrowse = { deck.onIntent(DeckIntent.Select(DeckTab.Discover)) },
-                )
+                LoadoutShowcaseRoute(mods = mods, safeMode = safeMode, deckShowing = deckShowing)
             },
             discover = {
                 BrowseRoute(
@@ -188,6 +228,7 @@ class HomeActivity : ComponentActivity() {
     private fun startGame(noMods: Boolean = false) {
         val game = Intent(this, GameActivity::class.java)
         if (noMods) game.putExtra(GameActivity.EXTRA_NO_MODS, true)
+        if (forcedSingleScreen()) game.putExtra(GameActivity.EXTRA_SINGLE_SCREEN, true)
         if (BuildConfig.DEV_EXTRAS) {
             DEV_STRING_EXTRAS.forEach { key ->
                 intent.getStringExtra(key)?.let { game.putExtra(key, it) }

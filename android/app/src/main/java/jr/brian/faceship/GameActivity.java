@@ -46,6 +46,8 @@ public class GameActivity extends SDLActivity {
     private static final String ENV_FLAG = "--android-env";
     /** Set by the home screen's "Play without mods": this run only, the saved list unchanged. */
     public static final String EXTRA_NO_MODS = "no_mods";
+    /** Development only, from the home screen's single_screen extra: lay out for one screen even with two. */
+    public static final String EXTRA_SINGLE_SCREEN = "single_screen";
     private static final String NO_MODS_FLAG = "--no-mods";
     /** How long Quit to mods waits for the game to end itself before finishing the activity. */
     private static final long QUIT_TIMEOUT_MS = 6000;
@@ -57,7 +59,8 @@ public class GameActivity extends SDLActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         boolean noMods = getIntent() != null && getIntent().getBooleanExtra(EXTRA_NO_MODS, false);
-        bottomScreen = new InGameScreenController(this, noMods, this::quitToMods);
+        boolean singleScreen = BuildConfig.DEV_EXTRAS && getIntent() != null && getIntent().getBooleanExtra(EXTRA_SINGLE_SCREEN, false);
+        bottomScreen = new InGameScreenController(this, noMods, singleScreen, this::quitToMods);
     }
 
     @Override

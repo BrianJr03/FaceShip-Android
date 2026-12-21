@@ -1,7 +1,6 @@
 package jr.brian.faceship.deck
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -51,6 +51,7 @@ import jr.brian.faceship.loadouts.LoadoutsIntent
 import jr.brian.faceship.loadouts.LoadoutsUiState
 import jr.brian.faceship.ui.components.FsCard
 import jr.brian.faceship.ui.components.FsSwitch
+import jr.brian.faceship.ui.focus.deckControl
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
 import jr.brian.faceship.ui.theme.toneContainer
@@ -62,8 +63,8 @@ private const val KEY_OFF_HEADER = "off-header"
 private const val NAME_LINES = 2
 
 /**
- * The deck's Loadout, touch only: the mods that are on in load order with drag handles, then the
- * off ones. A tap on a row shows that mod on the top screen without moving gamepad focus; the
+ * The deck's Loadout: the mods that are on in load order with drag handles, then the
+ * off ones. A tap on a row shows that mod on the showcase without moving gamepad focus; the
  * switch turns it on or off; dragging a handle reorders, saved when let go. After a crash,
  * [suggestedOff] shows struck through with a Suggested off tag: a preview only, its switch and
  * the saved list stay as they are until the player turns it off. The saved [loadouts] picker
@@ -159,7 +160,10 @@ private fun DeckNote(text: String, modifier: Modifier = Modifier) {
     )
 }
 
-/** Handle (while on), place, name and switch. Never takes focus: the gamepad stays on the top screen. */
+/**
+ * Handle (while on), place, name and switch. Touch only on the bottom screen; in the rail the row
+ * takes gamepad focus (which shows its mod on the showcase) and A turns it on or off.
+ */
 @Composable
 private fun DeckModRow(
     mod: ModItem,
@@ -177,16 +181,16 @@ private fun DeckModRow(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = minTarget)
-            .clip(shape)
-            .background(if (selected) colors.glassHigh else Color.Transparent)
-            .focusProperties { canFocus = false }
-            .clickable(
-                interactionSource = null,
-                indication = ripple(),
+            .onFocusChanged { if (it.isFocused) onIntent(ModsIntent.SelectMod(mod.name)) }
+            .deckControl(
+                onClick = { onIntent(ModsIntent.SelectMod(mod.name)) },
+                shape = shape,
                 role = Role.Button,
                 onClickLabel = stringResource(R.string.loadout_select_row, mod.name),
-                onClick = { onIntent(ModsIntent.SelectMod(mod.name)) },
+                onActivate = { onIntent(ModsIntent.Toggle(mod.name)) },
             )
+            .clip(shape)
+            .background(if (selected) colors.glassHigh else Color.Transparent)
             .semantics { this.selected = selected },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm),

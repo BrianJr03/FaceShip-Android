@@ -37,13 +37,25 @@ private fun DeckTab.step(by: Int): DeckTab {
 }
 
 /** Gamepad buttons the deck answers from anywhere on the top screen. */
-enum class DeckKey { PreviousTab, NextTab, Play }
+enum class DeckKey {
+    PreviousTab,
+    NextTab,
+    Play,
+
+    /** Select: gamepad focus to the rail or back to the showcase (one screen only). */
+    SwitchPane,
+    ;
+
+    /** False when the window should get the key as usual: Select while the deck has its own screen. */
+    fun answeredWith(deckShowing: Boolean): Boolean = this != SwitchPane || !deckShowing
+}
 
 object DeckKeys {
     fun of(keyCode: Int): DeckKey? = when (keyCode) {
         KeyEvent.KEYCODE_BUTTON_L1 -> DeckKey.PreviousTab
         KeyEvent.KEYCODE_BUTTON_R1 -> DeckKey.NextTab
         KeyEvent.KEYCODE_BUTTON_START -> DeckKey.Play
+        KeyEvent.KEYCODE_BUTTON_SELECT -> DeckKey.SwitchPane
         else -> null
     }
 }

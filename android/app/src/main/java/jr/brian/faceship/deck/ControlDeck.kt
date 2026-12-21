@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -59,6 +60,7 @@ fun ControlDeckRoute(
     loadouts: LoadoutsViewModel,
     discover: @Composable (Modifier) -> Unit,
     modifier: Modifier = Modifier,
+    rail: Boolean = false,
 ) {
     val deckState by deck.state.collectAsStateWithLifecycle()
     val modsState by mods.state.collectAsStateWithLifecycle()
@@ -84,12 +86,14 @@ fun ControlDeckRoute(
         suggestedOff = safeModeState.crash?.let { suspectMod(safeModeState.lastEnabledMod, modsState.mods) },
         loadouts = loadoutsState,
         onLoadoutsIntent = loadouts::onIntent,
+        rail = rail,
     )
 }
 
 /**
- * Touch only: the tabs across the top, the selected tab's panel, and Import and "Play (n mods)"
- * fixed at the bottom end, the same on every tab.
+ * The tabs across the top, the selected tab's panel, and Import and "Play (n mods)" fixed at the
+ * bottom end, the same on every tab. Touch only on the bottom screen; as the single screen's
+ * [rail] it is narrower and its controls also take gamepad focus.
  */
 @Composable
 fun ControlDeck(
@@ -104,16 +108,17 @@ fun ControlDeck(
     suggestedOff: String? = null,
     loadouts: LoadoutsUiState = LoadoutsUiState(),
     onLoadoutsIntent: (LoadoutsIntent) -> Unit = {},
+    rail: Boolean = false,
 ) {
     NebulaBackground(modifier = modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(FsTheme.spacing.xl),
+                .padding(if (rail) FsTheme.spacing.lg else FsTheme.spacing.xl),
             verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.lg),
         ) {
-            DeckTabs(selected = tab, onSelect = onSelectTab, modifier = Modifier.fillMaxWidth())
+            DeckTabs(selected = tab, onSelect = onSelectTab, compact = rail, modifier = Modifier.fillMaxWidth())
             DeckPanel(
                 tab = tab,
                 mods = mods,
@@ -244,6 +249,22 @@ private fun ControlDeckDiscoverPreview() {
                     modifier = modifier,
                 )
             },
+        )
+    }
+}
+
+@FsPreviews
+@Composable
+private fun ControlDeckRailPreview() {
+    FsTheme {
+        ControlDeck(
+            tab = DeckTab.Loadout,
+            mods = previewMods(),
+            onSelectTab = {},
+            onModsIntent = {},
+            discover = {},
+            rail = true,
+            modifier = Modifier.width(RailMinWidth),
         )
     }
 }

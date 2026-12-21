@@ -3,10 +3,18 @@ package jr.brian.faceship.ingame
 import android.app.Activity
 import android.os.SystemClock
 import android.util.Log
+import android.view.Gravity
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.ComposeView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.setViewTreeLifecycleOwner
+import androidx.lifecycle.setViewTreeViewModelStoreOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import java.io.File
 import jr.brian.faceship.BuildConfig
+import jr.brian.faceship.R
 import jr.brian.faceship.dual.BottomScreenController
 import jr.brian.faceship.mods.FrontModRepository
 import jr.brian.faceship.settings.PrefsSettingsRepository
@@ -32,16 +40,22 @@ private const val TAG = "FaceShip"
 
 /**
  * The bottom screen while the game runs, for SDL's activity (a plain Activity, Java, outside
- * Hilt): [start] and [stop] from its onStart and onStop, [release] from onDestroy. One screen:
- * nothing is shown. A bottom display that goes mid-game takes the screen with it, and one that
- * comes back gets it again. [onQuit] runs once, when the player confirms Quit to mods. Time
- * played counts while the activity is started.
+ * Hilt): [start] and [stop] from its onStart and onStop, [release] from onDestroy. A bottom
+ * display that goes mid-game takes the screen with it, and one that comes back gets it again.
+ * One screen (none, or [singleScreen] forcing it): a small pause button over the game opens the
+ * same run deck as a [PauseOverlay]. [onQuit] runs once, when the player confirms Quit to mods.
+ * Time played counts while the activity is started.
+ *
+ * The pause button is a touch target rather than a long press of Start: SDL reads the gamepad
+ * from the game view's key events, so telling a long press apart would hold back every Start
+ * press from the game until it is let go.
  *
  * Main thread only.
  */
 class InGameScreenController(
     private val activity: Activity,
     noMods: Boolean,
+    singleScreen: Boolean,
     private val onQuit: Runnable,
 ) {
 
@@ -65,7 +79,12 @@ class InGameScreenController(
         }
     }
 
+    private val pauseButtonOwner = PresentationOwner()
+    private var pauseOverlay: PauseOverlayDialog? = null
+
     init {
+        bottomScreen.enabled = !singleScreen
+        addPauseButton()
         scope.launch { mutableState.update { it.copy(mods = loadMods(noMods)) } }
         scope.launch {
             PrefsSettingsRepository(activity.applicationContext).settings.collect { animateStars.value = it.animateStars }
@@ -76,6 +95,7 @@ class InGameScreenController(
         val before = mutableState.value
         val after = before.reduce(intent)
         mutableState.value = after
+        showPauseOverlay(after.paused)
         if (after.quitting && !before.quitting) onQuit.run()
         val problem = (after.panel as? InGamePanel.Report)?.problem
         if (problem != null && startsSaving(before, after)) saveReport(problem)
@@ -94,6 +114,9 @@ class InGameScreenController(
     }
 
     fun stop() {
+        // The game is leaving the screen; it comes back running, not to a stale overlay.
+        mutableState.update { it.copy(paused = false) }
+        showPauseOverlay(false)
         bottomScreen.stop()
         ticking?.cancel()
         ticking = null
@@ -102,7 +125,58 @@ class InGameScreenController(
 
     fun release() {
         stop()
+        pauseButtonOwner.destroy()
         scope.cancel()
+    }
+
+    /**
+     * Over SDL's views, as small as the button so other touches reach the game. It blocks focus
+     * for its views, so the game's view keeps the gamepad.
+     */
+    private fun addPauseButton() {
+        val view = ComposeView(activity).apply {
+            id = R.id.pause_button
+            descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            isFocusable = false
+            setViewTreeLifecycleOwner(pauseButtonOwner)
+            setViewTreeViewModelStoreOwner(pauseButtonOwner)
+            setViewTreeSavedStateRegistryOwner(pauseButtonOwner)
+            setContent {
+                val stars by animateStars.collectAsStateWithLifecycle()
+                FsTheme(animateStars = stars) {
+                    val current by state.collectAsStateWithLifecycle()
+                    if (!bottomScreen.showing && !current.paused && !current.quitting) {
+                        PauseButton(onPause = { onIntent(InGameIntent.Pause) })
+                    }
+                }
+            }
+        }
+        pauseButtonOwner.resume()
+        activity.addContentView(
+            view,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END,
+            ),
+        )
+    }
+
+    private fun showPauseOverlay(show: Boolean) {
+        val shown = pauseOverlay
+        when {
+            show && shown == null && !activity.isFinishing -> pauseOverlay = PauseOverlayDialog(activity) {
+                val stars by animateStars.collectAsStateWithLifecycle()
+                FsTheme(animateStars = stars) {
+                    val current by state.collectAsStateWithLifecycle()
+                    PauseOverlay(state = current, onIntent = ::onIntent)
+                }
+            }.also { it.show() }
+            !show && shown != null -> {
+                pauseOverlay = null
+                shown.dismiss()
+            }
+        }
     }
 
     private fun saveReport(problem: ProblemKind) {

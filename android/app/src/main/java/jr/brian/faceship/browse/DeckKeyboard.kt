@@ -1,7 +1,6 @@
 package jr.brian.faceship.browse
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,11 +9,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
-import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
@@ -23,6 +20,7 @@ import jr.brian.faceship.R
 import jr.brian.faceship.ui.components.fsFill
 import jr.brian.faceship.ui.components.glassFill
 import jr.brian.faceship.ui.components.goldFill
+import jr.brian.faceship.ui.focus.deckControl
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
 
@@ -71,9 +69,8 @@ private fun DeckKey(text: String, onClick: () -> Unit, modifier: Modifier = Modi
     Box(
         modifier = modifier
             .heightIn(min = FsTheme.focus.minTarget)
-            .fsFill(if (primary) goldFill() else glassFill(focused = false), FsTheme.shapes.small)
-            .focusProperties { canFocus = false }
-            .clickable(role = Role.Button, indication = ripple(), interactionSource = null, onClick = onClick),
+            .deckControl(onClick = onClick, shape = FsTheme.shapes.small, role = Role.Button)
+            .fsFill(if (primary) goldFill() else glassFill(focused = false), FsTheme.shapes.small),
         contentAlignment = Alignment.Center,
     ) {
         Text(

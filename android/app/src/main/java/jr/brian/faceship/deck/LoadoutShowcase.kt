@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -34,8 +33,6 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import jr.brian.faceship.R
-import jr.brian.faceship.browse.BrowseEntryRow
-import jr.brian.faceship.home.ImportRow
 import jr.brian.faceship.home.MessageBanner
 import jr.brian.faceship.home.ModItem
 import jr.brian.faceship.home.ModsIntent
@@ -58,8 +55,6 @@ private const val KEY_HERO = "hero"
 private const val KEY_MESSAGE = "message"
 private const val KEY_FILMSTRIP = "filmstrip"
 private const val KEY_HINT = "hint"
-private const val KEY_IMPORT = "import"
-private const val KEY_BROWSE = "browse"
 
 /** The top screen's Loadout wired to [mods] and [safeMode]; HomeEffects must be composed too. */
 @Composable
@@ -67,7 +62,6 @@ fun LoadoutShowcaseRoute(
     mods: ModsViewModel,
     safeMode: SafeModeViewModel,
     deckShowing: Boolean,
-    onBrowse: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by mods.state.collectAsStateWithLifecycle()
@@ -76,7 +70,6 @@ fun LoadoutShowcaseRoute(
         state = state,
         onIntent = mods::onIntent,
         deckShowing = deckShowing,
-        onBrowse = onBrowse,
         modifier = modifier,
         safeMode = safeModeState,
         onSafeModeIntent = safeMode::onIntent,
@@ -87,15 +80,14 @@ fun LoadoutShowcaseRoute(
  * The showcased mod with Play (focused first) and Turn on/Turn off, or the [CrashCard] in its
  * place while the last run's crash is not dealt with, or the [SetupChecklist] while the game files
  * are missing; the message banner, then the filmstrip of your mods and the button hints. X toggles the showcased mod and
- * Y picks it up to reorder ([LoadoutKeys]). With no deck ([deckShowing] false, one screen) Import
- * and Discover stay here as rows, since nothing else reaches them.
+ * Y picks it up to reorder ([LoadoutKeys]). Import and Discover live on the deck, on the bottom
+ * screen or ([deckShowing] false) the rail beside this, so the button hints say how to reach it.
  */
 @Composable
 fun LoadoutShowcase(
     state: ModsUiState,
     onIntent: (ModsIntent) -> Unit,
     deckShowing: Boolean,
-    onBrowse: () -> Unit,
     modifier: Modifier = Modifier,
     safeMode: SafeModeUiState = SafeModeUiState(),
     onSafeModeIntent: (SafeModeIntent) -> Unit = {},
@@ -187,18 +179,6 @@ fun LoadoutShowcase(
                     )
                 }
             }
-            if (!deckShowing && !state.loading) {
-                item(key = KEY_IMPORT) {
-                    ImportRow(
-                        importing = state.importing,
-                        onImport = { onIntent(ModsIntent.PickZip) },
-                        modifier = Modifier.padding(top = FsTheme.spacing.lg),
-                    )
-                }
-                item(key = KEY_BROWSE) {
-                    BrowseEntryRow(onBrowse = onBrowse)
-                }
-            }
         }
     }
 }
@@ -264,7 +244,7 @@ private fun previewLoadout(carrying: Boolean = false): ModsUiState {
 @Composable
 private fun LoadoutShowcasePreview() {
     FsTheme {
-        LoadoutShowcase(state = previewLoadout(), onIntent = {}, deckShowing = true, onBrowse = {})
+        LoadoutShowcase(state = previewLoadout(), onIntent = {}, deckShowing = true)
     }
 }
 
@@ -272,7 +252,7 @@ private fun LoadoutShowcasePreview() {
 @Composable
 private fun LoadoutShowcaseCarryingSingleScreenPreview() {
     FsTheme {
-        LoadoutShowcase(state = previewLoadout(carrying = true), onIntent = {}, deckShowing = false, onBrowse = {})
+        LoadoutShowcase(state = previewLoadout(carrying = true), onIntent = {}, deckShowing = false)
     }
 }
 
@@ -284,7 +264,6 @@ private fun LoadoutShowcaseSetupPreview() {
             state = ModsUiState(loading = false, setup = previewSetup()),
             onIntent = {},
             deckShowing = true,
-            onBrowse = {},
         )
     }
 }
@@ -297,7 +276,6 @@ private fun LoadoutShowcaseCrashPreview() {
             state = previewLoadout(),
             onIntent = {},
             deckShowing = true,
-            onBrowse = {},
             safeMode = SafeModeUiState(
                 crash = LastCrash(reportName = PREVIEW_REPORT, atMillis = 0L),
                 lastEnabledMod = stringResource(R.string.preview_mod_name_2),

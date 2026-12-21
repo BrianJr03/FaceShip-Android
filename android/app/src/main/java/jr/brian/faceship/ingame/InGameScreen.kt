@@ -29,15 +29,17 @@ import jr.brian.faceship.ui.theme.FsTheme
 private const val PRIMARY_WEIGHT = 1.4f
 
 /**
- * The run deck, touch only, while the game runs: the home control deck's look with this run's
- * mods and time played, Report a problem, and Quit to mods where the deck's Play sits. Nothing
- * here takes focus; SDL owns the gamepad on the top screen.
+ * The run deck while the game runs: the home control deck's look with this run's mods and time
+ * played, Report a problem, and Quit to mods where the deck's Play sits. On the bottom screen it
+ * is touch only (SDL owns the gamepad on the top screen); as the one screen's [PauseOverlay] it
+ * takes the gamepad too and adds Back to game ([onResume]).
  */
 @Composable
 fun InGameScreen(
     state: InGameUiState,
     onIntent: (InGameIntent) -> Unit,
     modifier: Modifier = Modifier,
+    onResume: (() -> Unit)? = null,
 ) {
     NebulaBackground(modifier = modifier.fillMaxSize()) {
         Column(
@@ -58,7 +60,7 @@ fun InGameScreen(
                     modifier = panel,
                 )
             }
-            RunActions(state = state, onIntent = onIntent, modifier = Modifier.fillMaxWidth())
+            RunActions(state = state, onIntent = onIntent, onResume = onResume, modifier = Modifier.fillMaxWidth())
         }
     }
 }
@@ -90,9 +92,17 @@ fun RunHeader(playedMillis: Long, modifier: Modifier = Modifier) {
     }
 }
 
-/** Two equal-height buttons; the primary one in the home deck's Play place and size. */
+/**
+ * Two equal-height buttons, the primary one in the home deck's Play place and size; Back to game
+ * before them while [onResume] is given and no question is open.
+ */
 @Composable
-private fun RunActions(state: InGameUiState, onIntent: (InGameIntent) -> Unit, modifier: Modifier = Modifier) {
+private fun RunActions(
+    state: InGameUiState,
+    onIntent: (InGameIntent) -> Unit,
+    modifier: Modifier = Modifier,
+    onResume: (() -> Unit)? = null,
+) {
     val report = state.panel as? InGamePanel.Report
     val secondary: RunAction
     val primary: RunAction
@@ -122,6 +132,15 @@ private fun RunActions(state: InGameUiState, onIntent: (InGameIntent) -> Unit, m
         modifier = modifier.height(IntrinsicSize.Min),
         horizontalArrangement = Arrangement.spacedBy(FsTheme.spacing.lg),
     ) {
+        if (onResume != null && state.panel == InGamePanel.Run) {
+            TouchActionButton(
+                text = stringResource(R.string.ingame_resume),
+                onClick = onResume,
+                enabled = !state.quitting,
+                compact = true,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+            )
+        }
         TouchActionButton(
             text = stringResource(secondary.labelRes),
             onClick = { onIntent(secondary.intent) },

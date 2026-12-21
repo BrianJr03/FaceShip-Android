@@ -9,7 +9,7 @@
     <string name="loadout_turn_off">Turn off</string>
     <string name="loadout_carrying">Moving %1$s: left and right to place it, A to drop it, B to put it back.</string>
     <string name="loadout_hint_dual">Left and right: browse mods. X: turn on or off. Y: move. R1: Discover.</string>
-    <string name="loadout_hint_single">Left and right: browse mods. X: turn on or off. Y: move.</string>
+    <string name="loadout_hint_single">Left and right: browse mods. X: turn on or off. Y: move. R1: Discover. Select: the side panel.</string>
     <string name="loadout_tile_position">%1$d</string>
     <string name="loadout_drag_handle">Drag %1$s to change its load order</string>
     <string name="loadout_select_row">Show %1$s on the top screen</string>

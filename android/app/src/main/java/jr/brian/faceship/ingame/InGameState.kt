@@ -24,11 +24,22 @@ data class InGameUiState(
     val panel: InGamePanel = InGamePanel.Run,
     val quitting: Boolean = false,
     val reportStatus: ReportStatus? = null,
+    /** One screen: the run deck is open over the game as the pause overlay. */
+    val paused: Boolean = false,
 ) {
     val confirmingQuit: Boolean get() = panel == InGamePanel.ConfirmQuit
 }
 
 sealed interface InGameIntent {
+    /** One screen: open the run deck over the game. */
+    data object Pause : InGameIntent
+
+    /** Close the pause overlay, back to the game. */
+    data object Resume : InGameIntent
+
+    /** B in the pause overlay: out of a question first, else back to the game. */
+    data object Back : InGameIntent
+
     data object RequestQuit : InGameIntent
     data object ConfirmQuit : InGameIntent
     data object CancelQuit : InGameIntent
@@ -48,9 +59,18 @@ sealed interface InGameIntent {
 fun InGameUiState.reduce(intent: InGameIntent): InGameUiState {
     val report = panel as? InGamePanel.Report
     return when (intent) {
+        InGameIntent.Pause -> if (quitting) this else copy(paused = true)
+        InGameIntent.Resume -> if (report?.saving == true) this else copy(paused = false, panel = InGamePanel.Run)
+        InGameIntent.Back -> when {
+            !paused -> this
+            confirmingQuit -> reduce(InGameIntent.CancelQuit)
+            report != null -> reduce(InGameIntent.CancelReport)
+            else -> reduce(InGameIntent.Resume)
+        }
         InGameIntent.RequestQuit -> if (quitting || report?.saving == true) this else copy(panel = InGamePanel.ConfirmQuit)
         InGameIntent.CancelQuit -> if (confirmingQuit) copy(panel = InGamePanel.Run) else this
-        InGameIntent.ConfirmQuit -> if (confirmingQuit) copy(panel = InGamePanel.Run, quitting = true) else this
+        // The overlay closes first so the game has focus back (SDL resumes) to hear the quit.
+        InGameIntent.ConfirmQuit -> if (confirmingQuit) copy(panel = InGamePanel.Run, quitting = true, paused = false) else this
         InGameIntent.OpenReport -> if (quitting || panel != InGamePanel.Run) this else copy(panel = InGamePanel.Report(), reportStatus = null)
         is InGameIntent.PickProblem -> if (report == null || report.saving) this else copy(panel = report.copy(problem = intent.problem))
         InGameIntent.CancelReport -> if (report == null || report.saving) this else copy(panel = InGamePanel.Run)
