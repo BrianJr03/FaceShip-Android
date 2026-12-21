@@ -1,25 +1,30 @@
 package jr.brian.faceship.dual
 
+import android.app.Activity
+import android.app.Presentation
 import android.hardware.display.DisplayManager
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.view.Display
 import android.view.WindowManager
-import androidx.activity.ComponentActivity
-import androidx.compose.runtime.Composable
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 
 /**
- * Shows [content] on the bottom display while [activity] is started and a bottom display exists,
- * following displays as they are added or removed. Stopping the activity (the game starting, the
- * file picker, Home) takes the bottom screen down; starting it again brings it back.
+ * Shows the [presentation] made for the bottom display while [activity] is started and a bottom
+ * display exists, following displays as they are added or removed. Stopping the activity (the
+ * game starting, the file picker, Home) takes the bottom screen down; starting it again brings it
+ * back. One screen: nothing is shown.
+ *
+ * A lifecycle observer for a ComponentActivity (Home); a plain Activity (SDL's, in the :game
+ * process) calls [start] and [stop] from its onStart and onStop instead.
  *
  * Main thread only.
  */
 class BottomScreenController(
-    private val activity: ComponentActivity,
-    private val content: @Composable () -> Unit,
+    private val activity: Activity,
+    private val presentation: (Display) -> Presentation,
 ) : DefaultLifecycleObserver, DisplayManager.DisplayListener {
 
     private val displays = activity.getSystemService(DisplayManager::class.java)
@@ -30,20 +35,24 @@ class BottomScreenController(
     }
 
     private var started = false
-    private var presentation: BottomScreenPresentation? = null
+    private var shown: Presentation? = null
 
-    override fun onStart(owner: LifecycleOwner) {
+    fun start() {
         started = true
         displays.registerDisplayListener(this, main)
         tracker.refresh()
         apply()
     }
 
-    override fun onStop(owner: LifecycleOwner) {
+    fun stop() {
         started = false
         displays.unregisterDisplayListener(this)
         dismiss()
     }
+
+    override fun onStart(owner: LifecycleOwner) = start()
+
+    override fun onStop(owner: LifecycleOwner) = stop()
 
     override fun onDisplayAdded(displayId: Int) = onDisplaysChanged()
 
@@ -57,35 +66,34 @@ class BottomScreenController(
 
     private fun apply() {
         val layout = tracker.layout
-        val shownOn = presentation?.display?.displayId
-        if (layout is ScreenLayout.Dual && layout.bottomDisplayId == shownOn) return
+        if (layout is ScreenLayout.Dual && layout.bottomDisplayId == shown?.display?.displayId) return
         dismiss()
-        if (started && layout is ScreenLayout.Dual) show(layout.bottomDisplayId)
+        if (started && layout is ScreenLayout.Dual && !activity.isFinishing) show(layout.bottomDisplayId)
     }
 
     private fun show(displayId: Int) {
         val display = displays.getDisplay(displayId) ?: return
-        val next = BottomScreenPresentation(activity, display, content)
+        val next = presentation(display)
         // The system cancels a presentation when its display goes or changes size (rotation):
         // show a fresh one on whatever bottom display there is then.
         next.setOnDismissListener {
-            if (presentation === next) {
-                presentation = null
+            if (shown === next) {
+                shown = null
                 main.post { if (started) apply() }
             }
         }
         try {
             next.show()
-            presentation = next
+            shown = next
         } catch (e: WindowManager.InvalidDisplayException) {
             Log.w(TAG, "bottom display $displayId refused the presentation; single screen", e)
         }
     }
 
     private fun dismiss() {
-        val shown = presentation ?: return
-        presentation = null
-        shown.dismiss()
+        val current = shown ?: return
+        shown = null
+        current.dismiss()
     }
 
     private companion object {

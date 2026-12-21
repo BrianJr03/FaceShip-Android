@@ -12,6 +12,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import dagger.hilt.android.AndroidEntryPoint
 import jr.brian.faceship.browse.BrowseActivity
 import jr.brian.faceship.dual.BottomScreenController
+import jr.brian.faceship.dual.BottomScreenPresentation
 import jr.brian.faceship.dual.BottomScreenRoute
 import jr.brian.faceship.home.HomeRoute
 import jr.brian.faceship.home.ModsViewModel
@@ -52,8 +53,10 @@ class HomeActivity : ComponentActivity() {
             }
         }
         lifecycle.addObserver(
-            BottomScreenController(this) {
-                FsTheme { BottomScreenRoute(viewModel = mods, onBrowse = ::openBrowse) }
+            BottomScreenController(this) { display ->
+                BottomScreenPresentation(this, display) {
+                    FsTheme { BottomScreenRoute(viewModel = mods, onBrowse = ::openBrowse) }
+                }
             },
         )
         if (savedInstanceState == null && BuildConfig.DEV_EXTRAS &&
