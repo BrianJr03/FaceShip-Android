@@ -11,6 +11,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import jr.brian.faceship.R
+import jr.brian.faceship.deck.LocalDeckBelow
 import jr.brian.faceship.home.ModsIntent
 
 /**
@@ -74,7 +75,11 @@ fun BrowseRoute(
             onFocusRestored = { returnTo = null },
             showSearch = false,
             onFocusMod = { mod -> details.onIntent(ModDetailsIntent.Focus(mod)) },
-            deckHintRes = if (twoScreens) R.string.discover_deck_hint else R.string.discover_rail_hint,
+            deckHintRes = when {
+                twoScreens -> R.string.discover_deck_hint
+                LocalDeckBelow.current -> R.string.discover_stacked_hint
+                else -> R.string.discover_rail_hint
+            },
             gamepadFilters = twoScreens,
             isInstalled = detailsState.installed::has,
         )

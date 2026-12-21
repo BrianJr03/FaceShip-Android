@@ -283,6 +283,7 @@ private fun LoadoutHint(carrying: String?, deckShowing: Boolean, modifier: Modif
         text = when {
             carrying != null -> stringResource(R.string.loadout_carrying, carrying)
             deckShowing -> stringResource(R.string.loadout_hint_dual)
+            LocalDeckBelow.current -> stringResource(R.string.loadout_hint_stacked)
             else -> stringResource(R.string.loadout_hint_single)
         },
         style = FsTheme.typography.label,

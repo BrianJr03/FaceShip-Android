@@ -120,6 +120,32 @@ annotation class FsBesideRailPreviews
 @Preview(name = "Dark, rail", uiMode = Configuration.UI_MODE_NIGHT_YES, widthDp = 320, heightDp = 468, showBackground = true)
 annotation class FsRailPreviews
 
+/**
+ * One screen held upright, the showcase over the deck: a 411 x 914 dp phone, a small 360 x 640 dp
+ * one, and the phone at a 2.0x font, light and dark.
+ */
+@Preview(name = "Light, phone upright", uiMode = Configuration.UI_MODE_NIGHT_NO, widthDp = 411, heightDp = 914, showBackground = true)
+@Preview(name = "Dark, phone upright", uiMode = Configuration.UI_MODE_NIGHT_YES, widthDp = 411, heightDp = 914, showBackground = true)
+@Preview(name = "Light, small phone", uiMode = Configuration.UI_MODE_NIGHT_NO, widthDp = 360, heightDp = 640, showBackground = true)
+@Preview(name = "Dark, small phone", uiMode = Configuration.UI_MODE_NIGHT_YES, widthDp = 360, heightDp = 640, showBackground = true)
+@Preview(
+    name = "Light, phone upright, 2.0x font",
+    uiMode = Configuration.UI_MODE_NIGHT_NO,
+    widthDp = 411,
+    heightDp = 914,
+    fontScale = 2f,
+    showBackground = true,
+)
+@Preview(
+    name = "Dark, phone upright, 2.0x font",
+    uiMode = Configuration.UI_MODE_NIGHT_YES,
+    widthDp = 411,
+    heightDp = 914,
+    fontScale = 2f,
+    showBackground = true,
+)
+annotation class FsStackedPreviews
+
 /** The bottom screen's deck on the Thor (538 x 468 dp), light and dark. */
 @Preview(name = "Light, deck", uiMode = Configuration.UI_MODE_NIGHT_NO, widthDp = 538, heightDp = 468, showBackground = true)
 @Preview(name = "Dark, deck", uiMode = Configuration.UI_MODE_NIGHT_YES, widthDp = 538, heightDp = 468, showBackground = true)

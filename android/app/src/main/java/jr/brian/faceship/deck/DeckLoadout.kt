@@ -80,7 +80,8 @@ private const val ROW_ART_RATIO = 1f
  * the saved list stay as they are until the player turns it off. The saved [loadouts] picker
  * sits above the list; while a loadout name is typed, its editor takes the whole card. In the
  * single screen's [rail], which has no buttons below, Save as new and Import a mod are icons on the
- * picker's row.
+ * picker's row. [oneScreen] (the rail, or stacked under the showcase) words the setup note without
+ * naming a screen.
  */
 @Composable
 fun DeckLoadout(
@@ -91,6 +92,7 @@ fun DeckLoadout(
     loadouts: LoadoutsUiState = LoadoutsUiState(),
     onLoadoutsIntent: (LoadoutsIntent) -> Unit = {},
     rail: Boolean = false,
+    oneScreen: Boolean = rail,
 ) {
     val (on, off) = remember(state.mods) { state.mods.partition { it.enabled } }
     var drag by remember { mutableStateOf<DeckDrag?>(null) }
@@ -112,7 +114,7 @@ fun DeckLoadout(
             modifier = Modifier.fillMaxWidth(),
         ) {
             if (!state.loading && !state.gameFilesPresent) {
-                item(key = KEY_NO_GAME) { DeckSetupNote(path = state.setup.gameFiles.path) }
+                item(key = KEY_NO_GAME) { DeckSetupNote(path = state.setup.gameFiles.path, oneScreen = oneScreen) }
             }
             if (!state.loading && !loadouts.loading) {
                 loadoutPicker(

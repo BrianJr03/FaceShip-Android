@@ -8,7 +8,9 @@ import android.hardware.display.DisplayManager
 import android.view.View
 import android.view.Window
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
@@ -22,13 +24,21 @@ import androidx.core.view.WindowInsetsCompat
 val LocalAvoidCutout = staticCompositionLocalOf { true }
 
 /**
- * [WindowInsets.safeDrawing], less the camera cutout when [LocalAvoidCutout] is off. Every screen
- * pads by this instead of safeDrawing, so the choice applies everywhere at once.
+ * The window edges content under here reaches. A half of a window split top and bottom has only
+ * three: the top half leaves out the bottom, so it gets no padding for a bar or camera hole that
+ * is on the other half.
+ */
+val LocalSafeDrawingSides = staticCompositionLocalOf { WindowInsetsSides.Horizontal + WindowInsetsSides.Vertical }
+
+/**
+ * [WindowInsets.safeDrawing], less the camera cutout when [LocalAvoidCutout] is off, on the
+ * [LocalSafeDrawingSides] only. Every screen pads by this instead of safeDrawing, so the choice
+ * applies everywhere at once.
  */
 val WindowInsets.Companion.fsSafeDrawing: WindowInsets
     @Composable
     @NonRestartableComposable
-    get() = if (LocalAvoidCutout.current) safeDrawing else systemBars.union(ime)
+    get() = (if (LocalAvoidCutout.current) safeDrawing else systemBars.union(ime)).only(LocalSafeDrawingSides.current)
 
 /** Any of the device's displays has a camera cutout (the AYN Thor's have none). */
 fun Context.anyDisplayHasCutout(): Boolean =

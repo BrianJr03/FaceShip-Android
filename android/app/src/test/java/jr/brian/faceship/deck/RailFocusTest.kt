@@ -61,4 +61,29 @@ class RailFocusTest {
         assertEquals(DeckPane.Rail, DeckPane.Showcase.other)
         assertEquals(DeckPane.Showcase, DeckPane.Rail.other)
     }
+
+    @Test
+    fun `a recreated activity sends focus back to the deck when it was there`() {
+        val restored = restoredRailFocus(DeckPane.Rail)
+        assertEquals(DeckPane.Rail, restored.moveTo)
+        assertTrue(restored.restoring)
+        assertEquals(RailFocusState(), restoredRailFocus(DeckPane.Showcase))
+        assertEquals(RailFocusState(), restoredRailFocus(null))
+    }
+
+    @Test
+    fun `a restore outlasts the showcase's own first focus and ends in the deck`() {
+        val restored = restoredRailFocus(DeckPane.Rail)
+        val showcaseFirst = restored.reduce(RailFocusIntent.Entered(DeckPane.Showcase))
+        assertEquals(DeckPane.Rail, showcaseFirst.moveTo)
+        assertTrue(showcaseFirst.restoring)
+        assertEquals(RailFocusState(pane = DeckPane.Rail), showcaseFirst.reduce(RailFocusIntent.Entered(DeckPane.Rail)))
+        assertFalse(restored.reduce(RailFocusIntent.Moved).restoring)
+    }
+
+    @Test
+    fun `select during a restore is a normal move`() {
+        val switched = restoredRailFocus(DeckPane.Rail).reduce(RailFocusIntent.Switch)
+        assertFalse(switched.restoring)
+    }
 }

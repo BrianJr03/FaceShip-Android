@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import jr.brian.faceship.R
 import jr.brian.faceship.deck.ControlDeck
+import jr.brian.faceship.deck.DeckForm
 import jr.brian.faceship.deck.DeckTab
 import jr.brian.faceship.home.ModsUiState
 import jr.brian.faceship.mods.GbArchiveFormat
@@ -109,7 +110,7 @@ private fun DiscoverRailNotRiivolutionPreview() {
             mods = ModsUiState(loading = false),
             onSelectTab = {},
             onModsIntent = {},
-            rail = true,
+            form = DeckForm.Rail,
             discover = { modifier ->
                 DiscoverDeck(
                     browse = BrowseUiState(status = BrowseStatus.Ready),

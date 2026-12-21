@@ -77,4 +77,5 @@
     <string name="bottom_summary_none_installed">No mods yet. Import one, or find one in Discover.</string>
     <string name="bottom_setup_copy_to">Copy the game files to</string>
     <string name="bottom_setup_how_to">On the top screen, import the game bundle you made on your computer, or extract your disc image here and then import the game library. Or copy the extracted files over USB, then press Check again on the top screen.</string>
+    <string name="setup_how_to_one_screen">Import the game bundle you made on your computer, or extract your disc image and then import the game library. Or copy the extracted files over USB, then press Check again.</string>
 </resources>

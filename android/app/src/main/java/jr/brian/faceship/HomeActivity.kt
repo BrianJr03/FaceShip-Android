@@ -31,19 +31,23 @@ import jr.brian.faceship.browse.DiscoverDeckRoute
 import jr.brian.faceship.browse.GbImages
 import jr.brian.faceship.browse.ModDetailsViewModel
 import jr.brian.faceship.deck.ControlDeckRoute
+import jr.brian.faceship.deck.DeckForm
 import jr.brian.faceship.deck.DeckIntent
 import jr.brian.faceship.deck.DeckKeyCallback
 import jr.brian.faceship.deck.DeckKey
 import jr.brian.faceship.deck.DeckKeys
+import jr.brian.faceship.deck.DeckPane
 import jr.brian.faceship.deck.DeckTab
 import jr.brian.faceship.deck.DeckViewModel
 import jr.brian.faceship.deck.RailFocusIntent
 import jr.brian.faceship.deck.RailFocusState
-import jr.brian.faceship.deck.RailLayout
 import jr.brian.faceship.deck.LoadoutShowcaseRoute
 import jr.brian.faceship.deck.SettingsShowcase
+import jr.brian.faceship.deck.SingleScreenLayout
 import jr.brian.faceship.deck.TopShowcase
+import jr.brian.faceship.deck.deckKeyboardOpen
 import jr.brian.faceship.deck.reduce
+import jr.brian.faceship.deck.restoredRailFocus
 import jr.brian.faceship.dual.BottomScreenController
 import jr.brian.faceship.dual.BottomScreenPresentation
 import jr.brian.faceship.game.BundleImported
@@ -90,7 +94,8 @@ import kotlinx.coroutines.launch
  * the bottom one is the control deck and this activity's window is the showcase that follows its
  * tab; L1/R1 switch the tab and Start plays from anywhere on the top screen. One screen (no
  * second display, or the bottom screen turned off): the same deck docks beside the showcase as a
- * rail, and Select moves the gamepad between them. [deckShowing] alone picks the layout.
+ * rail, or under it in a narrow window, and Select moves the gamepad between them. [deckShowing]
+ * picks two screens or one; the window's size picks the one-screen layout.
  */
 @AndroidEntryPoint
 class HomeActivity : ComponentActivity() {
@@ -131,6 +136,7 @@ class HomeActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        railFocus = restoredRailFocus(savedInstanceState?.getString(KEY_RAIL_PANE)?.let { name -> DeckPane.entries.firstOrNull { it.name == name } })
         enableEdgeToEdge()
         keepSystemBarsHidden()
         savedTheme = ThemeSetting.theme(this)
@@ -201,6 +207,11 @@ class HomeActivity : ComponentActivity() {
             mods.onIntent(ModsIntent.Refresh)
             mods.onIntent(ModsIntent.OpenSetup)
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(KEY_RAIL_PANE, railFocus.pane.name)
     }
 
     override fun onStart() {
@@ -333,17 +344,20 @@ class HomeActivity : ComponentActivity() {
         if (deckShowing) {
             TabShowcase(tab = deckState.tab, onBackToLoadout = toLoadout)
         } else {
-            RailLayout(
+            val loadoutsState by loadouts.state.collectAsStateWithLifecycle()
+            SingleScreenLayout(
                 focus = railFocus,
                 onFocusIntent = ::onRailFocusIntent,
+                tab = deckState.tab,
+                keyboardOpen = deckKeyboardOpen(deckState.tab, naming = loadoutsState.naming, typing = deckState.typing),
                 showcase = { TabShowcase(tab = deckState.tab, onBackToLoadout = toLoadout) },
-                rail = { Deck(rail = true) },
+                deck = { form -> Deck(form) },
             )
         }
     }
 
     @Composable
-    private fun Deck(rail: Boolean = false) {
+    private fun Deck(form: DeckForm = DeckForm.Screen) {
         val deckState by deck.state.collectAsStateWithLifecycle()
         val modsState by mods.state.collectAsStateWithLifecycle()
         ControlDeckRoute(
@@ -360,11 +374,11 @@ class HomeActivity : ComponentActivity() {
                     typing = deckState.typing,
                     onTypingChange = { deck.onIntent(DeckIntent.Typing(it)) },
                     modifier = modifier,
-                    rail = rail,
+                    rail = form.oneScreen,
                     setupNeeded = modsState.setupNeeded,
                 )
             },
-            rail = rail,
+            form = form,
         )
     }
 
@@ -425,6 +439,7 @@ class HomeActivity : ComponentActivity() {
         const val EXTRA_SET_UP_GAME = "set_up_game"
 
         private const val TAG = "HomeActivity"
+        private const val KEY_RAIL_PANE = "rail_pane"
         private const val NAV_SCRIM_ALPHA = 0.9f
 
         /** adb: am start -n jr.brian.faceship/.HomeActivity --ez autostart true */

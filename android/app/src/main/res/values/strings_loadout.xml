@@ -6,6 +6,7 @@
     <string name="loadout_carrying">Moving %1$s: left and right to place it, A to drop it, B to put it back.</string>
     <string name="loadout_hint_dual">Left and right: browse mods. A or X: turn on or off. Y: move. R1: Discover.</string>
     <string name="loadout_hint_single">Left and right: browse mods. A or X: turn on or off. Y: move. R1: Discover. Select: the side panel.</string>
+    <string name="loadout_hint_stacked">Left and right: browse mods. A or X: turn on or off. Y: move. R1: Discover. Select: the panel below.</string>
     <!-- The game card at the top of the Loadout: the base game, whatever mod is focused. -->
     <string name="loadout_game_title">Super Mario Galaxy 2</string>
     <string name="loadout_game_no_mods">No mods on</string>

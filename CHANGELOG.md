@@ -13,6 +13,11 @@ All notable changes to FaceShip Android (the Android app in `android/`) are list
 ### Changed
 - Vulkan drivers are now kept inside the app, ready for more than one. A Turnip package already in the `driver` folder moves in on its own and stays in use, so nothing changes for you, and the game no longer copies it from shared storage at every start.
 
+### Changed
+- On a phone held upright or in a narrow window, the menus now stack like the Thor's two screens in one: the game card (or the setup checklist) on top at full width, and the full deck below with its tabs and the Import and Play buttons under your thumb. Settings shows once, and searching or naming a loadout gives the keyboard the whole screen. Rotating or resizing keeps your tab, your place in the lists and which half the controller was in. The AYN Thor looks and works as before.
+- The deck's tab names are never cut short: on a narrow screen or with a large font the L1 and R1 hints step aside first, then the names wrap.
+- On one screen, the deck's note about missing game files no longer sends you to "the top screen".
+
 ### Fixed
 - A Vulkan driver package whose meta.json names its library with a folder in it (like `../` or a full path) is now refused and the system driver is used instead, so a bad package can't write over the app's own files. A driver that was only partly copied is never loaded.
 - The app no longer closes on start on a phone held upright (for example a foldable's cover screen): the deck rail now fits in half the screen.

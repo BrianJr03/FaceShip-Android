@@ -48,6 +48,7 @@ import jr.brian.faceship.ui.components.EmptyState
 import jr.brian.faceship.ui.components.NebulaBackground
 import jr.brian.faceship.ui.focus.focusEdgeRoom
 import jr.brian.faceship.ui.system.fsSafeDrawing
+import jr.brian.faceship.ui.system.safeDrawingAboveGestures
 import jr.brian.faceship.ui.theme.FsDeckPreviews
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsRailPreviews
@@ -65,7 +66,7 @@ fun ControlDeckRoute(
     loadouts: LoadoutsViewModel,
     discover: @Composable (Modifier) -> Unit,
     modifier: Modifier = Modifier,
-    rail: Boolean = false,
+    form: DeckForm = DeckForm.Screen,
 ) {
     val deckState by deck.state.collectAsStateWithLifecycle()
     val modsState by mods.state.collectAsStateWithLifecycle()
@@ -91,7 +92,7 @@ fun ControlDeckRoute(
         suggestedOff = safeModeState.crash?.let { suspectMod(safeModeState.lastEnabledMod, modsState.mods) },
         loadouts = loadoutsState,
         onLoadoutsIntent = loadouts::onIntent,
-        rail = rail,
+        form = form,
         typing = deckState.typing,
     )
 }
@@ -100,11 +101,13 @@ fun ControlDeckRoute(
  * The tabs across the top, the selected tab's panel, and Import and "Play (n mods)" fixed at the
  * bottom end, the same on every tab. Panels scroll inside their own space above that row. While a
  * loadout name or a Discover search is typed ([typing]) the row steps aside, so the field and the
- * whole keyboard fit. Touch only on the bottom screen; as the single screen's [rail] it is narrower,
- * its controls also take gamepad focus, and it has no Import and Play row (the showcase beside it
- * has Play): panels take the full height and Import is the Loadout list's last row. The system
- * bars are hidden, so the row sits a small margin from the bottom edge and the panels get the
- * height: a tap there still reaches it, only a swipe up from the edge brings the bars back.
+ * whole keyboard fit. Touch only on the bottom screen ([DeckForm.Screen]). On one screen its
+ * controls also take gamepad focus: as the [DeckForm.Rail] it is narrower and has no Import and
+ * Play row (the showcase beside it has Play), so panels take the full height and Import sits on
+ * the Loadout picker's row; [DeckForm.Stacked] under the showcase keeps the row in the thumb zone
+ * and, on Settings, leaves the panel to the showcase. The system bars are hidden, so the row sits
+ * a small margin from the bottom edge and the panels get the height: a tap there still reaches
+ * it, only a swipe up from the edge brings the bars back.
  */
 @Composable
 fun ControlDeck(
@@ -119,49 +122,69 @@ fun ControlDeck(
     suggestedOff: String? = null,
     loadouts: LoadoutsUiState = LoadoutsUiState(),
     onLoadoutsIntent: (LoadoutsIntent) -> Unit = {},
-    rail: Boolean = false,
+    form: DeckForm = DeckForm.Screen,
     typing: Boolean = false,
 ) {
-    val keyboardOpen = (tab == DeckTab.Loadout && loadouts.naming) || (tab == DeckTab.Discover && typing)
-    NebulaBackground(modifier = modifier.fillMaxSize()) {
+    val keyboardOpen = deckKeyboardOpen(tab = tab, naming = loadouts.naming, typing = typing)
+    val panel = deckPanelShown(form, tab)
+    val size = if (panel) Modifier.fillMaxSize() else Modifier.fillMaxWidth()
+    NebulaBackground(modifier = modifier.then(size)) {
         Column(
             modifier = Modifier
-                .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.fsSafeDrawing)
-                .padding(deckPadding(rail)),
-            verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.lg),
+                .then(size)
+                .windowInsetsPadding(deckInsets(form))
+                .padding(deckPadding(form)),
+            verticalArrangement = Arrangement.spacedBy(deckGap(form)),
         ) {
-            DeckTabs(selected = tab, onSelect = onSelectTab, compact = rail, modifier = Modifier.fillMaxWidth())
-            DeckPanel(
-                tab = tab,
-                mods = mods,
-                onModsIntent = onModsIntent,
-                discover = discover,
-                settings = settings,
-                onSettingsIntent = onSettingsIntent,
-                suggestedOff = suggestedOff,
-                loadouts = loadouts,
-                onLoadoutsIntent = onLoadoutsIntent,
-                rail = rail,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
+            DeckTabs(
+                selected = tab,
+                onSelect = onSelectTab,
+                compact = form == DeckForm.Rail,
+                modifier = Modifier.fillMaxWidth(),
             )
-            if (!keyboardOpen && !rail) {
+            if (panel) {
+                DeckPanel(
+                    tab = tab,
+                    mods = mods,
+                    onModsIntent = onModsIntent,
+                    discover = discover,
+                    settings = settings,
+                    onSettingsIntent = onSettingsIntent,
+                    suggestedOff = suggestedOff,
+                    loadouts = loadouts,
+                    onLoadoutsIntent = onLoadoutsIntent,
+                    form = form,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                )
+            }
+            if (!keyboardOpen && form.actionRow) {
                 DeckActions(mods = mods, onModsIntent = onModsIntent, modifier = Modifier.fillMaxWidth())
             }
         }
     }
 }
 
-/** The rail keeps an even margin; the bottom screen's deck only a token one under its button row. */
+/**
+ * The rail keeps an even margin; the bottom screen's deck only a token one under its button row.
+ * Stacked sits tighter under the showcase's divider, so a short window keeps room for the list.
+ */
 @Composable
-private fun deckPadding(rail: Boolean): PaddingValues {
+private fun deckPadding(form: DeckForm): PaddingValues {
     val spacing = FsTheme.spacing
-    return if (rail) {
-        PaddingValues(spacing.lg)
-    } else {
-        PaddingValues(start = spacing.xl, top = spacing.xl, end = spacing.xl, bottom = spacing.sm)
+    return when (form) {
+        DeckForm.Rail -> PaddingValues(spacing.lg)
+        DeckForm.Screen -> PaddingValues(start = spacing.xl, top = spacing.xl, end = spacing.xl, bottom = spacing.sm)
+        DeckForm.Stacked -> PaddingValues(start = spacing.lg, top = spacing.md, end = spacing.lg, bottom = spacing.sm)
     }
 }
+
+@Composable
+private fun deckGap(form: DeckForm) = if (form == DeckForm.Stacked) FsTheme.spacing.md else FsTheme.spacing.lg
+
+/** Stacked has the window's bottom edge, so its button row also clears the gesture zone there. */
+@Composable
+private fun deckInsets(form: DeckForm): WindowInsets =
+    if (form == DeckForm.Stacked) WindowInsets.safeDrawingAboveGestures else WindowInsets.fsSafeDrawing
 
 @Composable
 private fun DeckPanel(
@@ -174,7 +197,7 @@ private fun DeckPanel(
     suggestedOff: String?,
     loadouts: LoadoutsUiState,
     onLoadoutsIntent: (LoadoutsIntent) -> Unit,
-    rail: Boolean,
+    form: DeckForm,
     modifier: Modifier = Modifier,
 ) {
     when (tab) {
@@ -184,7 +207,8 @@ private fun DeckPanel(
             suggestedOff = suggestedOff,
             loadouts = loadouts,
             onLoadoutsIntent = onLoadoutsIntent,
-            rail = rail,
+            rail = form == DeckForm.Rail,
+            oneScreen = form.oneScreen,
             modifier = modifier.fillMaxHeight(),
         )
         DeckTab.Discover -> discover(modifier)
@@ -192,7 +216,7 @@ private fun DeckPanel(
             state = settings,
             onIntent = onSettingsIntent,
             contentPadding = PaddingValues(vertical = focusEdgeRoom()),
-            onBottomScreen = !rail,
+            onBottomScreen = form == DeckForm.Screen,
             modifier = modifier,
         )
     }
@@ -292,7 +316,7 @@ private fun ControlDeckDiscoverPreview() {
 @Composable
 private fun ControlDeckRailPreview() {
     FsTheme {
-        ControlDeck(tab = DeckTab.Loadout, mods = previewMods(), onSelectTab = {}, onModsIntent = {}, discover = {}, rail = true)
+        ControlDeck(tab = DeckTab.Loadout, mods = previewMods(), onSelectTab = {}, onModsIntent = {}, discover = {}, form = DeckForm.Rail)
     }
 }
 
@@ -300,7 +324,7 @@ private fun ControlDeckRailPreview() {
 @Composable
 private fun ControlDeckRailSettingsPreview() {
     FsTheme {
-        ControlDeck(tab = DeckTab.Settings, mods = previewMods(), onSelectTab = {}, onModsIntent = {}, discover = {}, rail = true)
+        ControlDeck(tab = DeckTab.Settings, mods = previewMods(), onSelectTab = {}, onModsIntent = {}, discover = {}, form = DeckForm.Rail)
     }
 }
 
