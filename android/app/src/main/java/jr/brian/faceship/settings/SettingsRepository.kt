@@ -59,6 +59,8 @@ data class AppSettings(
     val discoverRiivolutionOnly: Boolean = false,
     /** The Galaxy theme draws the pictures taken from the game files; false keeps it to colors. */
     val useGameArt: Boolean = true,
+    /** The Galaxy theme's Star Pointer marks the gamepad focus; false leaves the ring alone. */
+    val starPointer: Boolean = true,
     /** The home screen's "Try the Galaxy theme" banner was acted on or dismissed, so it stays away. */
     val galaxyBannerDismissed: Boolean = false,
 )
@@ -90,6 +92,8 @@ interface SettingsRepository {
         get() = settings.map { it.useGameArt }.distinctUntilChanged()
 
     suspend fun setUseGameArt(on: Boolean): Result<Unit>
+
+    suspend fun setStarPointer(on: Boolean): Result<Unit>
 
     suspend fun setGalaxyBannerDismissed(): Result<Unit>
 }

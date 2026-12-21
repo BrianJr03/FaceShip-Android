@@ -68,7 +68,8 @@ private fun SettingsUiState.showsBuildRow(): Boolean =
 /**
  * The Galaxy theme's art, under its row: a build's progress with Cancel, a partial note, or a
  * failure with Retry; then, while Galaxy is in use or art is saved, Rebuild (or Get), Clear
- * (pressed twice, the first press says how much it frees) and "Use game art". A control that
+ * (pressed twice, the first press says how much it frees) and "Use game art"; while Galaxy is in
+ * use, "Star Pointer on focus". A control that
  * goes away while focused hands focus to Cancel or Retry, else Rebuild, else [galaxyRow].
  */
 @Composable
@@ -84,7 +85,7 @@ internal fun ThemeArtRows(
     val action = remember { FocusRequester() }
     val rebuild = remember { FocusRequester() }
     val handoff = remember { FocusHandoff() }
-    val layout = listOf(status, buildRow, clearRow, state.showsThemeArtRows)
+    val layout = listOf(status, buildRow, clearRow, state.showsThemeArtRows, state.showsStarPointerRow)
     handoff.layout = layout
     LaunchedEffect(layout) {
         withFrameNanos { }
@@ -144,6 +145,14 @@ internal fun ThemeArtRows(
                 description = stringResource(R.string.settings_use_game_art_description),
                 checked = state.useGameArt,
                 onCheckedChange = { onIntent(SettingsIntent.SetUseGameArt(it)) },
+            )
+        }
+        if (state.showsStarPointerRow) {
+            FsSwitchRow(
+                title = stringResource(R.string.settings_star_pointer_title),
+                description = stringResource(R.string.settings_star_pointer_description),
+                checked = state.starPointer,
+                onCheckedChange = { onIntent(SettingsIntent.SetStarPointer(it)) },
             )
         }
     }
@@ -289,6 +298,7 @@ private fun ThemeArtRowsFailedPreview() {
             files = previewGameFiles(),
             themeArt = ThemeArtState.Failed(ThemeArtFailure.NOTHING_FOUND),
             useGameArt = false,
+            starPointer = false,
         ),
     )
 }

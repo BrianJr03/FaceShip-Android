@@ -109,6 +109,14 @@ class PrefsSettingsRepository internal constructor(
         }
     }
 
+    override suspend fun setStarPointer(on: Boolean): Result<Unit> = withContext(io) {
+        runCatching {
+            val store = prefs.value
+            store.edit(commit = true) { putBoolean(KEY_STAR_POINTER, on) }
+            check(store.read().starPointer == on) { "settings not saved" }
+        }
+    }
+
     override suspend fun setGalaxyBannerDismissed(): Result<Unit> = withContext(io) {
         runCatching {
             val store = prefs.value
@@ -128,6 +136,7 @@ class PrefsSettingsRepository internal constructor(
             theme = ThemeChoice.fromKey(getString(KEY_THEME, null)),
             discoverRiivolutionOnly = getBoolean(KEY_DISCOVER_RIIVOLUTION_ONLY, defaults.discoverRiivolutionOnly),
             useGameArt = getBoolean(KEY_USE_GAME_ART, defaults.useGameArt),
+            starPointer = getBoolean(KEY_STAR_POINTER, defaults.starPointer),
             galaxyBannerDismissed = getBoolean(KEY_GALAXY_BANNER_DISMISSED, defaults.galaxyBannerDismissed),
         )
     }
@@ -138,13 +147,14 @@ class PrefsSettingsRepository internal constructor(
     }
 
     internal companion object {
-        /** Also read by the `:game` process through [GameDriverSetting], [ScreenSetting] and [ThemeSetting] (theme and game art). */
+        /** Also read by the `:game` process through [GameDriverSetting], [ScreenSetting] and [ThemeSetting] (theme, game art and Star Pointer). */
         const val PREFS = "settings"
         const val KEY_DRIVER = "driver"
         const val KEY_USE_SECOND_SCREEN = "use_second_screen"
         const val KEY_ANIMATE_STARS = "animate_stars"
         const val KEY_THEME = "theme"
         const val KEY_USE_GAME_ART = "use_game_art"
+        const val KEY_STAR_POINTER = "star_pointer"
         const val KEY_GALAXY_BANNER_DISMISSED = "galaxy_banner_dismissed"
         const val KEY_SHIP_X = "ship_x"
         const val KEY_SHIP_Y = "ship_y"

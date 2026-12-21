@@ -106,6 +106,7 @@ class HomeActivity : ComponentActivity() {
     private var deckShowing by mutableStateOf(false)
     private var railFocus by mutableStateOf(RailFocusState())
     private lateinit var savedTheme: ThemeChoice
+    private var savedStarPointer = true
 
     @Inject lateinit var themeArt: ThemeArtRepository
 
@@ -122,6 +123,7 @@ class HomeActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         savedTheme = ThemeSetting.theme(this)
+        savedStarPointer = ThemeSetting.starPointer(this)
         setContent {
             setSingletonImageLoaderFactory(GbImages::imageLoader)
             CompositionLocalProvider(LocalActivationFallback provides activationFallback) {
@@ -238,7 +240,7 @@ class HomeActivity : ComponentActivity() {
 
     /**
      * [FsTheme] with the player's settings, so a change shows on both screens at once. The theme
-     * starts from [savedTheme] so the first frame is already in it.
+     * starts from [savedTheme] (and the Star Pointer from [savedStarPointer]) so the first frame is already in it.
      */
     @Composable
     private fun AppTheme(content: @Composable () -> Unit) {
@@ -247,8 +249,16 @@ class HomeActivity : ComponentActivity() {
         val artState by themeArt.state.collectAsStateWithLifecycle()
         val gameArtOn by remember { settingsRepository.settings.map(::useGameArt) }
             .collectAsStateWithLifecycle(initialValue = false)
+        val starPointer by remember { settingsRepository.settings.map { it.starPointer } }
+            .collectAsStateWithLifecycle(initialValue = savedStarPointer)
         val art = if (holdThemeArt) themeArtFor(theme, gameArtOn, artState) else null
-        FsTheme(theme = theme, animateStars = settingsState.animateStars, themeArt = art, content = content)
+        FsTheme(
+            theme = theme,
+            animateStars = settingsState.animateStars,
+            themeArt = art,
+            starPointer = starPointer,
+            content = content,
+        )
     }
 
     /** Light or dark system bar icons to match the theme (OLED stays dark in the system's light mode). */

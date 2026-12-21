@@ -50,4 +50,10 @@ object ThemeSetting {
     fun useGameArt(context: Context): Boolean =
         context.getSharedPreferences(PrefsSettingsRepository.PREFS, Context.MODE_PRIVATE)
             .getBoolean(PrefsSettingsRepository.KEY_USE_GAME_ART, AppSettings().useGameArt)
+
+    /** The saved "Star Pointer on focus" choice, so the `:game` process's first frame already has it. */
+    @JvmStatic
+    fun starPointer(context: Context): Boolean =
+        context.getSharedPreferences(PrefsSettingsRepository.PREFS, Context.MODE_PRIVATE)
+            .getBoolean(PrefsSettingsRepository.KEY_STAR_POINTER, AppSettings().starPointer)
 }

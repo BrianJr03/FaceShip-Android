@@ -57,6 +57,7 @@ data class SettingsUiState(
     /** The Galaxy theme's pictures: none, building, ready or why the last build stopped. */
     val themeArt: ThemeArtState = ThemeArtState.None,
     val useGameArt: Boolean = AppSettings().useGameArt,
+    val starPointer: Boolean = AppSettings().starPointer,
     val galaxyBannerDismissed: Boolean = AppSettings().galaxyBannerDismissed,
     /** Clear theme art was pressed once: the bytes it would free. A second press clears. */
     val confirmClearArt: Long? = null,
@@ -71,6 +72,9 @@ data class SettingsUiState(
 
     /** The Galaxy theme's art rows (rebuild, clear, "Use game art") show under it. */
     val showsThemeArtRows: Boolean get() = theme == ThemeChoice.Galaxy || themeArt is ThemeArtState.Ready
+
+    /** "Star Pointer on focus" shows only while Galaxy, the one theme with the pointer, is in use. */
+    val showsStarPointerRow: Boolean get() = theme == ThemeChoice.Galaxy
 
     /** The home screen may offer the Galaxy theme, once its setup is complete. */
     val offersGalaxy: Boolean get() = loaded && theme != ThemeChoice.Galaxy && !galaxyBannerDismissed
@@ -112,6 +116,8 @@ sealed interface SettingsIntent {
     data object ClearThemeArt : SettingsIntent
 
     data class SetUseGameArt(val on: Boolean) : SettingsIntent
+
+    data class SetStarPointer(val on: Boolean) : SettingsIntent
 
     /** The home screen's banner: picks Galaxy, and the banner doesn't come back. */
     data object TryGalaxy : SettingsIntent
@@ -194,6 +200,7 @@ class SettingsViewModel @Inject constructor(
             loaded = true,
             themeArt = art,
             useGameArt = settings.useGameArt,
+            starPointer = settings.starPointer,
             galaxyBannerDismissed = settings.galaxyBannerDismissed,
             confirmClearArt = files.confirmClearArt,
             themeArtReadyCount = files.themeArtReadyCount,
@@ -236,6 +243,7 @@ class SettingsViewModel @Inject constructor(
                     }
                 }
             }
+            is SettingsIntent.SetStarPointer -> viewModelScope.launch { repository.setStarPointer(intent.on) }
             SettingsIntent.TryGalaxy -> viewModelScope.launch {
                 repository.setGalaxyBannerDismissed()
                 // Home may have seen the game files arrive before this screen looked.

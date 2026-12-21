@@ -21,6 +21,16 @@ class FocusPipTest {
     }
 
     @Test
+    fun `turning the Star Pointer off drops the pip and nothing else`() {
+        val off = fsSkyFor(ThemeChoice.Galaxy, starPointer = false)
+        assertFalse(off.focusPip)
+        assertEquals(fsSkyFor(ThemeChoice.Galaxy).copy(focusPip = false), off)
+        ThemeChoice.entries.filter { it != ThemeChoice.Galaxy }.forEach {
+            assertEquals(it.key, fsSkyFor(it), fsSkyFor(it, starPointer = false))
+        }
+    }
+
+    @Test
     fun `a theme without the pip never shows one`() {
         ArtLoad.entries.forEach { assertEquals(FocusPipLook.None, focusPipLook(themeHasPip = false, load = it)) }
     }

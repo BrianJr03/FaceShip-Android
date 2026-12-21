@@ -246,8 +246,11 @@ fun fsColorsFor(theme: ThemeChoice, dark: Boolean): FsColors = when (theme) {
 
 private val DefaultFsSky = FsSky()
 
-fun fsSkyFor(theme: ThemeChoice): FsSky = when (theme) {
+private val GalaxyNoPointerFsSky = GalaxyFsSky.copy(focusPip = false)
+
+/** [theme]'s sky; [starPointer] false (the player's "Star Pointer on focus" setting) drops the focus pip. */
+fun fsSkyFor(theme: ThemeChoice, starPointer: Boolean = true): FsSky = when (theme) {
     ThemeChoice.Oled -> OledFsSky
-    ThemeChoice.Galaxy -> GalaxyFsSky
+    ThemeChoice.Galaxy -> if (starPointer) GalaxyFsSky else GalaxyNoPointerFsSky
     else -> DefaultFsSky
 }

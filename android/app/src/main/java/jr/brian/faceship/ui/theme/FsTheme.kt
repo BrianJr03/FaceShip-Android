@@ -37,7 +37,7 @@ val LocalFsThemeArt = staticCompositionLocalOf<ThemeArt?> { null }
  * The app theme. FaceShip components read [FsTheme]'s tokens; Material components (Switch, ripple,
  * text defaults) get the same roles through [MaterialTheme]. [theme] picks the colors and sky;
  * shapes, spacing, type and motion are the same in every theme so layouts never shift.
- * [themeArt] reaches [LocalFsThemeArt] in Galaxy only.
+ * [themeArt] reaches [LocalFsThemeArt] in Galaxy only; [starPointer] false turns off Galaxy's focus pip.
  */
 @Composable
 fun FsTheme(
@@ -46,10 +46,11 @@ fun FsTheme(
     reducedMotion: Boolean = FsMotion.systemReduced(),
     animateStars: Boolean = true,
     themeArt: ThemeArt? = null,
+    starPointer: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val colors = fsColorsFor(theme, darkTheme)
-    val sky = fsSkyFor(theme)
+    val sky = fsSkyFor(theme, starPointer)
     val shapes = remember { FsShapes() }
     val motion = remember(reducedMotion, animateStars) { FsMotion(reduced = reducedMotion, animateStars = animateStars) }
     CompositionLocalProvider(

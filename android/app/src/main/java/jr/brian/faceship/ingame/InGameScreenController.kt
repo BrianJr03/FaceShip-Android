@@ -72,7 +72,8 @@ class InGameScreenController(
     /** The game's process has its own copy of the settings, read once; they can't change mid-run. */
     private val animateStars = MutableStateFlow(false)
     private val theme = MutableStateFlow(ThemeSetting.theme(activity))
-    private val gameArtOn = MutableStateFlow(false)
+    private val gameArtOn = MutableStateFlow(ThemeSetting.useGameArt(activity))
+    private val starPointer = MutableStateFlow(ThemeSetting.starPointer(activity))
 
     /** The Galaxy art as saved; this process never builds it. */
     private val themeArt = MutableStateFlow<ThemeArt?>(null)
@@ -100,6 +101,7 @@ class InGameScreenController(
                 animateStars.value = it.animateStars
                 theme.value = it.theme
                 gameArtOn.value = useGameArt(it)
+                starPointer.value = it.starPointer
             }
         }
         scope.launch {
@@ -113,10 +115,12 @@ class InGameScreenController(
         val current by theme.collectAsStateWithLifecycle()
         val artOn by gameArtOn.collectAsStateWithLifecycle()
         val art by themeArt.collectAsStateWithLifecycle()
+        val pointer by starPointer.collectAsStateWithLifecycle()
         FsTheme(
             theme = current,
             animateStars = stars,
             themeArt = art.takeIf { artOn },
+            starPointer = pointer,
             content = content,
         )
     }

@@ -40,6 +40,8 @@
     <string name="settings_theme_art_clear_confirm_description">The Galaxy theme keeps its colors, and you can get the art again any time</string>
     <string name="settings_use_game_art_title">Use game art</string>
     <string name="settings_use_game_art_description">Pictures from your game files on the Galaxy theme. Off keeps it to colors</string>
+    <string name="settings_star_pointer_title">Star Pointer on focus</string>
+    <string name="settings_star_pointer_description">A Star Pointer marks what the gamepad is on. Off keeps just the glow</string>
     <string name="settings_animate_stars_title">Animate background stars</string>
     <string name="settings_animate_stars_description">Stars twinkle and slowly drift behind every screen</string>
     <string name="settings_animate_stars_reduced">Stars stay still while system animations are off</string>
