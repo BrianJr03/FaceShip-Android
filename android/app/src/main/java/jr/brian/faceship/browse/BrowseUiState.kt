@@ -1,6 +1,7 @@
 package jr.brian.faceship.browse
 
 import jr.brian.faceship.mods.GbCategory
+import jr.brian.faceship.mods.GbFileContents
 import jr.brian.faceship.mods.GbMod
 import jr.brian.faceship.mods.GbSort
 
@@ -22,7 +23,9 @@ sealed interface BrowseStatus {
 
 /**
  * The GameBanana list: [query] as typed, [mods] for [searchedQuery] (blank: every mod in [sort]
- * order) in [categoryId] when one is picked, and the next page's state.
+ * order) in [categoryId] when one is picked, and the next page's state. With [riivolutionOnly],
+ * [riivolution] holds what was found for each listed mod so far (missing: not checked yet) and
+ * [shownMods] leaves out the ones that are no Riivolution mod.
  */
 data class BrowseUiState(
     val query: String = "",
@@ -36,7 +39,25 @@ data class BrowseUiState(
     val status: BrowseStatus = BrowseStatus.Loading,
     val loadingMore: Boolean = false,
     val moreProblem: BrowseProblem? = null,
+    val riivolutionOnly: Boolean = false,
+    val riivolution: Map<Long, GbFileContents> = emptyMap(),
 ) {
+    /** The cards the grid shows. */
+    val shownMods: List<GbMod> =
+        if (riivolutionOnly) mods.filterNot { riivolution[it.id] == GbFileContents.NotRiivolution } else mods
+
+    /** Shown with a Not checked yet tag: nothing is known of its files yet (or GameBanana listed none). */
+    fun notChecked(modId: Long): Boolean =
+        riivolutionOnly && riivolution[modId].let { it == null || it == GbFileContents.Unknown }
+
+    /** Some listed mod is still being checked. */
+    val checksPending: Boolean
+        get() = riivolutionOnly && mods.any { it.id !in riivolution }
+
+    /** Mods were listed, but the filter hides every one of them. */
+    val allHidden: Boolean
+        get() = status == BrowseStatus.Ready && mods.isNotEmpty() && shownMods.isEmpty()
+
     /** Filtering by category only helps when at least two have mods. */
     val showCategories: Boolean
         get() = categories.size >= MIN_CATEGORIES
@@ -58,6 +79,9 @@ sealed interface BrowseIntent {
 
     /** Narrows the list (and the search) to [categoryId]; the one already picked clears it. */
     data class PickCategory(val categoryId: Long) : BrowseIntent
+
+    /** Turns Riivolution only on or off (remembered in the settings). */
+    data object ToggleRiivolutionOnly : BrowseIntent
 }
 
 const val SEARCH_MIN_LETTERS = 3

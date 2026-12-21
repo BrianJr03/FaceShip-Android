@@ -49,7 +49,7 @@ class DiscoverDeckTest {
 
     @Test
     fun `typing on the deck keyboard and Search fill the grid`() = runTest(dispatcher) {
-        val browse = BrowseViewModel(repository, FakeNetworkStatus()).also { advanceUntilIdle() }
+        val browse = browseViewModel(repository, FakeNetworkStatus()).also { advanceUntilIdle() }
         "mar".forEach { letter -> browse.onIntent(BrowseIntent.QueryChanged(browse.state.value.query + letter)) }
         browse.onIntent(BrowseIntent.QueryChanged(browse.state.value.query + "x"))
         browse.onIntent(BrowseIntent.QueryChanged(browse.state.value.query.dropLast(1)))
@@ -63,7 +63,7 @@ class DiscoverDeckTest {
 
     @Test
     fun `the New chip clears the search and lists the newest`() = runTest(dispatcher) {
-        val browse = BrowseViewModel(repository, FakeNetworkStatus()).also { advanceUntilIdle() }
+        val browse = browseViewModel(repository, FakeNetworkStatus()).also { advanceUntilIdle() }
         browse.onIntent(BrowseIntent.QueryChanged("mario"))
         browse.onIntent(BrowseIntent.Search)
         advanceUntilIdle()

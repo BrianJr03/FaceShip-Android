@@ -23,8 +23,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -76,7 +78,8 @@ private const val KEY_FOOTER = "footer"
  * is, and its first card takes focus each time a new list arrives; [onFocusMod] hears which card
  * has focus. [restoreFocusTo] names the card to focus when coming back from it; [onFocusRestored]
  * clears it. With [gamepadFilters] (the deck is touch only) the sort and category chips show above
- * the header for the D-pad too. Cards [isInstalled] says yes to show an Installed badge.
+ * the header for the D-pad too. Cards [isInstalled] says yes to show an Installed badge. When
+ * Riivolution only hides the card with focus, focus moves to its neighbor before it goes.
  */
 @Composable
 fun BrowseScreen(
@@ -95,8 +98,20 @@ fun BrowseScreen(
 ) {
     val searchFocus = remember { FocusRequester() }
     val firstCardFocus = remember { FocusRequester() }
-    val firstId = state.mods.firstOrNull()?.id
-    LaunchedEffect(showSearch, if (showSearch) null else firstId) {
+    var focusedId by remember { mutableStateOf<Long?>(null) }
+    var moveFocusTo by remember { mutableStateOf<Long?>(null) }
+    // The card to come back to is kept too, should it have been hidden while its page showed.
+    val cards = cardsOf(state, focusedId ?: restoreFocusTo)
+    val firstId = cards.firstOrNull()?.id
+    val hidingFocused = focusedId?.takeIf { id -> state.shownMods.none { it.id == id } && cards.any { it.id == id } }
+    LaunchedEffect(hidingFocused) {
+        moveFocusTo = hidingFocused?.let { id ->
+            neighborOf(cards.map { it.id }, id, state.shownMods.mapTo(HashSet()) { it.id })
+        }
+    }
+    // A new list (its first mod) or cards showing again; not a card hidden under the first.
+    val newList = state.mods.firstOrNull()?.id to (firstId != null)
+    LaunchedEffect(showSearch, if (showSearch) null else newList) {
         if (restoreFocusTo != null) return@LaunchedEffect
         if (!showSearch && firstId == null) return@LaunchedEffect
         // The grid composes its items at layout, after this effect starts.
@@ -106,7 +121,13 @@ fun BrowseScreen(
     }
     LoadMoreEffect(gridState = gridState, onIntent = onIntent)
     val filters = showSearch || gamepadFilters
-    val firstRoom = firstRowRoom(state = state, showSearch = showSearch, filters = filters, gridState = gridState)
+    val firstRoom = firstRowRoom(
+        state = state,
+        firstId = firstId,
+        showSearch = showSearch,
+        filters = filters,
+        gridState = gridState,
+    )
     NebulaBackground(modifier = modifier.fillMaxSize()) {
         LazyVerticalGrid(
             columns = GridCells.Adaptive(FsTheme.spacing.xxxl * CARD_WIDTH_STEPS),
@@ -125,21 +146,32 @@ fun BrowseScreen(
                 fullWidth(KEY_FILTERS, firstRoom.heights) { GamepadFilters(state = state, onIntent = onIntent) }
             }
             fullWidth(KEY_HEADER, firstRoom.heights) { ResultsHeader(state = state, deckHintRes = deckHintRes.takeUnless { showSearch }) }
-            statusItem(state = state, onIntent = onIntent, heights = firstRoom.heights)
-            items(state.mods, key = { it.id }) { mod ->
+            statusItem(state = state, onIntent = onIntent, heights = firstRoom.heights, cardFocused = focusedId != null)
+            items(cards, key = { it.id }) { mod ->
                 CompositionLocalProvider(LocalFocusRoom provides firstRoom.roomFor(mod.id)) {
                     RestorableCard(
                         mod = mod,
-                        restore = mod.id == restoreFocusTo,
+                        restore = mod.id == restoreFocusTo || mod.id == moveFocusTo,
                         onOpen = { onOpen(mod) },
-                        onFocusRestored = onFocusRestored,
-                        onFocused = { onFocusMod(mod) },
+                        onFocusRestored = {
+                            if (mod.id == restoreFocusTo) onFocusRestored()
+                            if (mod.id == moveFocusTo) moveFocusTo = null
+                        },
+                        onFocusChange = { focused ->
+                            if (focused) {
+                                focusedId = mod.id
+                                onFocusMod(mod)
+                            } else if (focusedId == mod.id) {
+                                focusedId = null
+                            }
+                        },
                         focusRequester = if (mod.id == firstId) firstCardFocus else null,
                         installed = isInstalled(mod),
+                        notChecked = state.notChecked(mod.id),
                     )
                 }
             }
-            if (state.status == BrowseStatus.Ready) {
+            if (state.status == BrowseStatus.Ready && !state.noneLeft) {
                 fullWidth(KEY_FOOTER) { ResultsFooter(state = state, onIntent = onIntent) }
             }
         }
@@ -180,12 +212,12 @@ private val NO_ROOM = FocusRoom()
 @Composable
 private fun firstRowRoom(
     state: BrowseUiState,
+    firstId: Long?,
     showSearch: Boolean,
     filters: Boolean,
     gridState: LazyGridState,
 ): FirstRowRoom {
     val heights = remember { mutableStateMapOf<String, Int>() }
-    val firstId = state.mods.firstOrNull()?.id
     val firstRow by remember(gridState, firstId) {
         derivedStateOf { firstRowKeys(gridState.layoutInfo.visibleItemsInfo.map { it.key to it.row }, firstId) }
     }
@@ -193,7 +225,7 @@ private fun firstRowRoom(
         if (showSearch) add(KEY_SEARCH)
         if (filters) add(KEY_FILTERS)
         add(KEY_HEADER)
-        if (state.status != BrowseStatus.Ready) add(KEY_STATUS)
+        if (state.status != BrowseStatus.Ready || state.noneLeft) add(KEY_STATUS)
     }
     val gap = FsTheme.spacing.md
     val above = with(LocalDensity.current) { leads.sumOf { heights[it] ?: 0 }.toDp() } + gap * leads.size
@@ -228,9 +260,10 @@ private fun RestorableCard(
     restore: Boolean,
     onOpen: () -> Unit,
     onFocusRestored: () -> Unit,
-    onFocused: () -> Unit,
+    onFocusChange: (Boolean) -> Unit,
     focusRequester: FocusRequester?,
     installed: Boolean,
+    notChecked: Boolean,
 ) {
     val requester = remember { FocusRequester() }
     LaunchedEffect(restore) {
@@ -245,8 +278,9 @@ private fun RestorableCard(
         modifier = Modifier
             .focusRequester(requester)
             .then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
-            .onFocusChanged { if (it.hasFocus) onFocused() },
+            .onFocusChanged { onFocusChange(it.hasFocus) },
         installed = installed,
+        notChecked = notChecked,
     )
 }
 
@@ -279,7 +313,10 @@ private fun SearchRow(
     }
 }
 
-/** The sort chips, then the categories (when there are enough), in one row the D-pad reaches. */
+/**
+ * The sort chips and Riivolution only, then the categories (when there are enough), in one row
+ * the D-pad reaches.
+ */
 @Composable
 private fun GamepadFilters(state: BrowseUiState, onIntent: (BrowseIntent) -> Unit, modifier: Modifier = Modifier) {
     CategoryChips(
@@ -288,7 +325,10 @@ private fun GamepadFilters(state: BrowseUiState, onIntent: (BrowseIntent) -> Uni
         onPick = { onIntent(BrowseIntent.PickCategory(it)) },
         modifier = modifier,
         gamepad = true,
-        leading = { SortChipItems(state = state, onIntent = onIntent, gamepad = true) },
+        leading = {
+            SortChipItems(state = state, onIntent = onIntent, gamepad = true)
+            RiivolutionOnlyChip(state = state, onIntent = onIntent, gamepad = true)
+        },
     )
 }
 
@@ -338,13 +378,20 @@ private fun sortTitle(sort: GbSort, category: String?): String = when {
     else -> stringResource(R.string.browse_most_downloaded_in, category)
 }
 
+/** The whole list is in and Riivolution only hides every mod of it. */
+private val BrowseUiState.noneLeft: Boolean
+    get() = allHidden && complete
+
 private fun LazyGridScope.statusItem(
     state: BrowseUiState,
     onIntent: (BrowseIntent) -> Unit,
     heights: MutableMap<String, Int>,
+    cardFocused: Boolean,
 ) {
     when (val status = state.status) {
-        BrowseStatus.Ready -> Unit
+        BrowseStatus.Ready -> if (state.noneLeft) {
+            fullWidth(KEY_STATUS, heights) { NoRiivolutionState(onIntent = onIntent, takeFocus = cardFocused) }
+        }
         BrowseStatus.Loading -> fullWidth(KEY_STATUS, heights) { LoadingRow(stringResource(R.string.browse_loading)) }
         BrowseStatus.TooShort -> fullWidth(KEY_STATUS, heights) {
             StatusBanner(

@@ -64,10 +64,17 @@ class FakeGameBananaRepository(
     /** Mods whose every file is blocked (a rar only). */
     val blockedMods = mutableSetOf<Long>()
 
+    /** Each mod gets one zip of its own, [fileOf] its id, instead of the shared [ZIP_ID]. */
+    var filePerMod = false
+
+    val detailsAsked = mutableListOf<Long>()
+
     override suspend fun details(modId: Long): Result<GbModDetails> {
         detailsCalls++
+        detailsAsked += modId
         if (failDetails) return Result.failure(ModBridgeException("no page"))
         val details = detailsOf(modId).copy(screenshots = screenshots)
+        if (filePerMod) return Result.success(details.copy(files = listOf(file(fileOf(modId), GbArchiveFormat.ZIP, null))))
         return Result.success(if (modId in blockedMods) details.copy(files = details.files.take(1)) else details)
     }
 
@@ -101,6 +108,11 @@ class FakeGameBananaRepository(
         const val MAPS_ID = 6866L
         const val SKINS_ID = 11339L
 
+        /** The zip of mod [modId] with [filePerMod]. */
+        fun fileOf(modId: Long): Long = FILE_PER_MOD_BASE + modId
+
+        private const val FILE_PER_MOD_BASE = 10_000L
+
         fun mod(id: Long) = GbMod(id, "mod $id", "author", "Textures", "1", null, 0, 0, 0)
 
         fun detailsOf(id: Long) = GbModDetails(
@@ -124,7 +136,7 @@ class FakeGameBananaRepository(
             pageUrl = "",
         )
 
-        private fun file(id: Long, format: GbArchiveFormat, blocker: GbFileBlocker?) =
+        fun file(id: Long, format: GbArchiveFormat, blocker: GbFileBlocker?) =
             GbFile(id, "file$id", 1000, "", format, "", 0, installable = blocker == null, blocker = blocker)
     }
 }

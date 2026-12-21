@@ -53,6 +53,8 @@ data class AppSettings(
     /** False keeps the bottom screen off on a dual-screen device: one-screen layouts at home and in game. */
     val useSecondScreen: Boolean = true,
     val theme: ThemeChoice = ThemeChoice.Observatory,
+    /** Discover hides GameBanana mods whose files show no Riivolution mod. */
+    val discoverRiivolutionOnly: Boolean = false,
 )
 
 interface SettingsRepository {
@@ -71,4 +73,6 @@ interface SettingsRepository {
     suspend fun setUseSecondScreen(on: Boolean): Result<Unit>
 
     suspend fun setTheme(choice: ThemeChoice): Result<Unit>
+
+    suspend fun setDiscoverRiivolutionOnly(on: Boolean): Result<Unit>
 }

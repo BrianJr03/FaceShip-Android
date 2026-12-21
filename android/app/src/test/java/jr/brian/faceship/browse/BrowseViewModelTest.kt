@@ -32,7 +32,7 @@ class BrowseViewModelTest {
     fun tearDown() = Dispatchers.resetMain()
 
     private fun TestScope.started(): BrowseViewModel =
-        BrowseViewModel(repository, network).also { advanceUntilIdle() }
+        browseViewModel(repository, network).also { advanceUntilIdle() }
 
     private fun BrowseViewModel.search(query: String) {
         onIntent(BrowseIntent.QueryChanged(query))

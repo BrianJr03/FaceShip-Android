@@ -55,13 +55,17 @@ fun GbThumbnail(
     }
 }
 
-/** One mod in the results: thumbnail, name and author, and a badge when [installed]. A or a tap opens it. */
+/**
+ * One mod in the results: thumbnail, name and author, a badge when [installed], and a Not checked
+ * yet tag when [notChecked] (Riivolution only is on). A or a tap opens it.
+ */
 @Composable
 fun GbModCard(
     mod: GbMod,
     onOpen: () -> Unit,
     modifier: Modifier = Modifier,
     installed: Boolean = false,
+    notChecked: Boolean = false,
 ) {
     FsCard(modifier = modifier) {
         FsFocusRow(onClick = onOpen) {
@@ -73,6 +77,7 @@ fun GbModCard(
                     // The name is read out below, so the picture is decorative.
                     GbThumbnail(url = mod.thumbnailUrl, contentDescription = null, modifier = Modifier.fillMaxWidth())
                     if (installed) InstalledBadge(Modifier.align(Alignment.TopStart).padding(FsTheme.spacing.xs))
+                    if (notChecked) NotCheckedTag(Modifier.align(Alignment.TopEnd).padding(FsTheme.spacing.xs))
                 }
                 Text(
                     text = mod.name,

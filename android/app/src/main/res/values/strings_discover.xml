@@ -14,6 +14,11 @@
     <string name="discover_deck_problem">Couldn\'t check its files: %1$s</string>
     <string name="discover_deck_installing">Installing %1$s</string>
     <string name="discover_not_riivolution">This isn\'t a Riivolution mod, so it can\'t be installed here.</string>
+    <string name="discover_riivolution_only">Riivolution only</string>
+    <string name="discover_not_checked">Not checked yet</string>
+    <string name="discover_no_riivolution_title">No Riivolution mods here</string>
+    <string name="discover_no_riivolution_message">None of these mods has a Riivolution folder in its files. Turn off Riivolution only to see every mod.</string>
+    <string name="discover_show_every_mod">Show every mod</string>
     <string name="discover_file_size">%1$s · %2$s</string>
 
     <!-- The deck's touch keyboard. The key rows are typed as shown. -->

@@ -169,13 +169,12 @@ private fun Modifier.railScroll(state: ScrollState): Modifier =
 private fun DeckFilters(browse: BrowseUiState, onIntent: (BrowseIntent) -> Unit, modifier: Modifier = Modifier) {
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm)) {
         SortChips(state = browse, onIntent = onIntent)
-        if (browse.showCategories) {
-            CategoryChips(
-                categories = browse.categories,
-                selectedId = browse.categoryId,
-                onPick = { onIntent(BrowseIntent.PickCategory(it)) },
-            )
-        }
+        CategoryChips(
+            categories = if (browse.showCategories) browse.categories else emptyList(),
+            selectedId = browse.categoryId,
+            onPick = { onIntent(BrowseIntent.PickCategory(it)) },
+            leading = { RiivolutionOnlyChip(state = browse, onIntent = onIntent) },
+        )
     }
 }
 

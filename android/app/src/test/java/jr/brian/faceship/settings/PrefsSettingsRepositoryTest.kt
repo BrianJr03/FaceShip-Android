@@ -183,4 +183,13 @@ class PrefsSettingsRepositoryTest {
 
         assertEquals(ThemeChoice.Observatory, repository().settings.first().theme)
     }
+
+    @Test
+    fun `Riivolution only is off until turned on, and stays on`() = runTest(dispatcher) {
+        assertFalse(repository().settings.first().discoverRiivolutionOnly)
+        assertTrue(repository().setDiscoverRiivolutionOnly(true).isSuccess)
+
+        assertTrue(repository().settings.first().discoverRiivolutionOnly)
+        assertTrue(prefs.getBoolean(PrefsSettingsRepository.KEY_DISCOVER_RIIVOLUTION_ONLY, false))
+    }
 }

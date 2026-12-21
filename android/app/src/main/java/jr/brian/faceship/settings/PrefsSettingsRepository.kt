@@ -93,6 +93,14 @@ class PrefsSettingsRepository internal constructor(
         }
     }
 
+    override suspend fun setDiscoverRiivolutionOnly(on: Boolean): Result<Unit> = withContext(io) {
+        runCatching {
+            val store = prefs.value
+            store.edit(commit = true) { putBoolean(KEY_DISCOVER_RIIVOLUTION_ONLY, on) }
+            check(store.read().discoverRiivolutionOnly == on) { "settings not saved" }
+        }
+    }
+
     private fun SharedPreferences.read(): AppSettings {
         val defaults = AppSettings()
         return AppSettings(
@@ -102,6 +110,7 @@ class PrefsSettingsRepository internal constructor(
             driver = DriverChoice.fromKey(getString(KEY_DRIVER, null)),
             useSecondScreen = getBoolean(KEY_USE_SECOND_SCREEN, defaults.useSecondScreen),
             theme = ThemeChoice.fromKey(getString(KEY_THEME, null)),
+            discoverRiivolutionOnly = getBoolean(KEY_DISCOVER_RIIVOLUTION_ONLY, defaults.discoverRiivolutionOnly),
         )
     }
 
@@ -120,5 +129,6 @@ class PrefsSettingsRepository internal constructor(
         const val KEY_SHIP_X = "ship_x"
         const val KEY_SHIP_Y = "ship_y"
         const val KEY_SHIP_SIZE = "ship_size"
+        const val KEY_DISCOVER_RIIVOLUTION_ONLY = "discover_riivolution_only"
     }
 }

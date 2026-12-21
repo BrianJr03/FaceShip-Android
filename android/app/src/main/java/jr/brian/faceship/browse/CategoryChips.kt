@@ -101,7 +101,10 @@ private fun GbSort.labelRes(): Int = when (this) {
     GbSort.Newest -> R.string.discover_chip_newest
 }
 
-/** A pill that shows whether it is [selected]; with [gamepad] it also takes D-pad focus. */
+/**
+ * A pill that shows whether it is [selected]; with [gamepad] it also takes D-pad focus. [role] is
+ * a radio button in a group of choices, or a switch on its own.
+ */
 @Composable
 internal fun FilterChip(
     text: String,
@@ -109,6 +112,7 @@ internal fun FilterChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     gamepad: Boolean = LocalDeckGamepad.current,
+    role: Role = Role.RadioButton,
 ) {
     val colors = FsTheme.colors
     val source = remember { MutableInteractionSource() }
@@ -136,7 +140,7 @@ internal fun FilterChip(
                 selected = selected,
                 interactionSource = source,
                 indication = ripple(),
-                role = Role.RadioButton,
+                role = role,
                 onClick = onClick,
             )
             .padding(horizontal = FsTheme.spacing.md, vertical = FsTheme.spacing.sm),
