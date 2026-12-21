@@ -7,18 +7,24 @@
 //! its clock as soon as it has time to spare. With one picture of a game frame shown, a traced
 //! one took an RX 7900 XT 9.7 ms and one between 3.2; with three, 8.0 and 1.4, in the same place. A
 //! rule that asked for room before it added one found none, and the game's sixty pictures a
-//! second stayed all that was shown in places that had room for 175. So one more is tried, timed for
-//! a third of a second with the card's clock up, and kept if it fits.
+//! second stayed all that was shown in places that had room for 175. So one more is tried, for a
+//! third of a second, and kept if it fits.
+//!
+//! Nor does it say that no more fit where they take nearly all the time there is: the clock goes down
+//! until they do. What says so is the game: its next frame is there already when the last is taken
+//! up only where drawing holds it up.
 
 use std::time::{Duration, Instant};
 
-/// A game frame's pictures fit while they take no more than this share of the time between two.
-const FITS: f32 = 0.96;
-/// They are given up after this many game frames in a row over it (half a second)…
-const OVER_FOR: u32 = 30;
-/// …or sooner where they take this much of it: the game itself slows then.
-const FAR_OVER: f32 = 1.03;
-const FAR_OVER_FOR: u32 = 8;
+/// A game frame's pictures fit while they take no more than this share of the time between two, whatever
+/// else: another frame of the game's may be waiting for some other reason.
+const FITS: f32 = 0.9;
+/// They are given up after this many game frames over it with another of the game's waiting (each
+/// that finds none takes one off)…
+const OVER_FOR: u32 = 8;
+/// …or, whether one waits or not, after this many over this much, which cannot fit.
+const FAR_OVER: f32 = 1.06;
+const FAR_OVER_FOR: u32 = 24;
 /// Traced pictures timed after a change before the count is judged: until then the average has
 /// the costs of the count before in it, and the card its clock.
 const SETTLED: u32 = 16;
@@ -63,8 +69,10 @@ impl UnderLoad {
     /// How many pictures of the game frame that comes now are shown, of `most` the screen shows. A
     /// traced one takes the card `traced` milliseconds and one between `between` (the game's own
     /// frame drawn again for its copies counts as one), on average, `timed` traced ones having been
-    /// timed since the count last changed; `period` milliseconds lie between two game frames.
-    pub(crate) fn count(&mut self, most: u32, traced: f32, between: f32, period: f32, timed: u32, now: Instant) -> u32 {
+    /// timed since the count last changed; `period` milliseconds lie between two game frames. Another
+    /// of the game's frames `waits` already: drawing holds the game up.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn count(&mut self, most: u32, traced: f32, between: f32, period: f32, timed: u32, waits: bool, now: Instant) -> u32 {
         let most = most.max(1);
         self.shown = self.shown.clamp(1, most);
         let takes = |shown: u32| if shown < 2 { traced } else { traced + between * shown as f32 };
@@ -72,11 +80,14 @@ impl UnderLoad {
             return self.shown;
         }
         let load = takes(self.shown) / period.max(0.1);
-        if self.shown > 1 && load > FITS {
-            self.over += if load > FAR_OVER { OVER_FOR.div_ceil(FAR_OVER_FOR) } else { 1 };
-            if self.over < OVER_FOR {
-                return self.shown;
-            }
+        // (Counted in shares of a game frame that waits.)
+        let part = FAR_OVER_FOR / OVER_FOR;
+        self.over = match (self.shown > 1 && load > FITS, waits, load > FAR_OVER) {
+            (true, true, _) => self.over + part,
+            (true, false, true) => self.over + 1,
+            _ => self.over.saturating_sub(part),
+        };
+        if self.over >= FAR_OVER_FOR {
             // (One that was tried and did not hold makes the next wait twice as long; one that had held
             // for a while says nothing of the next.)
             let held = (2 * self.wait.max(LEAST_WAIT)).min(Duration::from_secs(30));
@@ -86,7 +97,9 @@ impl UnderLoad {
             (self.shown, self.over) = (self.shown - 1, 0);
             return self.shown;
         }
-        self.over = 0;
+        if self.over > 0 {
+            return self.shown;
+        }
         if self.shown < most {
             let given_up_at = *self.given_up_at.get_or_insert(traced);
             let lighter = traced < LIGHTER * given_up_at && self.given_up.is_none_or(|at| now >= at + LIGHTER_AFTER);
@@ -118,7 +131,7 @@ mod tests {
                 let load = (traced + if before > 1 { between * before as f32 } else { 0.0 }) / PERIOD;
                 let idle = (0.9 - load).clamp(0.0, 0.5);
                 let now = start + Duration::from_secs_f64(f64::from(frame) / 60.0);
-                let shown = count.count(3, traced * (1.0 + 0.6 * idle), between * (1.0 + 3.0 * idle), PERIOD, timed, now);
+                let shown = count.count(3, traced * (1.0 + 0.6 * idle), between * (1.0 + 3.0 * idle), PERIOD, timed, load > 1.0, now);
                 timed = if shown == before { timed + 1 } else { 0 };
                 before = shown;
                 shown
@@ -155,15 +168,33 @@ mod tests {
         assert!(play(&mut count, start, 240, 1, 8.0, 1.4).contains(&3));
     }
 
+    /// Pictures that take nearly all the time there is, the clock as low as that allows, are kept while the
+    /// game is not held up, and given up in a fifth of a second where it is.
+    #[test]
+    fn a_full_card_is_not_too_full_until_the_game_waits() {
+        let (now, mut count) = (Instant::now(), UnderLoad::default());
+        for _ in 0..600 {
+            assert_eq!(count.count(3, 9.8, 2.2, PERIOD, 100, false, now), 3);
+        }
+        // (A frame of the game's that waits now and then is another matter.)
+        for frame in 0..600 {
+            assert_eq!(count.count(3, 9.8, 2.2, PERIOD, 100, frame % 4 == 0, now), 3);
+        }
+        for _ in 0..OVER_FOR {
+            count.count(3, 9.8, 2.2, PERIOD, 100, true, now);
+        }
+        assert_eq!(count.shown, 2);
+    }
+
     /// Hopeless is not tried, and a screen that shows one picture of a game frame gets one.
     #[test]
     fn no_more_than_the_screen_shows_nor_what_cannot_fit() {
         let now = Instant::now();
         let mut count = UnderLoad::default();
-        assert_eq!(count.count(1, 3.0, 0.5, PERIOD, 100, now), 1);
+        assert_eq!(count.count(1, 3.0, 0.5, PERIOD, 100, false, now), 1);
         for second in 0..30 {
             let now = now + Duration::from_secs(second);
-            assert_eq!(count.count(3, 40.0, 5.0, PERIOD, 100, now), 1);
+            assert_eq!(count.count(3, 40.0, 5.0, PERIOD, 100, true, now), 1);
         }
     }
 }

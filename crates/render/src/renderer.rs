@@ -6286,7 +6286,8 @@ impl Renderer {
     /// it (half a minute at most), the wait is twice as long, up to a minute. (Each time fewer were shown it was twice as
     /// long: a scene that began with some costly pictures, three shown, then two, then one, was
     /// shown at the game's sixty a second for the next half minute, at 8 ms a traced picture.)
-    /// The window goes by this count alone (see `Pace::keep_up`).
+    /// The window goes by this count alone (see `Pace::keep_up`), and says whether another of the
+    /// game's frames `waits` already.
     /// (It had a rule of its own for when frames go between, with other margins: a traced picture
     /// that took long as a scene began left it showing the game's sixty frames a second for two
     /// minutes of a scene in which two pictures a game frame fitted, at 5120 by 2160 on an RTX
@@ -6319,7 +6320,7 @@ impl Renderer {
         self.under_load.scene_anew();
     }
 
-    pub fn shown_of_traced(&mut self, period: f32, most: u32) -> Option<u32> {
+    pub fn shown_of_traced(&mut self, period: f32, most: u32, waits: bool) -> Option<u32> {
         if !self.counts_shown() {
             return None;
         }
@@ -6335,7 +6336,7 @@ impl Renderer {
             let given = *GIVEN.get_or_init(|| std::env::var("SB4_PT_SHOWN").ok().and_then(|v| v.trim().parse().ok()));
             let shown = match given {
                 Some(given) => given.clamp(1, most.max(1)),
-                None => self.under_load.count(most, gpu, between, period, self.shown_timed, now),
+                None => self.under_load.count(most, gpu, between, period, self.shown_timed, waits, now),
             };
             if shown != before {
                 if log_on() {
@@ -6388,10 +6389,16 @@ impl Renderer {
     /// traced. (With those it was all the screen shows or the game's frames alone: with FSR 4, whose
     /// network makes a traced picture 11 ms of the 16.7 on a Radeon RX 7900 XT, the three pictures
     /// did not fit by a hair, and 60 a second were shown where 120 to 175 are possible.)
+    /// And with FSR 4 whatever lights the scene: its own pictures cost several times those between
+    /// too. (The network's three milliseconds were measured as six with the card's clock down, and
+    /// frames between were left for good: 60 pictures a second.)
     fn counts_shown(&self) -> bool {
-        self.tracing_wanted()
+        let Some(upscale) = &self.upscale else { return self.tracing_wanted() && !self.generates_frames() };
+        (self.tracing_wanted() || upscale.backend.network())
             && !self.generates_frames()
-            && self.upscale.as_ref().is_none_or(|u| self.traces_some() && matches!(u.backend, upscale::Backend::Fsr(_) | upscale::Backend::OwnFsr | upscale::Backend::Xess(_)))
+            && self.motion_wanted()
+            && upscale.can_go_between()
+            && matches!(upscale.backend, upscale::Backend::Fsr(_) | upscale::Backend::OwnFsr | upscale::Backend::Xess(_))
     }
 
     /// Whether DLSS Ray Reconstruction denoises the light traced.
@@ -6824,7 +6831,9 @@ impl Renderer {
             // a third of it, then one, then two, lit it again at no steady beat, which flickered.)
             let again = if tracing && self.reconstructs() { 1000.0 } else { 3.0 };
             let times = if self.upscaled_of == frame.number { again } else { 1.2 };
-            let mut least = if tracing { Duration::from_secs_f32((self.gpu_ms.unwrap_or(0.0) * times / 1000.0).min(0.05)) } else { Duration::ZERO };
+            // (FSR 4's pictures are as far apart with no path tracing: the network is what costs then.)
+            let costly = tracing || self.upscale.as_ref().is_some_and(|u| u.backend.network());
+            let mut least = if costly { Duration::from_secs_f32((self.gpu_ms.unwrap_or(0.0) * times / 1000.0).min(0.05)) } else { Duration::ZERO };
             if self.shown_dumped.is_some() && shown_at_pace().is_none() {
                 // (Dumping every picture: the kit makes the first of each game frame, as it does
                 // where the card has time for no more, whatever the dumping takes.)

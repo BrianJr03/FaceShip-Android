@@ -2276,9 +2276,11 @@ screen), the card to itself. Main showed 60 pictures a second in Cosmic Cove's p
   and had them back when four thirds of them would, at what they cost *then*: never. (The Mac's rule had met the same,
   see `PROBE_SETTLE`.) With FSR and XeSS, and with no upscaler on any card but NVIDIA's (whose rule was found out on one, and
   is as it was), the count of the pictures a game frame has time for (eleventh pass, `Renderer::shown_of_traced`) decides now,
-  by a rule of its own (`crate::fit`): as many as the screen shows to begin with, one fewer after half a second of taking
-  more than 97% of the time between game frames, and one more *tried*, not reckoned, after a wait that grows from 4 s to 64 with
-  each try that does not hold, or at once when a traced picture costs a tenth less than when it was given up. So there is
+  by a rule of its own (`crate::fit`): as many as the screen shows to begin with, one fewer where they take most of the time
+  between game frames *and* the game's next frame waits already when one is taken up (that they take nearly all of it says
+  nothing: the clock goes down until they do), and one more *tried*, not reckoned, after a wait that grows from 4 s to 64 with
+  each try that does not hold, or at once when a traced picture costs a tenth less than when it was given up. FSR 4's pictures are counted
+  so with no path tracing as well: it is the network that costs then (60 pictures a second before). So there is
   something between all and none too: 120 a second where three pictures do not fit and two do. `SB4_PT_LOG` says each change and why,
   `SB4_PT_SHOWN=<n>` has it at n.
 - **Pictures came to the screen in clumps.** A traced picture is on the card for 8 to 12 ms and those between for 1.4 each, after

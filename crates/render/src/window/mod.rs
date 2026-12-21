@@ -997,6 +997,8 @@ struct Pace {
     /// card has time for, as the renderer counts them (`Renderer::shown_of_traced`). It decides
     /// whether frames go between the game's own, see [`Pace::keep_up`].
     traced_shown: Option<u32>,
+    /// Another of the game's frames was waiting when the last was taken: drawing holds the game up.
+    held_up: bool,
     /// That count decided the last time (see [`Pace::keep_up`]).
     counted: bool,
     /// How many pictures' cost must fit between game frames for frames between to come back (see
@@ -1117,6 +1119,7 @@ impl Pace {
             min_interval,
             between_traced: None,
             traced_shown: None,
+            held_up: false,
             counted: false,
             before: None,
             current: None,
@@ -1553,7 +1556,7 @@ impl App {
         // hair more than one of the screen's pictures is not two.)
         let steady = self.pace.steady_period();
         let most = (steady * refresh - 0.02).ceil().clamp(1.0, 32.0) as u32;
-        let fitting = self.renderer.shown_of_traced((steady * 1000.0) as f32, most);
+        let fitting = self.renderer.shown_of_traced((steady * 1000.0) as f32, most, self.pace.held_up);
         self.pace.traced_shown = fitting;
         self.pace.between_traced = if let Some(shown) = fitting {
             Some(Duration::from_secs_f64((self.pace.period / f64::from(shown.max(1))).max(1.0 / refresh)))
@@ -1598,6 +1601,7 @@ impl App {
                 None => match self.frames.try_recv() {
                     Ok(frame) => {
                         took_one();
+                        self.pace.held_up = waiting() > 0;
                         let received = Instant::now();
                         let start = self.pace.start_time(&frame, received);
                         (Arc::new(frame), start, received)
@@ -1640,7 +1644,7 @@ impl App {
                         eprintln!("[pace] path traced, and the screen shows one picture of a game frame: its frames are shown as they come")
                     }
                     Some(true) if self.pace.traced_shown.is_some() => {
-                        eprintln!("[pace] path traced, one picture of a game frame is all the card has time for: its frames are shown as they come, with none between them")
+                        eprintln!("[pace] one picture of a game frame is all the card has time for: its frames are shown as they come, with none between them")
                     }
                     Some(true) => eprintln!(
                         "[pace] drawing falls behind the game ({:.1} ms a picture): its frames are shown as they come, with none between them (game frame {})",
