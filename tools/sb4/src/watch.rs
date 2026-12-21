@@ -206,6 +206,7 @@ fn save_stacks(pid: u32, log: &Path, frame: u64) -> String {
 /// the game commands. One already there is not taken.
 fn own_folder() -> Result<PathBuf, String> {
     let dir = std::env::temp_dir().join(format!("sb4-watch-{}", std::process::id()));
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);

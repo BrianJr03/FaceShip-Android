@@ -5580,7 +5580,11 @@ it does. The game draws with Vulkan through MoltenVK (the loader found where Hom
 Vulkan SDK put it, or `SB4_VULKAN_LIB`), in a winit window with a Metal layer. The launcher draws
 with Metal through wgpu, which has no Vulkan there: the one place the port is not Vulkan only.
 Sound goes through CoreAudio (cpal), gamepads through SDL 3 (`libSDL3.dylib`) or gilrs, and the
-HD pack builder through Metal. Left out: path tracing (MoltenVK has no ray tracing), the
+HD pack builder through wgpu onto Metal (WGSL kernels, translated by naga: Burn's own Metal device
+compiles its kernels to MSL itself, and on a contributor's M4 with macOS 15.8 Metal refused the
+first of them, a copy kernel, whatever the precision or fusion: issue 21. In that report the
+autotune at its default level also never finished, where `CUBECL_AUTOTUNE_LEVEL=full` went on;
+the builder cannot set it itself, as it has no `unsafe`. Not yet run on a Mac). Left out: path tracing (MoltenVK has no ray tracing), the
 upscaler kits and frame generation, Reflex and VR.
 
 **The macOS release work** (merged from `macos-release`): `sb4 build` ends by making

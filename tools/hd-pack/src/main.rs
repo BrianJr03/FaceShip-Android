@@ -132,7 +132,9 @@ fn main() -> ExitCode {
     }
 }
 
-/// The GPU the networks run on: the default Vulkan device, or Metal's on macOS.
+/// The GPU the networks run on: the default Vulkan device, or on macOS wgpu's (Metal), whose
+/// kernels are WGSL: Burn's Metal device, with its own MSL, failed on the first kernel on an M4
+/// (issue 21; not yet run on a Mac).
 #[cfg(not(target_os = "macos"))]
 fn gpu() -> Device {
     Device::vulkan(DeviceKind::DefaultDevice)
@@ -140,7 +142,7 @@ fn gpu() -> Device {
 
 #[cfg(target_os = "macos")]
 fn gpu() -> Device {
-    Device::metal(DeviceKind::DefaultDevice)
+    Device::wgpu(DeviceKind::DefaultDevice)
 }
 
 fn load_net(path: &str, device: &Device) -> Result<nets::Net, String> {

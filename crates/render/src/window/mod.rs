@@ -2038,7 +2038,10 @@ impl App {
     fn vr_step(&mut self, vr: &mut Vr) -> Result<VrStep, String> {
         let status = vr.session.poll()?;
         // In the headset's own menu, or with the headset off, the game is in the background.
-        self.menu.hold.headset = Some(status == sb4_xr::Status::Running { focused: true });
+        let in_headset = status == sb4_xr::Status::Running { focused: true };
+        self.menu.hold.headset = Some(in_headset);
+        // The gamepads play while the player is in the headset, whatever window is in front.
+        sb4_input::headset(in_headset);
         match status {
             sb4_xr::Status::Exit => {
                 sb4_input::vr(None);

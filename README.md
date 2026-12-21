@@ -49,7 +49,7 @@ copy the setup program made updates itself from its launcher (see [Updates](#upd
   own shakes and tilts and its vibration (off until switched on; written to the remote's known
   protocol and tested against a simulated remote, not yet with a real one in hand). While the game
   waits in a menu, the mouse's left button is A and its right one B.
-- **In the game.** A settings menu (F2) with every option, a real pause, fast-forward, text speed,
+- **In the game.** A settings menu (F2, or both sticks held in) with every option, a real pause, fast-forward, text speed,
   saves kept with backups, and crash reports that are kept. An optional Discord status shows the level,
   stars and lives you have (Game page; off with one switch; see PLAN.md for what it needs); it and
   the button prompts follow the game's language, in all seven of them.
@@ -80,7 +80,7 @@ has no use for.
 | XeSS, frame generation | yes | no | no |
 | NVIDIA Reflex | yes | where NVIDIA's driver offers it | a Low latency mode in its place |
 | HDR | yes | KDE Plasma 6 on Wayland, or gamescope | through EDR, on screens that have it |
-| HD texture pack builder | yes | built by a contributor on an AMD card (RX 9070 XT: 3400 textures in 37 minutes) | through Metal; not yet tried |
+| HD texture pack builder | yes | built by a contributor on an AMD card (RX 9070 XT: 3400 textures in 37 minutes) | through wgpu onto Metal; not yet run (Burn's own Metal kernels failed on an M4) |
 | VR | yes | played in a Meta Quest 3 through WiVRn by a contributor | no |
 
 The game needs a GPU with Vulkan 1.3: on macOS through MoltenVK. The launcher draws with Vulkan
@@ -425,7 +425,8 @@ does not ask about them), and the programs' `.ico` icons. For gamepads it copies
 `libSDL3.dylib` beside the game (or SDL's own release, which setup downloads); without SDL it goes on,
 and the pads are read without motion, touchpad and vibration. `sb4 sdl` does that step alone.
 `SB4_SDL3_PATH` names another SDL 3 library, and `SB4_VULKAN_LIB` another Vulkan loader. The HD
-texture pack is made on the Mac's GPU through Metal, with the same models and the same checks.
+texture pack is made on the Mac's GPU, through wgpu onto Metal with WGSL kernels, with the same
+models and the same checks (not yet run there since that change).
 
 **HDR** uses EDR, on a screen that can show it: a MacBook Pro's XDR display, a Pro Display XDR,
 or an HDR monitor with High Dynamic Range turned on under System Settings, Displays. Elsewhere
@@ -564,8 +565,15 @@ added to. Running it again updates the entry instead of adding another, and keep
 on it in Steam.
 
 In the game, F2 opens the settings menu (on macOS also Cmd+,): graphics, sound, controls and the
-game's own options, and Quit Game. Settings are kept in one file the launcher and the game share
-(on Windows in `%APPDATA%\sb4-recomp`).
+game's own options, and Quit Game. On a gamepad, press both sticks in and hold them a moment; on
+a real Wii Remote, hold Home; in VR, press both controllers' sticks in and hold them (on Vive
+wands and other controllers without sticks, both menu buttons). Settings are kept in one file the
+launcher and the game share (on Windows in `%APPDATA%\sb4-recomp`, on Linux in
+`~/.config/sb4-recomp`). Where the launcher does not find the game program (a launcher run in a
+sandbox, say), `game_program = "<path to sb4-game>"` under `[game]` in that file tells it where
+the program is. On a system where the launcher's first start cannot show its message box (on
+Linux it needs zenity), `sb4-launcher --game-folder <extracted game folder>` gives it the game's
+folder.
 
 **A real Wii Remote.** Under Controls, switch on *Play with a real Wii Remote*, pair the remote
 with the computer's Bluetooth and press a button on it. On Windows, as other programs that read

@@ -38,6 +38,8 @@ use std::sync::mpsc::{Receiver, channel};
 pub struct Options {
     /// Settings file to use instead of the default one.
     pub settings_path: Option<PathBuf>,
+    /// The extracted game folder, as if chosen in the first start's dialog (kept once it works).
+    pub game_folder: Option<PathBuf>,
     /// Do not open an audio device.
     pub silent: bool,
     /// Save a picture of the window here after it has settled, then quit.
@@ -220,6 +222,14 @@ fn startup_look(state: &mut State, interactive: bool) -> Result<Option<ThemeAsse
         if !interactive {
             return Err(problem);
         }
+        // On Linux the system's message box is zenity's: where zenity is not installed it cannot
+        // be shown and reads as Cancel, which closed the launcher with nothing said (issue 61).
+        if !message_boxes_shown() {
+            return Err(format!(
+                "{problem}\n\nThe launcher asks for the game's folder in a message box, which on this system needs the program zenity, and zenity is not installed. Install it, or start the launcher once with --game-folder <your extracted game folder> (or set extracted_dir under [game] in {}).",
+                state.settings_path.display()
+            ));
+        }
         // Windows' own message box: its buttons say Yes, No and Cancel, so the text says which
         // is which.
         let language = state.settings.play.language;
@@ -258,6 +268,17 @@ fn startup_look(state: &mut State, interactive: bool) -> Result<Option<ThemeAsse
             _ => return Ok(None),
         }
     }
+}
+
+/// Whether the system's message boxes can be shown. On Linux and the BSDs they are the program
+/// zenity's (rfd runs it), so only where that is installed.
+fn message_boxes_shown() -> bool {
+    cfg!(any(windows, target_os = "macos")) || zenity_in(&std::env::var_os("PATH").unwrap_or_default())
+}
+
+/// Whether one of the folders of `path` (as `PATH` lists them) has the program zenity.
+fn zenity_in(path: &std::ffi::OsStr) -> bool {
+    std::env::split_paths(path).any(|dir| dir.join("zenity").is_file())
 }
 
 /// The graphics API the launcher draws with: Vulkan, or Metal on macOS, where eframe's wgpu has
@@ -365,10 +386,19 @@ pub fn run(options: Options) -> Result<(), String> {
         state.saved = state.settings.clone();
     }
     state.adopt_checkout_game_folder();
+    // A folder given on the command line, as if chosen in the first start's dialog: for a system
+    // where no dialog can be shown (issue 61). Kept in the settings once it is found to work.
+    let given = options.game_folder.clone().map(|dir| std::path::absolute(&dir).unwrap_or(dir));
+    if let Some(dir) = &given {
+        state.set_path(PathTarget::ExtractedDir, Some(dir.clone()));
+    }
 
     let Some(look) = startup_look(&mut state, options.screenshot.is_none())? else {
         return Ok(());
     };
+    if given.is_some() {
+        state.remember_game_folder();
+    }
 
     let (size, smallest) = start_size(desktop_size());
     let (width, height) = options.size.unwrap_or(size);
@@ -2929,6 +2959,21 @@ mod tests {
         assert!(look.icon().is_some());
         let _ = std::fs::remove_dir_all(root);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Issue 61: zenity is looked for in each of `PATH`'s folders.
+    #[test]
+    fn zenity_is_looked_for_on_the_path() {
+        let dir = std::env::temp_dir().join(format!("sb4-launcher-zenity-{}", std::process::id()));
+        let (empty, bin) = (dir.join("empty"), dir.join("bin"));
+        std::fs::create_dir_all(&empty).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        let path = std::env::join_paths([&empty, &bin]).unwrap();
+        assert!(!zenity_in(&path));
+        std::fs::write(bin.join("zenity"), b"").unwrap();
+        assert!(zenity_in(&path));
+        assert!(!zenity_in(&std::env::join_paths([&empty]).unwrap()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

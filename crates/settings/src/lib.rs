@@ -425,6 +425,11 @@ pub struct GameSettings {
     /// Folder holding an already extracted disc (`sys/main.dol` and `files/`).
     #[serde(skip_serializing_if = "is_none")]
     pub extracted_dir: Option<PathBuf>,
+    /// The game program the launcher starts, where it is not where the launcher looks for it
+    /// (beside itself, or in its checkout's `game/target`): a launcher run in a sandbox that sees
+    /// its own folder elsewhere, for one (issue 31). The game's saves are kept beside it.
+    #[serde(skip_serializing_if = "is_none")]
+    pub game_program: Option<PathBuf>,
     /// The mods turned on: folders in [`Settings::mods_dir`], each laid out as an SD card for
     /// Riivolution (`riivolution/*.xml` and its files), the first winning where two replace
     /// the same file.
