@@ -4,6 +4,8 @@ All notable changes to FaceShip Android (the Android app in `android/`) are list
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-21
+
 ### Added
 - A home screen for the game on Android, built for a gamepad first and touch second. The release APK holds the front end only: nothing from the game is in it, and Play needs the game built from your own disc.
 - Two screens or one: on a dual-screen device like the AYN Thor the top screen is a showcase and the bottom screen is a control deck with Loadout, Discover and Settings tabs (L1 and R1) and a fixed Play button. On one screen, or with Use the second screen turned off, the deck docks as a side rail and Select moves between the two.
