@@ -377,6 +377,33 @@ fn swap_with(pack: &Path, rename: &dyn Fn(&Path, &Path) -> std::io::Result<()>) 
     Ok(None)
 }
 
+/// On Android a lock file copied in over adb belongs to another user and cannot be opened for
+/// writing; it is made again as the app's own (see [`open_lock`]).
+const REMAKE_UNWRITABLE_LOCK: bool = cfg!(target_os = "android");
+
+/// Opens the pack's lock file, made when it is not there. With `remake_unwritable`, one this
+/// program may not write (another user's) is deleted and made again, which its folder allows,
+/// unless a build holds it: then the held one is given back, read only, for its `try_lock` to
+/// say so.
+fn open_lock(path: &Path, remake_unwritable: bool) -> std::io::Result<std::fs::File> {
+    let open = || std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(path);
+    match open() {
+        Err(e) if remake_unwritable && e.kind() == std::io::ErrorKind::PermissionDenied => {
+            if let Ok(old) = std::fs::File::open(path) {
+                match old.try_lock() {
+                    Err(std::fs::TryLockError::WouldBlock) => return Ok(old),
+                    _ => drop(old),
+                }
+            }
+            std::fs::remove_file(path)?;
+            let file = open()?;
+            eprintln!("[hd-pack] {} could not be written ({e}), so it was made anew: copied in by another user?", path.display());
+            Ok(file)
+        }
+        result => result,
+    }
+}
+
 /// Finishes a swap of the pack that was cut off (the power went, the program was ended) between
 /// `pack` becoming `pack.old` and `pack.next` becoming `pack`, so that the pack there is and
 /// the rows that tell about it are not a missing one: a launcher that looks at the folders puts
@@ -389,7 +416,15 @@ pub fn finish_swap(checkout: &Path) -> Option<String> {
     if !old.exists() && !crate::is_complete(&next) {
         return None;
     }
-    let lock = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(crate::sibling(&pack, "lock")).ok()?;
+    let lock = match open_lock(&crate::sibling(&pack, "lock"), REMAKE_UNWRITABLE_LOCK) {
+        Ok(lock) => lock,
+        Err(e) => {
+            if REMAKE_UNWRITABLE_LOCK {
+                eprintln!("[hd-pack] {} could not be opened ({e}): the cut-off swap is left for later", crate::sibling(&pack, "lock").display());
+            }
+            return None;
+        }
+    };
     lock.try_lock().ok()?;
     let said = settle(&pack);
     drop(lock);
@@ -565,13 +600,23 @@ pub fn uninstall(checkout: &Path, models: bool) -> Result<Removed, String> {
     // A build at work holds the lock for as long as it runs; nothing is removed under it. (Made
     // here when it is not there yet, so that a build that starts meanwhile finds it held.)
     let lock_path = crate::sibling(&pack, "lock");
-    let lock = match std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(&lock_path) {
+    let lock = match open_lock(&lock_path, REMAKE_UNWRITABLE_LOCK) {
         Ok(file) => match file.try_lock() {
             Ok(()) => Some(file),
             Err(std::fs::TryLockError::WouldBlock) => return Err("A build of the HD texture pack is at work. Stop it first.".to_string()),
-            Err(std::fs::TryLockError::Error(_)) => None,
+            Err(std::fs::TryLockError::Error(e)) => {
+                if REMAKE_UNWRITABLE_LOCK {
+                    eprintln!("[hd-pack] {} could not be locked ({e}): removing the pack without it", lock_path.display());
+                }
+                None
+            }
         },
-        Err(_) => None,
+        Err(e) => {
+            if REMAKE_UNWRITABLE_LOCK {
+                eprintln!("[hd-pack] {} could not be opened ({e}): removing the pack without it", lock_path.display());
+            }
+            None
+        }
     };
     let mut removed = Removed::default();
     // The choice first, so that an update that starts meanwhile does not make the pack again.
@@ -1015,6 +1060,35 @@ mod tests {
             top = top.parent().unwrap().to_path_buf();
         }
         let _ = std::fs::remove_dir_all(&top);
+    }
+
+    /// (Not as root, which may write any file.)
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_file_that_cannot_be_written_is_made_again_only_where_asked() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = checkout("unwritable-lock");
+        let path = crate::sibling(&crate::pack_dir_in_checkout(&dir), "lock");
+        std::fs::write(&path, b"").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+        if std::fs::OpenOptions::new().write(true).open(&path).is_ok() {
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        assert_eq!(open_lock(&path, false).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied, "left as it is off Android");
+        // A build that holds it keeps it.
+        let held = std::fs::File::open(&path).unwrap();
+        held.try_lock().unwrap();
+        let given = open_lock(&path, true).unwrap();
+        assert!(matches!(given.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+        assert!(std::fs::metadata(&path).unwrap().permissions().readonly(), "not made again under the build");
+        drop((given, held));
+        // Otherwise it is made again, writable, and takes the lock.
+        let lock = open_lock(&path, true).unwrap();
+        lock.try_lock().unwrap();
+        assert!(!std::fs::metadata(&path).unwrap().permissions().readonly());
+        drop(lock);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
