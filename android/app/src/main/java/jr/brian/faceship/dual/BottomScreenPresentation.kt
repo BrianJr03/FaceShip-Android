@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.view.Display
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.setViewTreeOnBackPressedDispatcherOwner
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.ComposeView
 import androidx.lifecycle.setViewTreeLifecycleOwner
@@ -31,6 +32,8 @@ class BottomScreenPresentation(
             setViewTreeLifecycleOwner(activity)
             setViewTreeViewModelStoreOwner(activity)
             setViewTreeSavedStateRegistryOwner(activity)
+            // Back only reaches the activity (this window never takes focus), so BackHandlers here use its dispatcher.
+            setViewTreeOnBackPressedDispatcherOwner(activity)
         }
         setContentView(
             ComposeView(context).apply {
