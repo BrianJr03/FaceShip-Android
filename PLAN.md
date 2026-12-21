@@ -269,6 +269,26 @@ port widens the game by changing that one number rather than every projection:
 
 ## Uncapped framerate
 
+- **No unseen redraw where the next frame paints over the last** (20 December 2026). A game frame
+  drawn only blended is drawn again as the game made it before the next, unless nothing it leaves
+  can be read (`exact::needed`). Super Mario Galaxy 2's display copy clears nothing, so every
+  frame was drawn again: 180 pictures a second for 120 shown at 120 Hz. It starts each frame with a
+  flat, unblended picture over the whole screen, writing depth whatever is there: the next frame
+  painting all of it over before anything reads it now counts as a clear (`painted_over_first`).
+  On the Ally X at 120 Hz: 120 pictures a second for 120 shown, the card's time 461 to 421 ms a
+  second with FSR, 768 to 516 at 1080p with 4x MSAA. The storybook, which reads its copies across
+  frames, is still drawn again, as it must be.
+- **Frames between tried again on Linux too** (`Pace::probes`, as on a Mac): the 890M's clock is
+  low as the game starts, and nearly every run gave frames between up in its first seconds and
+  never took them up again. Now at 120 Hz with FSR, or 4x MSAA at 1080p: 120 shown a second
+  throughout; with HDR at 1080p, which does not fit, tried and left again as on a Mac.
+- **Capped at the monitor's refresh rate by default** (20 December 2026; uncapped is still a
+  choice in the menu). On the Ally X (Radeon 890M, FSR Performance from 961x541 to 1080p, 120 Hz,
+  vsync off), uncapped drew 320 pictures a second, of which some 120 could show: the card was busy
+  all the time and its clock fell to about 1690 MHz under the chip's power limit. Capped: 180
+  pictures a second (120 shown, the rest each game frame drawn as the game made it), the card half
+  busy at about 2065 MHz, the game at 60 and the picture as smooth. A settings file that says
+  `uncapped` keeps it.
 - The game's frame loop still waits for a 60 Hz retrace, driven by a host timer, so game speed and
   physics are unchanged.
 - Each game frame is recorded as a list of draws with their register blocks, each draw tagged
@@ -2302,6 +2322,30 @@ same scene drawn at the output's size with 16 samples a pixel.
   large pages, the host memory types (cached for reading back, the card's own for vertices) and
   the present modes are as they should be. Not measured in the game, nor the FSR pictures the
   user saw: what they show is still to be found.
+
+**Then on the Ally X itself: the stripes were the renderer's, not FSR's.** Run on the machine, in
+the game (Mesa 26.3.0), from storage with no saved game and the opening route of the testing
+section, the storybook's first page (frame 2490) measured by column mod 4 over the page:
+
+- FSR off at half size (961x541, 4x or 1x MSAA): flat, 0.3 levels. FSR Performance: 52 levels,
+  and the same with `SB4_UPSCALER=stretch`, no jitter, no texture bias, the interface not split,
+  frames between off, specialised pipelines off, or dynamic blend off. So not FSR, nor the drawing
+  at a fraction of the console's size (the guess before), nor jitter.
+- `SB4_DUMP_INPUT` (new: the picture the upscaler is given, not what it made) showed it there
+  already: every odd column of the render target paper grey (244), the even ones right (178.3,
+  as without FSR); and the page washed out, its top left quarter lighter, a seam down the middle.
+- A render target dumped before each command of the frame, with FSR and without, found where
+  it began: the clouds the game mixes in by alpha (blend 34a9, by the shader's second colour) and
+  the glows added by it (f42d). Blending by `SRC_ALPHA` in place of `SRC1_ALPHA` mended it.
+- So: with an upscaler the scene pass had the motion vectors and the mask beside the picture,
+  in attachments 1 and 2. On AMD's cards the second colour of dual-source blending goes out
+  through attachment 1's slot; with the motion vectors there, RADV blended by the wrong alpha in
+  every other column (a quad's odd lanes). Vulkan has the second colour count as no attachment,
+  and naming the motion targets unused in the pipeline (the Mac's way) changed nothing: with
+  dynamic blend RADV takes the formats from the pass. So attachment 1 is now left empty
+  (`MOTION_SLOT`: the motion vectors at 2, the mask at 3, a null view in the pass), everywhere.
+  The page is now as without FSR: 0.3 levels across columns, 0.3 between pictures (it was the
+  flicker too: the jitter moved the wrong columns about), and the title's motion vectors as before.
 
 ## Graphics API
 
@@ -6470,7 +6514,9 @@ ported from Dolphin's `Zelda.cpp` (GPL-2.0-or-later).
   next one; the blocks-left register counts down in real time.
 - **Output** (`crates/audio/src/output.rs`, `wasapi.rs`): WASAPI shared mode on its own thread,
   event driven, 32-bit float stereo at the device's own rate with a 20 ms buffer. A queue of
-  about 40 ms absorbs the 17.5 ms bursts, and playback leans up to 0.5 % faster or slower to
+  about 40 ms (more where the device asks for much at once: at least what it asks for, a block
+  and 10 ms; on Linux, SDL asking for 1024 frames at 44.1 kHz, about 51 ms, which ended the
+  "arrived late" gaps every few seconds on the Ally X) absorbs the 17.5 ms bursts, and playback leans up to 0.5 % faster or slower to
   keep that queue level, so the console's clock and the device's never meet in a gap. Sound the
   game has made is not thrown away to keep the delay short: where the device was away (its
   thread not run for a while, the stream lost and opened again) the sound made meanwhile waits

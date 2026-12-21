@@ -848,9 +848,12 @@ impl DisplaySettings {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FramerateCap {
-    #[default]
     Uncapped,
-    /// Cap at the monitor's refresh rate.
+    /// Cap at the monitor's refresh rate. The default: pictures past the screen's rate are
+    /// never seen, and drawing them kept a handheld's graphics card (Radeon 890M, FSR from
+    /// 961x541 to 1080p at 120 Hz) busy all the time, its clock held down by its power limit,
+    /// for 320 pictures a second of which 120 showed; capped, half as busy and as smooth.
+    #[default]
     Monitor,
     /// Cap at `framerate_custom`.
     Custom,
@@ -1386,7 +1389,7 @@ pub struct GraphicsSettings {
 impl Default for GraphicsSettings {
     fn default() -> Self {
         Self {
-            framerate_cap: FramerateCap::Uncapped,
+            framerate_cap: FramerateCap::Monitor,
             framerate_custom: 144,
             vsync: Vsync::Off,
             internal_resolution: InternalResolution::Scale,
@@ -2922,7 +2925,7 @@ mod tests {
     #[test]
     fn defaults_match_the_plan() {
         let s = Settings::default();
-        assert_eq!(s.graphics.framerate_cap, FramerateCap::Uncapped);
+        assert_eq!(s.graphics.framerate_cap, FramerateCap::Monitor);
         assert!(s.graphics.frame_interpolation);
         assert!(s.graphics.hd_textures, "the HD texture pack is on by default");
         assert!(!s.graphics.texture_pack && s.graphics.texture_pack_folder.is_none(), "no pack of the player's own until they choose one");
@@ -3299,7 +3302,7 @@ mod tests {
         for needle in [
             "aspect_ratio = \"auto\"",
             "hud = \"centered_16_9\"",
-            "framerate_cap = \"uncapped\"",
+            "framerate_cap = \"monitor\"",
             "performance_overlay = \"off\"",
             "window_mode = \"borderless\"",
         ] {
@@ -3562,6 +3565,7 @@ mod tests {
     #[test]
     fn helpers_compute_limits_and_aspect() {
         let mut s = Settings::default();
+        s.graphics.framerate_cap = FramerateCap::Uncapped;
         assert_eq!(s.graphics.framerate_limit(144.0), None);
         s.graphics.framerate_cap = FramerateCap::Monitor;
         assert_eq!(s.graphics.framerate_limit(144.0), Some(144.0));

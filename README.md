@@ -25,7 +25,8 @@ copy the setup program made updates itself from its launcher (see [Updates](#upd
   stretched, and the menus covering the whole width. Windowed, borderless or exclusive
   fullscreen, on any screen.
 - **Any frame rate.** The game keeps its own 60 ticks a second, and frames are drawn between them,
-  uncapped or up to a cap, so the picture moves at your screen's rate.
+  up to your screen's refresh rate by default, uncapped or to a cap of your own if you like,
+  so the picture moves at your screen's rate.
 - **Graphics.** Vulkan, MSAA, a render resolution from 50% to 800% of the window's, native HDR (HDR10 and
   scRGB) with a calibration screen, and on Windows the upscalers NVIDIA DLSS (with Ray
   Reconstruction and frame generation), AMD FSR 3 (with frame generation) and Intel XeSS; on Linux

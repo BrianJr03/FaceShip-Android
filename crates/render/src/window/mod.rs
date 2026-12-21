@@ -1068,7 +1068,7 @@ struct Pace {
     since_turn: u32,
     again_after: u32,
     /// Frames between are tried again after a while behind whatever a picture has cost, and
-    /// judged under the load they make (see [`PROBE_SETTLE`]): on a Mac.
+    /// judged under the load they make (see [`PROBE_SETTLE`]): on a Mac, and on Linux.
     probes: bool,
     /// With `probes`: the share of the latest game frames that were drawn again as the game made
     /// them before the next (see `exact::needed`), a running average.
@@ -1367,7 +1367,11 @@ const KEEPS_UP_AGAIN_MOST: u32 = 3600;
 /// times what it does while frames go between, and the cost measured behind never let them back:
 /// 10.5 ms a picture behind against 3.9 ms with frames between, the game at 60 frames a second
 /// either way and 146 pictures a second shown (an Apple M5 Pro, Abekobe at 1080p), and
-/// interpolation was left at the start's first heavy frames for good. (The clock is up within a
+/// interpolation was left at the start's first heavy frames for good. On Linux too: the Radeon
+/// 890M's clock is at 700 MHz idle and some 1200 as the game starts, against 2000 busy, and
+/// nearly every run left frames between in its first seconds (6 to 8 ms a picture as the title
+/// came, game frames 90 to 240) and never took them up again, 4.6 ms a picture later on (4x MSAA
+/// at 1080p, at 120 Hz two pictures a game frame) at 60 pictures a second. (The clock is up within a
 /// few game frames: a try that fails, as on the title screen at 3024x1896 with HDR, where the
 /// interface alone is 10 ms a picture, judders for a third of a second, not over a second.)
 const PROBE_SETTLE: u32 = 20;
@@ -2620,7 +2624,7 @@ fn finish_create(
     // With frame generation the swapchain makes the pictures between the game's: not
     // FaceShip's own interpolation too.
     let mut pace = pace;
-    pace.probes = cfg!(target_os = "macos");
+    pace.probes = cfg!(any(target_os = "macos", target_os = "linux"));
     if renderer.generates_frames() {
         pace.left_to_generation = pace.interpolate;
         pace.interpolate = false;

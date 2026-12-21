@@ -671,11 +671,19 @@ fn split_run(parts: &[Part], peeks: &[usize], plain: bool) -> Option<Split> {
 /// it, passing wherever it is: a quad over the viewport, which is over the picture.
 fn fills_picture(frame: &Frame, draw: &Draw, source: Rect) -> bool {
     let s = &draw.state;
+    s.depth & 1 != 0 && s.depth >> 1 & 7 == 7 && s.depth >> 4 & 1 != 0 && covers_picture(frame, draw, source)
+}
+
+/// Whether a draw's triangles cover all of the picture `source`: its viewport and scissor are
+/// over the picture, and its triangles over the viewport. (What it writes there, and whether its
+/// alpha test leaves holes, is the caller's to ask.)
+pub(crate) fn covers_picture(frame: &Frame, draw: &Draw, source: Rect) -> bool {
+    let s = &draw.state;
     let [x, y, w, h] = s.viewport.map(f32::from_bits);
     let covers = |from: f32, size: f32, need: i32| from.min(from + size) <= 0.0 && from.max(from + size) >= need as f32;
     let cut = s.scissor;
     let scissor = cut.x <= 0 && cut.y <= 0 && cut.x + cut.width >= source.width && cut.y + cut.height >= source.height;
-    s.depth & 1 != 0 && s.depth >> 1 & 7 == 7 && s.depth >> 4 & 1 != 0 && covers(x, w, source.width) && covers(y, h, source.height) && scissor && pane_share(frame, draw) > 0.999
+    covers(x, w, source.width) && covers(y, h, source.height) && scissor && pane_share(frame, draw) > 0.999
 }
 
 /// The commands of `frame` as [`split_run`] sees them, `hud` having how each marks as interface.
@@ -1770,7 +1778,7 @@ fn told_lights(blocks: &Blocks, consts: &[u32], blended: Option<&dyn Blend>, wit
 
 /// Whether an alpha test (its register, BP 0xF3) can drop a pixel: any but one that always
 /// passes.
-fn alpha_test_drops(test: u32) -> bool {
+pub(crate) fn alpha_test_drops(test: u32) -> bool {
     const ALWAYS: u32 = 7;
     let (f0, f1) = (test >> 16 & 7, test >> 19 & 7);
     match test >> 22 & 3 {
@@ -1830,6 +1838,19 @@ fn depth_test_kept(static_depth_test: bool, key: PipelineKey) -> bool {
 /// constant's and writes nothing else. (Its pipelines take the blend constants as dynamic state;
 /// they are kept apart from the others with dynamic blend state too: see `Renderer::shape`.)
 const FADE_ALPHA: u32 = 1 << 30;
+
+/// The scene pass's colour attachments with an upscaler: the picture, an empty slot, then the
+/// motion vectors and the upscaler's mask (`MOTION_SLOT` and the one after it). The slot after the
+/// picture is left empty because blending with the shader's second colour (dual-source: the game's
+/// blends by alpha, see `blend_factor`) goes out through it on AMD's cards. With the motion vectors
+/// there, RADV (Mesa 26.3.0, Radeon 890M, RDNA 3.5) blended by the wrong alpha in every other
+/// column of the picture: what the game mixes in by alpha (the storybook's clouds, its pages)
+/// came out white in odd columns, which FSR then showed as vertical stripes that flickered with its
+/// jitter. Vulkan has the shader's second colour count as no attachment, so this is the driver's;
+/// an empty slot there is right everywhere.
+const MOTION_SLOT: usize = 2;
+/// How many colour attachments the scene pass has with an upscaler (see [`MOTION_SLOT`]).
+const WITH_MOTION: usize = MOTION_SLOT + 2;
 
 /// [`PipelineKey::motion`]: the draw leaves the motion vectors as they are (what is drawn through or
 /// added on), and the card is asked to do nothing for them;
@@ -1923,7 +1944,7 @@ struct Builder {
 
 /// The blend state of a draw's colour attachments (see [`Builder::blend_state`]).
 struct BlendState {
-    attachments: [vk::PipelineColorBlendAttachmentState; 3],
+    attachments: [vk::PipelineColorBlendAttachmentState; WITH_MOTION],
     /// How many attachments the render target has.
     count: usize,
     /// The logic operation, where one replaces blending.
@@ -1963,7 +1984,7 @@ impl Builder {
                 .src_alpha_blend_factor(vk::BlendFactor::ZERO)
                 .dst_alpha_blend_factor(vk::BlendFactor::CONSTANT_ALPHA)
                 .alpha_blend_op(vk::BlendOp::ADD);
-            return BlendState { attachments: [scaled, kept, kept], count: if key.motion == 0 { 1 } else { 3 }, logic: None };
+            return BlendState { attachments: [scaled, kept, kept, kept], count: if key.motion == 0 { 1 } else { WITH_MOTION }, logic: None };
         }
         let motion_out = key.motion == MOTION_SOLID;
         let blend_on = b & 1 != 0;
@@ -2028,15 +2049,16 @@ impl Builder {
         };
         let kept = vk::PipelineColorBlendAttachmentState::default().color_write_mask(vk::ColorComponentFlags::empty());
         let rg = vk::ColorComponentFlags::R | vk::ColorComponentFlags::G;
+        // (The slot before the motion vectors is empty: see `MOTION_SLOT`.)
         let (attachments, count) = match key.motion {
             // The interface's coverage: no colour at all, beside as many attachments as there are.
-            0 if key.cover => ([kept, kept, kept], 1),
-            _ if key.cover => ([kept, kept, kept], 3),
-            0 => ([attachment, kept, kept], 1),
+            0 if key.cover => ([kept; WITH_MOTION], 1),
+            _ if key.cover => ([kept; WITH_MOTION], WITH_MOTION),
+            0 => ([attachment, kept, kept, kept], 1),
             // The colour is left alone.
-            MOTION_PASS => ([kept, written(rg), written(vk::ColorComponentFlags::R)], 3),
-            _ if motion_out => ([attachment, solid(rg), solid(vk::ColorComponentFlags::R)], 3),
-            _ => ([attachment, kept, kept], 3),
+            MOTION_PASS => ([kept, kept, written(rg), written(vk::ColorComponentFlags::R)], WITH_MOTION),
+            _ if motion_out => ([attachment, kept, solid(rg), solid(vk::ColorComponentFlags::R)], WITH_MOTION),
+            _ => ([attachment, kept, kept, kept], WITH_MOTION),
         };
         let logic = b >> 12 & 0xF;
         // (Not in the pass that writes motion alone: a logic operation turns off all blending.)
@@ -2159,7 +2181,7 @@ impl Builder {
             dynamic_states.push(vk::DynamicState::BLEND_CONSTANTS);
         }
         let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
-        let mut color_formats = [self.color_format, upscale::MOTION_FORMAT, upscale::REACTIVE_FORMAT];
+        let mut color_formats = [self.color_format, vk::Format::UNDEFINED, upscale::MOTION_FORMAT, upscale::REACTIVE_FORMAT];
         // Metal refuses a pipeline whose shader has a second colour for blending beside more than
         // one render target ("Dual source blending is used in combination with multiple render
         // targets", an abort when the pipeline is made). With the upscaler the scene has three,
@@ -2167,8 +2189,8 @@ impl Builder {
         // nothing to them (its shader has no outputs there), and MoltenVK then gives Metal a
         // pipeline of the one target.
         if cfg!(target_os = "macos") && dual_source {
-            color_formats[1] = vk::Format::UNDEFINED;
-            color_formats[2] = vk::Format::UNDEFINED;
+            color_formats[MOTION_SLOT] = vk::Format::UNDEFINED;
+            color_formats[MOTION_SLOT + 1] = vk::Format::UNDEFINED;
         }
         let color_formats = &color_formats[..state.count];
         let mut rendering =
@@ -2510,11 +2532,11 @@ impl ClearPass {
         let depth = vk::PipelineDepthStencilStateCreateInfo::default();
         let mask = if alpha { vk::ColorComponentFlags::A } else { vk::ColorComponentFlags::R | vk::ColorComponentFlags::G | vk::ColorComponentFlags::B };
         let kept = vk::PipelineColorBlendAttachmentState::default().color_write_mask(vk::ColorComponentFlags::empty());
-        let attachments = [vk::PipelineColorBlendAttachmentState::default().color_write_mask(mask), kept, kept];
+        let attachments = [vk::PipelineColorBlendAttachmentState::default().color_write_mask(mask), kept, kept, kept];
         let blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&attachments[..count]);
         let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
         let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
-        let color_formats = [builder.color_format, upscale::MOTION_FORMAT, upscale::REACTIVE_FORMAT];
+        let color_formats = [builder.color_format, vk::Format::UNDEFINED, upscale::MOTION_FORMAT, upscale::REACTIVE_FORMAT];
         let mut rendering =
             vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&color_formats[..count]).depth_attachment_format(DEPTH_FORMAT);
         let info = vk::GraphicsPipelineCreateInfo::default()
@@ -3795,6 +3817,14 @@ static SHOT: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
 /// Writes the next game frame drawn to `path` as a PNG, as `--dump-frames` writes one.
 pub fn shoot(path: PathBuf) {
     *SHOT.lock().unwrap_or_else(|e| e.into_inner()) = Some(path);
+}
+
+/// Development aid, `SB4_DUMP_INPUT`: with an upscaler, a dumped frame is the picture it was
+/// given (the render target, at its size), not the one it made. What is wrong in it is the
+/// renderer's, not the upscaler's: the storybook's stripes were there already (see `MOTION_SLOT`).
+fn dumps_input() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("SB4_DUMP_INPUT").is_some())
 }
 
 /// Development aid, `SB4_DUMP_ONLY=<from>-<to>,...`: of the frames a run dumps, only these.
@@ -5313,8 +5343,8 @@ impl Renderer {
         // (On the stack: this runs at every change of blend between draws.)
         let n = state.count;
         let a = &state.attachments;
-        let enables: [vk::Bool32; 3] = std::array::from_fn(|i| a[i].blend_enable);
-        let equations: [vk::ColorBlendEquationEXT; 3] = std::array::from_fn(|i| vk::ColorBlendEquationEXT {
+        let enables: [vk::Bool32; WITH_MOTION] = std::array::from_fn(|i| a[i].blend_enable);
+        let equations: [vk::ColorBlendEquationEXT; WITH_MOTION] = std::array::from_fn(|i| vk::ColorBlendEquationEXT {
             src_color_blend_factor: a[i].src_color_blend_factor,
             dst_color_blend_factor: a[i].dst_color_blend_factor,
             color_blend_op: a[i].color_blend_op,
@@ -5322,7 +5352,7 @@ impl Renderer {
             dst_alpha_blend_factor: a[i].dst_alpha_blend_factor,
             alpha_blend_op: a[i].alpha_blend_op,
         });
-        let masks: [vk::ColorComponentFlags; 3] = std::array::from_fn(|i| a[i].color_write_mask);
+        let masks: [vk::ColorComponentFlags; WITH_MOTION] = std::array::from_fn(|i| a[i].color_write_mask);
         unsafe {
             dynamic.eds3.cmd_set_color_blend_enable(cmd, 0, &enables[..n]);
             dynamic.eds3.cmd_set_color_blend_equation(cmd, 0, &equations[..n]);
@@ -6134,7 +6164,10 @@ impl Renderer {
         let motion_load = if first { vk::AttachmentLoadOp::CLEAR } else { vk::AttachmentLoadOp::LOAD };
         let mut color = vec![attachment(self.efb_color.view, vk::AttachmentLoadOp::LOAD)];
         if let (true, Some(motion)) = (self.motion_on, &self.motion) {
+            // The empty slot (see `MOTION_SLOT`), then the motion vectors and the mask.
+            color.push(vk::RenderingAttachmentInfo::default().image_view(vk::ImageView::null()));
             color.extend(motion.images().map(|image| attachment(image.view, motion_load)));
+            debug_assert_eq!(color.len(), WITH_MOTION);
         }
         let depth = vk::RenderingAttachmentInfo::default()
             .image_view(self.efb_depth.view)
@@ -7264,7 +7297,7 @@ impl Renderer {
                         });
                     } else if clear.clear_color || clear.clear_alpha {
                         // The colour or the alpha alone, which a clear cannot keep apart: drawn.
-                        let count = if self.motion_on && self.motion.is_some() { 3 } else { 1 };
+                        let count = if self.motion_on && self.motion.is_some() { WITH_MOTION } else { 1 };
                         let pipeline = self.clear.pipeline(&self.builder, clear.clear_alpha, count)?;
                         let extent = self.efb_extent();
                         let viewport = vk::Viewport { x: 0.0, y: 0.0, width: extent.width as f32, height: extent.height as f32, min_depth: 0.0, max_depth: 1.0 };
@@ -7456,6 +7489,7 @@ impl Renderer {
                     if over {
                         cover.beside = [0.0; 2];
                     }
+                    let given = (picture, src);
                     let (picture, src) = upscaled.unwrap_or((picture, src));
                     if let Some((image, extent, ready)) = out {
                         self.copy_out(cmd, picture, src.offset, image, extent, ready);
@@ -7535,7 +7569,7 @@ impl Renderer {
                         // the interface is on it, and always where the picture is not the 8-bit
                         // one (the screen's is the picture then: in HDR, what the screen is sent).
                         let pixels = Pixels::of_swapchain(sc.format, sc.signal);
-                        let screen = dump_this && dumped.is_none() && (drawn || self.color != Color::Eight || self.dump_screen) && sc.readable && pixels.is_some();
+                        let screen = dump_this && dumped.is_none() && (drawn || self.color != Color::Eight || self.dump_screen) && sc.readable && pixels.is_some() && !dumps_input();
                         let state = if as_attachment { Self::swapchain_drawn() } else { Self::swapchain_written() };
                         let image = sc.image;
                         let present = (sc.handed_over, vk::PipelineStageFlags2::NONE, vk::AccessFlags2::NONE);
@@ -7555,6 +7589,8 @@ impl Renderer {
                             barrier(&d, cmd, image, vk::ImageAspectFlags::COLOR, state, present);
                         }
                     }
+                    // (`SB4_DUMP_INPUT`: the picture the upscaler was given instead of what it made.)
+                    let (picture, src) = if dumps_input() { given } else { (picture, src) };
                     if dump_this && dumped.is_none() {
                         // The render target's own pixels (in HDR: the signal divided down).
                         let pixels = if self.color == Color::Eight { Pixels::Rgba8 } else { Pixels::Deep };
@@ -11771,6 +11807,71 @@ mod tests {
         // Lines mixed, three pixels to each; and an upscaler's picture as large as it was.
         assert_eq!(cover_reach([1.0, 1.0], false, [0.0, 3.0]), [0.0, 3.0]);
         assert_eq!(cover_reach([1.0, 1.0], false, [1.0; 2]), [1.0; 2]);
+    }
+
+    #[test]
+    fn a_frame_left_uncleared_is_not_drawn_again_when_the_next_paints_it_all_over_first() {
+        // A flat projection of 640 by 456 units around the middle, an identity matrix at row 4,
+        // and the pixel engine's registers (alpha test always passing) after them.
+        let mut frame = Frame::default();
+        let bp = 64 * 4 + 0x58;
+        frame.consts = vec![0; bp + 256];
+        frame.consts[bp + 0xF3] = 7 << 16 | 7 << 19;
+        let blocks = Blocks { matrices: 0, xf_regs: 64 * 4, bp: bp as u32, ..Blocks::default() };
+        for (at, value) in [(16, 1.0), (21, 1.0), (256 + 0x20, 2.0 / 640.0), (256 + 0x22, 2.0 / 456.0)] {
+            frame.consts[at] = f32::to_bits(value);
+        }
+        // Writes colour and alpha, and depth whatever is there.
+        let (opaque, always) = (0x18, 1 | 7 << 1 | 1 << 4);
+        let mut quad = |right: f32, blend: u32, depth: u32| {
+            let first = (frame.vertices.len() / VERTEX_SIZE) as u32;
+            let first_index = frame.indices.len() as u32;
+            for (x, y) in [(-320.0, -228.0), (right, -228.0), (right, 228.0), (-320.0, 228.0)] {
+                let mut v = Vertex { position: [x, y, 0.0], ..Vertex::default() };
+                v.matrix[0] = 4;
+                frame.vertices.extend_from_slice(v.as_bytes());
+            }
+            frame.indices.extend([0, 1, 2, 0, 2, 3].map(|i| first + i));
+            let state = RenderState { blend, depth, viewport: [0.0, 0.0, 640.0, 456.0].map(f32::to_bits), scissor: Rect { x: 0, y: 0, width: 640, height: 456 }, ..RenderState::default() };
+            Command::Draw(Draw { source: 0, topology: Topology::Triangles, first_index, index_count: 6, blocks, state, textures: Default::default(), geometry: 0, six_bits: false })
+        };
+        let over = quad(320.0, opaque, always);
+        let (half, blended, tested) = (quad(0.0, opaque, always), quad(320.0, opaque | 1, always), quad(320.0, opaque, 1 | 1 << 1 | 1 << 4));
+        let (colour_only, depth_only, after) = (quad(320.0, opaque, 0), quad(320.0, 0, always), quad(0.0, opaque | 1, 1 | 3 << 1));
+        let present = Command::Present { source: Rect { x: 0, y: 0, width: 640, height: 456 }, filter: CopyFilter::default(), gamma: 1.0 };
+        let copy = Command::CopyToTexture(TextureCopy {
+            id: 9,
+            source: Rect::default(),
+            format: 0,
+            half: false,
+            intensity: false,
+            depth: false,
+            alpha: false,
+            width: 8,
+            height: 8,
+            filter: Default::default(),
+            detail: Default::default(),
+        });
+        // The frame before ends with its picture shown and nothing cleared.
+        let mut current = Frame::default();
+        current.commands = vec![after.clone(), present.clone()];
+        let with = |frame: &Frame, commands: Vec<Command>| {
+            let mut next = Frame::default();
+            (next.commands, next.vertices, next.indices, next.consts) = (commands, frame.vertices.clone(), frame.indices.clone(), frame.consts.clone());
+            next
+        };
+        let needed = |commands: Vec<Command>| crate::exact::needed(&current, &with(&frame, commands));
+        assert!(!needed(vec![over.clone(), after.clone(), present.clone()]), "painted all over first");
+        assert!(!needed(vec![depth_only.clone(), half.clone(), colour_only.clone(), after.clone(), present.clone()]), "depth, then colour, all over");
+        assert!(needed(vec![after.clone(), over.clone(), present.clone()]), "read before it is painted over");
+        assert!(needed(vec![copy, over.clone(), present.clone()]), "copied before it is painted over");
+        assert!(needed(vec![half, present.clone()]), "half of it");
+        assert!(needed(vec![blended, present.clone()]), "blended over it");
+        assert!(needed(vec![tested, present.clone()]), "held against the depth there");
+        assert!(needed(vec![colour_only, after, present.clone()]), "its depth is left");
+        // An alpha test that can drop a pixel leaves some of it.
+        frame.consts[bp + 0xF3] = 4 << 16 | 7 << 19;
+        assert!(crate::exact::needed(&current, &with(&frame, vec![over, present])), "alpha tested");
     }
 
     #[test]
