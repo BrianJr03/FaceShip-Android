@@ -16,12 +16,25 @@ data class ShipPosition(val x: Float, val y: Float) {
     }
 }
 
+/** Which Vulkan driver the game loads; [key] is what the preferences store. */
+enum class DriverChoice(val key: String) {
+    /** The AdrenoTools package in `driver/` when there is one, else the system's. */
+    Package("package"),
+    System("system"),
+    ;
+
+    companion object {
+        fun fromKey(key: String?): DriverChoice = entries.firstOrNull { it.key == key } ?: Package
+    }
+}
+
 /** The player's app settings. Defaults apply until a value is saved. */
 @Immutable
 data class AppSettings(
     val animateStars: Boolean = true,
     /** Null: the ship's own corner. */
     val shipPosition: ShipPosition? = null,
+    val driver: DriverChoice = DriverChoice.Package,
 )
 
 interface SettingsRepository {
@@ -32,4 +45,6 @@ interface SettingsRepository {
 
     /** Saves [position] (clamped on screen), or forgets it with null. */
     suspend fun setShipPosition(position: ShipPosition?): Result<Unit>
+
+    suspend fun setDriver(choice: DriverChoice): Result<Unit>
 }

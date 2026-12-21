@@ -61,11 +61,20 @@ class PrefsSettingsRepository internal constructor(
         }
     }
 
+    override suspend fun setDriver(choice: DriverChoice): Result<Unit> = withContext(io) {
+        runCatching {
+            val store = prefs.value
+            store.edit(commit = true) { putString(KEY_DRIVER, choice.key) }
+            check(store.read().driver == choice) { "settings not saved" }
+        }
+    }
+
     private fun SharedPreferences.read(): AppSettings {
         val defaults = AppSettings()
         return AppSettings(
             animateStars = getBoolean(KEY_ANIMATE_STARS, defaults.animateStars),
             shipPosition = readShipPosition(),
+            driver = DriverChoice.fromKey(getString(KEY_DRIVER, null)),
         )
     }
 
@@ -74,8 +83,10 @@ class PrefsSettingsRepository internal constructor(
         return ShipPosition.clamped(getFloat(KEY_SHIP_X, Float.NaN), getFloat(KEY_SHIP_Y, Float.NaN))
     }
 
-    private companion object {
+    internal companion object {
+        /** Also read by the `:game` process through [GameDriverSetting]. */
         const val PREFS = "settings"
+        const val KEY_DRIVER = "driver"
         const val KEY_ANIMATE_STARS = "animate_stars"
         const val KEY_SHIP_X = "ship_x"
         const val KEY_SHIP_Y = "ship_y"

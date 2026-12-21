@@ -19,6 +19,7 @@ import java.util.Arrays;
 import java.util.List;
 
 import jr.brian.faceship.ingame.InGameScreenController;
+import jr.brian.faceship.settings.GameDriverSetting;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -118,7 +119,11 @@ public class GameActivity extends SDLActivity {
             "--disc", new File(home, GAME_FILES).getAbsolutePath(),
             "--nand", new File(home, SAVES).getAbsolutePath()));
         String driverChoice = getIntent() == null ? null : getIntent().getStringExtra(EXTRA_DRIVER);
-        if (!SYSTEM_DRIVER.equals(driverChoice)) {
+        // A development run's driver extra wins over the Settings choice.
+        boolean systemDriver = driverChoice == null
+            ? GameDriverSetting.useSystemDriver(this)
+            : SYSTEM_DRIVER.equals(driverChoice);
+        if (!systemDriver) {
             args.addAll(driverArguments(new File(home, DRIVER)));
         }
         if (getIntent() != null && getIntent().getBooleanExtra(EXTRA_NO_MODS, false)) {

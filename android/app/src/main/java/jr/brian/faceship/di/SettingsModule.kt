@@ -4,6 +4,8 @@ import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
+import jr.brian.faceship.settings.DeviceGameDataRepository
+import jr.brian.faceship.settings.GameDataRepository
 import jr.brian.faceship.settings.PrefsSettingsRepository
 import jr.brian.faceship.settings.SettingsRepository
 
@@ -13,4 +15,7 @@ abstract class SettingsModule {
 
     @Binds
     abstract fun settingsRepository(impl: PrefsSettingsRepository): SettingsRepository
+
+    @Binds
+    abstract fun gameDataRepository(impl: DeviceGameDataRepository): GameDataRepository
 }

@@ -3,21 +3,16 @@ package jr.brian.faceship.settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import jr.brian.faceship.R
-import jr.brian.faceship.ui.components.FsCard
 import jr.brian.faceship.ui.components.FsFocusRow
 import jr.brian.faceship.ui.components.FsRowText
 import jr.brian.faceship.ui.components.FsSwitchRow
@@ -26,7 +21,8 @@ import jr.brian.faceship.ui.theme.FsTheme
 
 /**
  * The settings, a titled card per section. Rows take gamepad focus on the top screen and taps on
- * the deck; [firstRow] is where the top screen puts focus first.
+ * the deck; [firstRow] is where the top screen puts focus first. Showing it looks at the game's
+ * files again.
  */
 @Composable
 fun SettingsList(
@@ -36,12 +32,24 @@ fun SettingsList(
     contentPadding: PaddingValues = PaddingValues(),
     firstRow: FocusRequester? = null,
 ) {
+    LaunchedEffect(Unit) { onIntent(SettingsIntent.Refresh) }
     Column(
         modifier = modifier
             .verticalScroll(rememberScrollState())
             .padding(contentPadding),
         verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.xl),
     ) {
+        GameFilesSection(state = state, onIntent = onIntent, firstRow = firstRow)
+        state.files?.let { files ->
+            DriverSection(files = files, choice = state.driver, onIntent = onIntent)
+            HdPackSection(pack = files.hdPack, onIntent = onIntent)
+            CrashReportsSection(
+                reports = files.crashReports,
+                confirmDelete = state.confirmDelete,
+                notice = state.notice,
+                onIntent = onIntent,
+            )
+        }
         SettingsSection(title = stringResource(R.string.settings_section_appearance)) {
             FsSwitchRow(
                 title = stringResource(R.string.settings_animate_stars_title),
@@ -50,7 +58,6 @@ fun SettingsList(
                 ),
                 checked = state.animateStars,
                 onCheckedChange = { onIntent(SettingsIntent.SetAnimateStars(it)) },
-                modifier = if (firstRow != null) Modifier.focusRequester(firstRow) else Modifier,
             )
             FsFocusRow(onClick = { onIntent(SettingsIntent.ResetShipPosition) }) {
                 FsRowText(
@@ -62,27 +69,44 @@ fun SettingsList(
     }
 }
 
-@Composable
-private fun SettingsSection(title: String, rows: @Composable ColumnScope.() -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm)) {
-        Text(
-            text = title,
-            style = FsTheme.typography.title,
-            color = FsTheme.colors.textPrimary,
-            modifier = Modifier
-                .padding(start = FsTheme.spacing.xs)
-                .semantics { heading() },
+private const val PREVIEW_PATH = "Android/data/jr.brian.faceship/files"
+private const val PREVIEW_DRIVER = "Mesa Turnip 25.1.0"
+private const val PREVIEW_DRIVER_VERSION = "25.1.0"
+private const val PREVIEW_PACKAGE_VERSION = "1"
+private const val PREVIEW_REPORT = "crash-20261221-101500.txt"
+private const val PREVIEW_REPORT_OLDER = "crash-20261220-213000.txt"
+private const val PREVIEW_MILLIS = 1_766_311_500_000L
+private const val PREVIEW_DAY_MILLIS = 86_400_000L
+
+private fun previewFiles(installed: Boolean) = GameDataStatus(
+    gameFiles = GameFolder(present = installed, path = "$PREVIEW_PATH/extracted"),
+    driver = if (installed) {
+        DriverPackageStatus.Installed(PREVIEW_DRIVER, PREVIEW_DRIVER_VERSION, PREVIEW_PACKAGE_VERSION)
+    } else {
+        DriverPackageStatus.None
+    },
+    driverPath = "$PREVIEW_PATH/driver",
+    hdPack = HdPackStatus(present = installed, path = "$PREVIEW_PATH/hd/pack", sizeBytes = 3_400_000_000L),
+    crashReports = if (installed) {
+        listOf(
+            CrashReportFile(PREVIEW_REPORT, PREVIEW_MILLIS, 18_000L),
+            CrashReportFile(PREVIEW_REPORT_OLDER, PREVIEW_MILLIS - PREVIEW_DAY_MILLIS, 9_500L),
         )
-        FsCard(content = rows)
-    }
-}
+    } else {
+        emptyList()
+    },
+)
 
 @FsPreviews
 @Composable
 private fun SettingsListPreview() {
     FsTheme {
         SettingsList(
-            state = SettingsUiState(animateStars = true),
+            state = SettingsUiState(
+                animateStars = true,
+                files = previewFiles(installed = true),
+                confirmDelete = PREVIEW_REPORT_OLDER,
+            ),
             onIntent = {},
             modifier = Modifier.background(FsTheme.colors.background),
             contentPadding = PaddingValues(FsTheme.spacing.xl),
@@ -92,10 +116,27 @@ private fun SettingsListPreview() {
 
 @FsPreviews
 @Composable
-private fun SettingsListOffPreview() {
+private fun SettingsListEmptyPreview() {
     FsTheme(reducedMotion = true) {
         SettingsList(
-            state = SettingsUiState(animateStars = false),
+            state = SettingsUiState(
+                animateStars = false,
+                files = previewFiles(installed = false),
+                notice = SettingsNotice.DeleteFailed,
+            ),
+            onIntent = {},
+            modifier = Modifier.background(FsTheme.colors.background),
+            contentPadding = PaddingValues(FsTheme.spacing.xl),
+        )
+    }
+}
+
+@FsPreviews
+@Composable
+private fun SettingsListCheckingPreview() {
+    FsTheme {
+        SettingsList(
+            state = SettingsUiState(),
             onIntent = {},
             modifier = Modifier.background(FsTheme.colors.background),
             contentPadding = PaddingValues(FsTheme.spacing.xl),

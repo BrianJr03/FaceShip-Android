@@ -97,4 +97,19 @@ class PrefsSettingsRepositoryTest {
 
         assertEquals(ShipPosition(1f, 0f), repository().settings.first().shipPosition)
     }
+
+    @Test
+    fun `the driver package is used until the system driver is chosen`() = runTest(dispatcher) {
+        assertEquals(DriverChoice.Package, repository().settings.first().driver)
+
+        assertTrue(repository().setDriver(DriverChoice.System).isSuccess)
+        assertEquals(DriverChoice.System, repository().settings.first().driver)
+    }
+
+    @Test
+    fun `an unknown stored driver reads as the package`() = runTest(dispatcher) {
+        prefs.edit().putString("driver", "vendor").commit()
+
+        assertEquals(DriverChoice.Package, repository().settings.first().driver)
+    }
 }

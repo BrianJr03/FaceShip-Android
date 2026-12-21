@@ -176,7 +176,7 @@ class HomeActivity : ComponentActivity() {
             },
             settings = {
                 val settingsState by settings.state.collectAsStateWithLifecycle()
-                SettingsShowcase(state = settingsState, onIntent = settings::onIntent)
+                SettingsShowcase(state = settingsState, onIntent = settings::onIntent, effects = settings.effects)
             },
         )
     }

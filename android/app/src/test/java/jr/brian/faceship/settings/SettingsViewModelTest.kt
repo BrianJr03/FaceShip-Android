@@ -2,13 +2,16 @@ package jr.brian.faceship.settings
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -16,6 +19,10 @@ import org.junit.Test
 class SettingsViewModelTest {
 
     private val dispatcher = UnconfinedTestDispatcher()
+    private val prefs = FakeSharedPreferences()
+    private val gameData = FakeGameDataRepository()
+
+    private fun viewModel() = SettingsViewModel(PrefsSettingsRepository(lazyOf(prefs), dispatcher), gameData)
 
     @Before
     fun setUp() = Dispatchers.setMain(dispatcher)
@@ -25,29 +32,24 @@ class SettingsViewModelTest {
 
     @Test
     fun `the switch follows what is saved`() = runTest(dispatcher) {
-        val prefs = FakeSharedPreferences()
-        val vm = SettingsViewModel(PrefsSettingsRepository(lazyOf(prefs), dispatcher))
+        val vm = viewModel()
         assertEquals(true, vm.state.value.animateStars)
 
         vm.onIntent(SettingsIntent.SetAnimateStars(false))
         assertEquals(false, vm.state.value.animateStars)
 
         // A second screen's view model sees the same value.
-        assertEquals(false, SettingsViewModel(PrefsSettingsRepository(lazyOf(prefs), dispatcher)).state.value.animateStars)
+        assertEquals(false, viewModel().state.value.animateStars)
     }
 
     @Test
     fun `moving the ship saves it clamped and reset puts it back`() = runTest(dispatcher) {
-        val prefs = FakeSharedPreferences()
-        val vm = SettingsViewModel(PrefsSettingsRepository(lazyOf(prefs), dispatcher))
+        val vm = viewModel()
         assertNull(vm.state.value.shipPosition)
 
         vm.onIntent(SettingsIntent.MoveShip(0.3f, 1.4f))
         assertEquals(ShipPosition(0.3f, 1f), vm.state.value.shipPosition)
-        assertEquals(
-            ShipPosition(0.3f, 1f),
-            SettingsViewModel(PrefsSettingsRepository(lazyOf(prefs), dispatcher)).state.value.shipPosition,
-        )
+        assertEquals(ShipPosition(0.3f, 1f), viewModel().state.value.shipPosition)
 
         vm.onIntent(SettingsIntent.ResetShipPosition)
         assertNull(vm.state.value.shipPosition)
@@ -55,10 +57,105 @@ class SettingsViewModelTest {
 
     @Test
     fun `a move that is not a number changes nothing`() = runTest(dispatcher) {
-        val vm = SettingsViewModel(PrefsSettingsRepository(lazyOf(FakeSharedPreferences()), dispatcher))
+        val vm = viewModel()
         vm.onIntent(SettingsIntent.MoveShip(0.5f, 0.5f))
 
         vm.onIntent(SettingsIntent.MoveShip(Float.NaN, Float.NaN))
         assertEquals(ShipPosition(0.5f, 0.5f), vm.state.value.shipPosition)
+    }
+
+    @Test
+    fun `the files are looked at as it starts and on refresh`() = runTest(dispatcher) {
+        val vm = viewModel()
+        assertEquals(gameData.status, vm.state.value.files)
+
+        gameData.status = FakeGameDataRepository.status(reports = emptyList())
+        vm.onIntent(SettingsIntent.Refresh)
+        assertEquals(emptyList<CrashReportFile>(), vm.state.value.files?.crashReports)
+    }
+
+    @Test
+    fun `files that can't be read say so and keep the last look`() = runTest(dispatcher) {
+        val vm = viewModel()
+        gameData.failStatus = true
+
+        vm.onIntent(SettingsIntent.Refresh)
+        assertTrue(vm.state.value.filesFailed)
+        assertEquals(FakeGameDataRepository.status(), vm.state.value.files)
+
+        gameData.failStatus = false
+        vm.onIntent(SettingsIntent.Refresh)
+        assertFalse(vm.state.value.filesFailed)
+    }
+
+    @Test
+    fun `the driver choice is saved for the game`() = runTest(dispatcher) {
+        val vm = viewModel()
+        assertEquals(DriverChoice.Package, vm.state.value.driver)
+
+        vm.onIntent(SettingsIntent.SetDriver(DriverChoice.System))
+        assertEquals(DriverChoice.System, vm.state.value.driver)
+        assertEquals("system", prefs.getString("driver", null))
+    }
+
+    @Test
+    fun `delete asks first and deletes on the second press`() = runTest(dispatcher) {
+        val vm = viewModel()
+        val name = FakeGameDataRepository.REPORT
+
+        vm.onIntent(SettingsIntent.DeleteCrashReport(name))
+        assertEquals(name, vm.state.value.confirmDelete)
+        assertTrue(gameData.deleted.isEmpty())
+
+        vm.onIntent(SettingsIntent.DeleteCrashReport(name))
+        assertEquals(listOf(name), gameData.deleted)
+        assertNull(vm.state.value.confirmDelete)
+        assertEquals(emptyList<CrashReportFile>(), vm.state.value.files?.crashReports)
+    }
+
+    @Test
+    fun `anything else in between cancels the delete`() = runTest(dispatcher) {
+        val vm = viewModel()
+        val name = FakeGameDataRepository.REPORT
+
+        vm.onIntent(SettingsIntent.DeleteCrashReport(name))
+        vm.onIntent(SettingsIntent.Refresh)
+        assertNull(vm.state.value.confirmDelete)
+
+        vm.onIntent(SettingsIntent.DeleteCrashReport(name))
+        assertTrue(gameData.deleted.isEmpty())
+    }
+
+    @Test
+    fun `a failed delete shows a notice`() = runTest(dispatcher) {
+        val vm = viewModel()
+        gameData.failDelete = true
+        val name = FakeGameDataRepository.REPORT
+
+        vm.onIntent(SettingsIntent.DeleteCrashReport(name))
+        vm.onIntent(SettingsIntent.DeleteCrashReport(name))
+        assertEquals(SettingsNotice.DeleteFailed, vm.state.value.notice)
+    }
+
+    @Test
+    fun `share hands the report to the share sheet once`() = runTest(dispatcher) {
+        val vm = viewModel()
+
+        vm.onIntent(SettingsIntent.ShareCrashReport(FakeGameDataRepository.REPORT))
+        val effect = vm.effects.first()
+        assertEquals(
+            SettingsEffect.Share(ShareTarget("content://test/${FakeGameDataRepository.REPORT}", "text/plain")),
+            effect,
+        )
+        assertNull(vm.state.value.notice)
+    }
+
+    @Test
+    fun `a failed share shows a notice`() = runTest(dispatcher) {
+        val vm = viewModel()
+        gameData.failShare = true
+
+        vm.onIntent(SettingsIntent.ShareCrashReport(FakeGameDataRepository.REPORT))
+        assertEquals(SettingsNotice.ShareFailed, vm.state.value.notice)
     }
 }

@@ -8,4 +8,41 @@
     <string name="settings_animate_stars_reduced">Stars stay still while system animations are off</string>
     <string name="settings_reset_ship_title">Reset ship position</string>
     <string name="settings_reset_ship_description">Drag the ship anywhere on the top screen; this puts it back in the corner</string>
+
+    <string name="settings_files_checking">Checking the game\'s files</string>
+    <string name="settings_files_failed">Couldn\'t read the game\'s files. Press to try again</string>
+
+    <string name="settings_section_game_files">Game files</string>
+    <string name="settings_game_files_found">Game files found</string>
+    <string name="settings_game_files_missing">Game files missing</string>
+    <string name="settings_game_files_missing_description">Put the files extracted from your disc in %1$s</string>
+
+    <string name="settings_section_driver">Vulkan driver</string>
+    <string name="settings_driver_system">System driver</string>
+    <string name="settings_driver_system_description">The driver that came with the device</string>
+    <string name="settings_driver_package_fallback">AdrenoTools package</string>
+    <string name="settings_driver_versions">Driver %1$s, package %2$s</string>
+    <string name="settings_driver_version">Driver %1$s</string>
+    <string name="settings_driver_package_location">From %1$s</string>
+    <string name="settings_driver_none">No driver package. Put an AdrenoTools package (meta.json and its library) in %1$s to choose it here</string>
+    <string name="settings_driver_unreadable">Driver package can\'t be read</string>
+    <string name="settings_driver_unreadable_description">Check meta.json and its library in %1$s. The system driver is used meanwhile</string>
+    <string name="settings_driver_in_use">In use</string>
+
+    <string name="settings_section_hd">HD pack</string>
+    <string name="settings_hd_present">HD pack installed</string>
+    <string name="settings_hd_present_description">%1$s on disk in %2$s</string>
+    <string name="settings_hd_missing">No HD pack</string>
+    <string name="settings_hd_missing_description">Copy a finished pack to %1$s to play with HD textures</string>
+
+    <string name="settings_section_crashes">Crash reports</string>
+    <string name="settings_crashes_none">No crash reports</string>
+    <string name="settings_crashes_none_description">Reports the game writes when it crashes show here</string>
+    <string name="settings_crash_description">%1$s, %2$s</string>
+    <string name="settings_crash_share">Share</string>
+    <string name="settings_crash_delete">Delete</string>
+    <string name="settings_crash_confirm_delete">Confirm delete</string>
+    <string name="settings_crash_share_title">Share crash report</string>
+    <string name="settings_crash_share_failed">Couldn\'t share that report</string>
+    <string name="settings_crash_delete_failed">Couldn\'t delete that report</string>
 </resources>

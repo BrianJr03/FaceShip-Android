@@ -1,20 +1,41 @@
 package jr.brian.faceship.settings
 
+import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import jr.brian.faceship.R
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+
+/** A line under the crash reports when an action on one failed. */
+enum class SettingsNotice(@param:StringRes val messageRes: Int) {
+    ShareFailed(R.string.settings_crash_share_failed),
+    DeleteFailed(R.string.settings_crash_delete_failed),
+}
 
 @Immutable
 data class SettingsUiState(
     val animateStars: Boolean = AppSettings().animateStars,
     val shipPosition: ShipPosition? = AppSettings().shipPosition,
+    val driver: DriverChoice = AppSettings().driver,
+    /** Null until the files were first looked at. */
+    val files: GameDataStatus? = null,
+    val filesFailed: Boolean = false,
+    /** The crash report whose Delete was pressed once; a second press deletes it. */
+    val confirmDelete: String? = null,
+    val notice: SettingsNotice? = null,
 )
 
 sealed interface SettingsIntent {
@@ -24,20 +45,65 @@ sealed interface SettingsIntent {
     data class MoveShip(val x: Float, val y: Float) : SettingsIntent
 
     data object ResetShipPosition : SettingsIntent
+
+    /** Looks at the game's files again (the player may have copied some in). */
+    data object Refresh : SettingsIntent
+
+    data class SetDriver(val choice: DriverChoice) : SettingsIntent
+
+    data class ShareCrashReport(val name: String) : SettingsIntent
+
+    /** The first press asks to confirm; the second on the same report deletes it. */
+    data class DeleteCrashReport(val name: String) : SettingsIntent
 }
+
+sealed interface SettingsEffect {
+    /** Open the share sheet for [target]; only the top screen's activity collects this. */
+    data class Share(val target: ShareTarget) : SettingsEffect
+}
+
+/** What the view model keeps itself, beside the saved settings. */
+private data class FilesState(
+    val files: GameDataStatus? = null,
+    val failed: Boolean = false,
+    val confirmDelete: String? = null,
+    val notice: SettingsNotice? = null,
+)
 
 /**
  * The Settings tab, shared by both screens: the top screen's list, the deck's list and the
  * theme on each screen all follow [state].
  */
 @HiltViewModel
-class SettingsViewModel @Inject constructor(private val repository: SettingsRepository) : ViewModel() {
+class SettingsViewModel @Inject constructor(
+    private val repository: SettingsRepository,
+    private val gameData: GameDataRepository,
+) : ViewModel() {
 
-    val state: StateFlow<SettingsUiState> = repository.settings
-        .map { SettingsUiState(animateStars = it.animateStars, shipPosition = it.shipPosition) }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, SettingsUiState())
+    private val filesState = MutableStateFlow(FilesState())
+    private val effectChannel = Channel<SettingsEffect>(Channel.BUFFERED)
+    private var refreshing: Job? = null
+
+    val effects: Flow<SettingsEffect> = effectChannel.receiveAsFlow()
+
+    val state: StateFlow<SettingsUiState> = combine(repository.settings, filesState) { settings, files ->
+        SettingsUiState(
+            animateStars = settings.animateStars,
+            shipPosition = settings.shipPosition,
+            driver = settings.driver,
+            files = files.files,
+            filesFailed = files.failed,
+            confirmDelete = files.confirmDelete,
+            notice = files.notice,
+        )
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, SettingsUiState())
+
+    init {
+        refresh()
+    }
 
     fun onIntent(intent: SettingsIntent) {
+        if (intent !is SettingsIntent.DeleteCrashReport) filesState.update { it.copy(confirmDelete = null) }
         when (intent) {
             // A failed save leaves the switch where it was, which is the feedback.
             is SettingsIntent.SetAnimateStars -> viewModelScope.launch { repository.setAnimateStars(intent.on) }
@@ -45,6 +111,48 @@ class SettingsViewModel @Inject constructor(private val repository: SettingsRepo
                 viewModelScope.launch { repository.setShipPosition(position) }
             }
             SettingsIntent.ResetShipPosition -> viewModelScope.launch { repository.setShipPosition(null) }
+            SettingsIntent.Refresh -> refresh()
+            is SettingsIntent.SetDriver -> viewModelScope.launch { repository.setDriver(intent.choice) }
+            is SettingsIntent.ShareCrashReport -> share(intent.name)
+            is SettingsIntent.DeleteCrashReport -> delete(intent.name)
+        }
+    }
+
+    /** Both screens ask as the tab shows; one look at a time is enough. */
+    private fun refresh() {
+        if (refreshing?.isActive == true) return
+        refreshing = viewModelScope.launch { load() }
+    }
+
+    private suspend fun load() {
+        gameData.status().fold(
+            onSuccess = { files -> filesState.update { it.copy(files = files, failed = false) } },
+            onFailure = { filesState.update { it.copy(failed = true) } },
+        )
+    }
+
+    private fun share(name: String) {
+        viewModelScope.launch {
+            gameData.shareCrashReport(name).fold(
+                onSuccess = {
+                    filesState.update { it.copy(notice = null) }
+                    effectChannel.send(SettingsEffect.Share(it))
+                },
+                onFailure = { filesState.update { it.copy(notice = SettingsNotice.ShareFailed) } },
+            )
+        }
+    }
+
+    private fun delete(name: String) {
+        if (filesState.value.confirmDelete != name) {
+            filesState.update { it.copy(confirmDelete = name, notice = null) }
+            return
+        }
+        filesState.update { it.copy(confirmDelete = null) }
+        viewModelScope.launch {
+            val notice = gameData.deleteCrashReport(name).fold(onSuccess = { null }, onFailure = { SettingsNotice.DeleteFailed })
+            filesState.update { it.copy(notice = notice) }
+            load()
         }
     }
 }

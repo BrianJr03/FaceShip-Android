@@ -22,12 +22,16 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import jr.brian.faceship.R
+import jr.brian.faceship.settings.SettingsEffect
+import jr.brian.faceship.settings.SettingsEffects
 import jr.brian.faceship.settings.SettingsIntent
 import jr.brian.faceship.settings.SettingsList
 import jr.brian.faceship.settings.SettingsUiState
 import jr.brian.faceship.ui.components.NebulaBackground
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 
 /**
  * The top screen: whatever the deck's [tab] shows, driven by the gamepad. Only the selected tab
@@ -55,14 +59,17 @@ fun TopShowcase(
 
 /**
  * Settings on the top screen: the title, then the [SettingsList] with focus on its first row.
- * No planet here: the rows run the full width under it.
+ * No planet here: the rows run the full width under it. It opens the share sheet for [effects],
+ * whichever screen asked.
  */
 @Composable
 fun SettingsShowcase(
     state: SettingsUiState,
     onIntent: (SettingsIntent) -> Unit,
     modifier: Modifier = Modifier,
+    effects: Flow<SettingsEffect> = emptyFlow(),
 ) {
+    SettingsEffects(effects)
     val first = remember { FocusRequester() }
     LaunchedEffect(Unit) {
         withFrameNanos { }

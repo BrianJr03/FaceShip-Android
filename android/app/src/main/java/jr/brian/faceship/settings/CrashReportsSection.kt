@@ -1,0 +1,134 @@
+package jr.brian.faceship.settings
+
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.Intent
+import android.text.format.Formatter
+import android.util.Log
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.core.net.toUri
+import java.text.DateFormat
+import java.util.Date
+import jr.brian.faceship.R
+import jr.brian.faceship.ui.components.FsButton
+import jr.brian.faceship.ui.components.FsButtonStyle
+import jr.brian.faceship.ui.components.FsFocusRow
+import jr.brian.faceship.ui.components.FsRowText
+import jr.brian.faceship.ui.focus.bringIntoViewOnFocus
+import jr.brian.faceship.ui.theme.FsTheme
+import kotlinx.coroutines.flow.Flow
+
+/** The game's crash reports, newest first, each with Share and Delete (pressed twice). */
+@Composable
+internal fun CrashReportsSection(
+    reports: List<CrashReportFile>,
+    confirmDelete: String?,
+    notice: SettingsNotice?,
+    onIntent: (SettingsIntent) -> Unit,
+) {
+    SettingsSection(title = stringResource(R.string.settings_section_crashes)) {
+        if (reports.isEmpty()) {
+            FsFocusRow(onClick = { onIntent(SettingsIntent.Refresh) }) {
+                FsRowText(
+                    title = stringResource(R.string.settings_crashes_none),
+                    description = stringResource(R.string.settings_crashes_none_description),
+                )
+            }
+        }
+        reports.forEach { report ->
+            CrashReportRow(
+                report = report,
+                confirming = report.name == confirmDelete,
+                onShare = { onIntent(SettingsIntent.ShareCrashReport(report.name)) },
+                onDelete = { onIntent(SettingsIntent.DeleteCrashReport(report.name)) },
+            )
+        }
+        if (notice != null) {
+            Text(
+                text = stringResource(notice.messageRes),
+                style = FsTheme.typography.label,
+                color = FsTheme.colors.danger,
+                modifier = Modifier.padding(horizontal = FsTheme.spacing.md, vertical = FsTheme.spacing.xs),
+            )
+        }
+    }
+}
+
+@Composable
+private fun CrashReportRow(report: CrashReportFile, confirming: Boolean, onShare: () -> Unit, onDelete: () -> Unit) {
+    val context = LocalContext.current
+    val dateFormat = remember { DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT) }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = FsTheme.focus.minTarget)
+            .padding(horizontal = FsTheme.spacing.md, vertical = FsTheme.spacing.xs),
+        horizontalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        FsRowText(
+            title = dateFormat.format(Date(report.modifiedMillis)),
+            description = stringResource(
+                R.string.settings_crash_description,
+                report.name,
+                Formatter.formatShortFileSize(context, report.sizeBytes),
+            ),
+            modifier = Modifier.weight(1f),
+        )
+        FsButton(
+            text = stringResource(R.string.settings_crash_share),
+            onClick = onShare,
+            style = FsButtonStyle.Secondary,
+            modifier = Modifier.bringIntoViewOnFocus(),
+        )
+        FsButton(
+            text = stringResource(if (confirming) R.string.settings_crash_confirm_delete else R.string.settings_crash_delete),
+            onClick = onDelete,
+            style = FsButtonStyle.Secondary,
+            modifier = Modifier.bringIntoViewOnFocus(),
+        )
+    }
+}
+
+/**
+ * Opens the share sheet for each [SettingsEffect.Share]. Only the top screen's activity calls
+ * this, so a share pressed on either screen opens one sheet there.
+ */
+@Composable
+fun SettingsEffects(effects: Flow<SettingsEffect>) {
+    val context = LocalContext.current
+    val title = stringResource(R.string.settings_crash_share_title)
+    LaunchedEffect(effects) {
+        effects.collect { effect ->
+            when (effect) {
+                is SettingsEffect.Share -> {
+                    val uri = effect.target.uri.toUri()
+                    val send = Intent(Intent.ACTION_SEND)
+                        .setType(effect.target.mimeType)
+                        .putExtra(Intent.EXTRA_STREAM, uri)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    send.clipData = ClipData.newRawUri(null, uri)
+                    try {
+                        context.startActivity(Intent.createChooser(send, title))
+                    } catch (e: ActivityNotFoundException) {
+                        Log.w(TAG, "no share sheet", e)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private const val TAG = "Settings"
