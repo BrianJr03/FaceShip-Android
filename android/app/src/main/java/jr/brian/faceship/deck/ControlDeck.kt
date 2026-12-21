@@ -3,11 +3,13 @@ package jr.brian.faceship.deck
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -34,7 +36,7 @@ import jr.brian.faceship.ui.components.NebulaBackground
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
 
-private const val IMPORT_WEIGHT = 0.6f
+private const val PLAY_WEIGHT = 1.4f
 
 /** The bottom screen's control deck wired to the shared [deck] and the home screen's [mods]. */
 @Composable
@@ -109,22 +111,27 @@ private fun DeckPlaceholder(title: String, message: String, modifier: Modifier =
     }
 }
 
-/** Import, then Play at the bottom end; Play keeps its place and size on every tab. */
+/** Import, then a wider Play at the bottom end, equal height; Play keeps its place on every tab. */
 @Composable
 private fun DeckActions(mods: ModsUiState, onModsIntent: (ModsIntent) -> Unit, modifier: Modifier = Modifier) {
-    Row(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(FsTheme.spacing.lg)) {
+    Row(
+        modifier = modifier.height(IntrinsicSize.Min),
+        horizontalArrangement = Arrangement.spacedBy(FsTheme.spacing.lg),
+    ) {
         TouchActionButton(
             text = stringResource(if (mods.importing) R.string.mods_importing else R.string.mods_import),
             onClick = { onModsIntent(ModsIntent.PickZip) },
             enabled = !mods.importing,
-            modifier = Modifier.weight(IMPORT_WEIGHT),
+            compact = true,
+            modifier = Modifier.weight(1f).fillMaxHeight(),
         )
         TouchActionButton(
             text = playLabel(mods.enabledCount),
             onClick = { onModsIntent(ModsIntent.Play) },
             enabled = mods.canPlay,
             primary = true,
-            modifier = Modifier.weight(1f),
+            compact = true,
+            modifier = Modifier.weight(PLAY_WEIGHT).fillMaxHeight(),
         )
     }
 }

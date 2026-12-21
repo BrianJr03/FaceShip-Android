@@ -50,6 +50,8 @@ data class FsFocus(
     /** Rows and cards, where a big scale would crowd neighbors. */
     val scaleRow: Float = 1.02f,
     val minTarget: Dp = 48.dp,
+    /** Minimum height of a compact bottom-screen touch button (the deck's Import and Play). */
+    val touchActionHeight: Dp = 64.dp,
     /** Warm [FsColors.focusGlow] behind the focused control: blur radius, spread and peak alpha. */
     val glowRadius: Dp = 18.dp,
     val glowSpread: Dp = 2.dp,

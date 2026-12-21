@@ -91,8 +91,9 @@ fun FsButton(
 }
 
 /**
- * The focal Play action: the largest, brightest thing on the home screen, in gold. While not
- * [enabled] it goes to plain glass with dim text and focus skips it.
+ * The focal Play action: a compact gold pill that hugs its label; gold, the focus ring and the
+ * glow make it the brightest thing on the home screen. While not [enabled] it goes to plain glass
+ * with dim text and focus skips it.
  */
 @Composable
 fun PlayButton(
@@ -111,11 +112,11 @@ fun PlayButton(
         contentColor = if (enabled) colors.onAccent else colors.textTertiary,
         enabled = enabled,
         scale = FsTheme.focus.scaleControl,
-        contentPadding = PaddingValues(horizontal = spacing.xxxl * 2, vertical = spacing.lg),
+        contentPadding = PaddingValues(horizontal = spacing.xxxl, vertical = spacing.sm),
         modifier = modifier,
         interactionSource = interactionSource,
     ) {
-        Text(text = stringResource(R.string.home_play), style = FsTheme.typography.display)
+        Text(text = stringResource(R.string.home_play), style = FsTheme.typography.title)
     }
 }
 

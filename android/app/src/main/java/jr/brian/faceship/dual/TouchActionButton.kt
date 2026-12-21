@@ -26,7 +26,8 @@ import jr.brian.faceship.ui.theme.FsTheme
 
 /**
  * A large touch target for the bottom screen. Never takes focus: the gamepad belongs to the top
- * screen. [primary] is for Play.
+ * screen. [primary] (gold) is for Play. [compact] is for a row of actions beside a panel, such as
+ * the deck's Import and Play.
  */
 @Composable
 fun TouchActionButton(
@@ -35,6 +36,7 @@ fun TouchActionButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     primary: Boolean = false,
+    compact: Boolean = false,
 ) {
     val colors = FsTheme.colors
     val shape = FsTheme.shapes.large
@@ -46,7 +48,7 @@ fun TouchActionButton(
     }
     Box(
         modifier = modifier
-            .defaultMinSize(minHeight = FsTheme.focus.minTarget * 2)
+            .defaultMinSize(minHeight = if (compact) FsTheme.focus.touchActionHeight else FsTheme.focus.minTarget * 2)
             .fsFill(fill, shape)
             .focusProperties { canFocus = false }
             .clickable(enabled = enabled, role = Role.Button, indication = ripple(), interactionSource = null, onClick = onClick)
@@ -55,7 +57,7 @@ fun TouchActionButton(
     ) {
         Text(
             text = text,
-            style = if (primary) FsTheme.typography.display else FsTheme.typography.title,
+            style = if (primary && !compact) FsTheme.typography.display else FsTheme.typography.title,
             color = content,
             textAlign = TextAlign.Center,
         )
@@ -75,6 +77,8 @@ private fun TouchActionButtonPreview() {
             TouchActionButton(stringResource(R.string.home_play), onClick = {}, primary = true, modifier = Modifier.fillMaxWidth())
             TouchActionButton(stringResource(R.string.home_play), onClick = {}, primary = true, enabled = false, modifier = Modifier.fillMaxWidth())
             TouchActionButton(stringResource(R.string.mods_import), onClick = {}, modifier = Modifier.fillMaxWidth())
+            TouchActionButton(stringResource(R.string.home_play), onClick = {}, primary = true, compact = true, modifier = Modifier.fillMaxWidth())
+            TouchActionButton(stringResource(R.string.mods_import), onClick = {}, compact = true, modifier = Modifier.fillMaxWidth())
         }
     }
 }
