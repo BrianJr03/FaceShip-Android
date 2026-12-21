@@ -46,7 +46,8 @@ copy the setup program made updates itself from its launcher (see [Updates](#upd
   spin (R5), crouch (L4) and put the camera behind Mario (L5) until they are bound to something
   else, and its right trackpad's click is A, where it points. Its trackpads tick and click
   under the thumb as Steam's do, the pointer glides on after a flick, and its grips play the
-  vibration and the Wii Remote's speaker sounds, as the remote did in your hand. With Steam
+  vibration and the Wii Remote's speaker sounds, as the remote did in your hand. Its prompts
+  are its own: A, B, X and Y, L1 to L5 and R1 to R5. With Steam
   running, its desktop mouse and keyboard controls are switched off while the game runs, and
   back on when it ends. Every action
   can be rebound, with button prompts for the pad in use. A second player can join on a second
@@ -557,7 +558,8 @@ Linux. Close Steam first (Steam > Exit): while it runs, it writes its own list o
 added to. Running it again updates the entry instead of adding another, and keeps what you set
 on it in Steam.
 
-In the game, F2 opens the settings menu (on macOS also Cmd+,): graphics, sound, controls and the
+In the game, F2 opens the settings menu (on macOS also Cmd+,; on a gamepad View, or both sticks
+held in): graphics, sound, controls and the
 game's own options, and Quit Game. Settings are kept in one file the launcher and the game share
 (on Windows in `%APPDATA%\sb4-recomp`).
 

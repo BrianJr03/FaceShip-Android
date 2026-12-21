@@ -2130,7 +2130,7 @@ impl Pages<'_> {
             |v| format!("{:.0}%", v * 100.0),
             rumble,
         );
-        page::switch_row(ui, cx, rows, "Wii Remote sounds from the controller", "pad_speaker", &mut self.settings.input.pad_speaker);
+        page::switch_row(ui, cx, rows, "Wii Remote speaker", "pad_speaker", &mut self.settings.input.pad_speaker);
         rows.note(
             ui,
             cx,

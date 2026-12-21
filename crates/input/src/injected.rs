@@ -41,6 +41,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 static FOCUSED: AtomicBool = AtomicBool::new(false);
 /// A Steam Controller is open.
 static STEAM_PAD: AtomicBool = AtomicBool::new(false);
+/// A window of the game has been shown (it tells its focus): the launcher, which reads the pads
+/// too but tells none, leaves Steam's layout alone, as nothing at its end would give it back.
+static GAME: AtomicBool = AtomicBool::new(false);
 /// Steam was told to use the game layout, and not yet told to go back.
 static FORCED: AtomicBool = AtomicBool::new(false);
 static STARTED: Once = Once::new();
@@ -58,6 +61,7 @@ const LOOK: Duration = Duration::from_millis(100);
 /// The game's window came to the front or went behind another.
 pub(crate) fn set_focused(focused: bool) {
     FOCUSED.store(focused, Ordering::Relaxed);
+    GAME.store(true, Ordering::Relaxed);
     start_if_needed();
 }
 
@@ -79,9 +83,9 @@ fn holding_back() -> bool {
 }
 
 /// The hooks and the layout's thread start the first time they are needed, and stay (doing
-/// nothing while they are not): a program that never opens a Steam Controller has none.
+/// nothing while they are not): only in the game, with a Steam Controller.
 fn start_if_needed() {
-    if !STEAM_PAD.load(Ordering::Relaxed) {
+    if !(GAME.load(Ordering::Relaxed) && STEAM_PAD.load(Ordering::Relaxed)) {
         return;
     }
     STARTED.call_once(|| {

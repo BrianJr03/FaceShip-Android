@@ -67,6 +67,7 @@ fn main() {
             ("xbox", Prompts::Gamepad(PadKind::Xbox)),
             ("playstation", Prompts::Gamepad(PadKind::PlayStation)),
             ("switch", Prompts::Gamepad(PadKind::Switch)),
+            ("steam", Prompts::Gamepad(PadKind::Steam)),
             ("keyboard", Prompts::KeyboardMouse),
             ("vr", Prompts::Vr(VrPad::Touch)),
         ];

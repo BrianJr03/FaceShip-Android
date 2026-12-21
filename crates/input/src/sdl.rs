@@ -966,6 +966,7 @@ impl Reader {
             let kind = match sdl_kind {
                 kind::PS3..=kind::PS5 => PadKind::PlayStation,
                 kind::SWITCH_PRO..=kind::SWITCH_JOYCON_PAIR => PadKind::Switch,
+                kind::STEAM => PadKind::Steam,
                 _ => PadKind::detect(Some(unsafe { (api.get_gamepad_vendor)(pad) }), &name),
             };
             let sensor = |kinds: [c_int; 3]| {

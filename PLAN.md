@@ -6047,7 +6047,13 @@ and for a second player a remote alone on channel 1 (see *Co-Star Mode*).
     registry, alive), so a link never starts it. While the window is in front, low-level hooks
     also swallow injected mouse and keyboard input (Steam's is all injected, `LLMHF_INJECTED`;
     a real mouse's never), for the moment before the layout changes. Tried by hand beside Steam,
-    on the cable and through the puck (Dec 2026): no double input, no keyboard on X.
+    on the cable and through the puck (Dec 2026): no double input, no keyboard on X. Only the
+    game does this, once its window has been shown: the launcher reads the pads too, but no
+    end of it would give Steam its desktop layout back.
+  - *Prompts* (`PadKind::Steam`, the prompt style "Steam Controller"): SDL's Steam type, the
+    Steam Controller's and the Deck's, has its own labels (A, B, X, Y; L1, R1, L2, R2, L3, R3;
+    View, Menu, Steam), drawn in the prompts' own style as the others are: the letters in the
+    game's grey on its pale buttons, as the pads' are monochrome.
 - **Motion and touchpad** (`crates/input/src/motion.rs`, `sdl.rs`; the Controls page's "Motion
   and touchpad"): a PlayStation or Switch pad's motion sensors and touchpad do what the Wii
   Remote's did. They are read through SDL 3, loaded at run time from `SDL3.dll` beside the
@@ -6427,12 +6433,16 @@ bindings.rs`). What changed from the first layouts, with the reason:
 | Camera left, right (D-pad) | Z, X | D-pad |
 | Look around, camera back (D-pad up, down) | R, F | D-pad |
 | Pause (+) | Esc | Menu / Options |
-| Minus | Tab | View / Create |
+| Minus | Tab | not bound (View / Create opens the port's menu) |
 | 1, 2 | 1, 2 | not bound (the left stick's click is fast-forward, held) |
 | Pointer | the mouse | Right stick; its click re-centres |
 
 - **Pause on Esc** (was Enter): where a PC player looks for it. F2, F3 and Alt+F4 are the
   port's own and no default uses them.
+- **View opens the port's menu** (settings version 6; was −): − pauses as + does, so View and
+  Menu were two pause buttons, and the menu took both sticks held in. View, while nothing is
+  bound to it, now opens and closes the menu at once; a version 5 file's − on View, the old
+  default, is taken off it, and a − put elsewhere stays.
 - **The camera on Z, X, R, F** (was the arrow keys): the right hand is on the mouse, which
   points, so the camera has to be under the left one, beside WASD and C.
 - **The arrow keys move, Enter is A, Backspace is B** (alternates): the game's menus and the

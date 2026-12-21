@@ -1,8 +1,9 @@
 //! The settings menu inside the game: the launcher's own settings screen, drawn with the
 //! launcher's look (the game's fonts, logo, window frames and pictures, through `sb4_look`)
 //! over the darkened game, and worked while playing with the keyboard, the mouse, a gamepad or
-//! the headset's controllers. F2 opens and closes it, as does holding both sticks pressed for
-//! a moment. While it is open the game hears nothing.
+//! the headset's controllers. F2 opens and closes it, as do a gamepad's View (while bound to
+//! nothing) and holding both sticks pressed for a moment. While it is open the game hears
+//! nothing.
 //!
 //! In a normal game it has the launcher's Display, Graphics, Audio, Controls and Game pages. The
 //! VR page is offered only while the game is played in a headset, where the menu opens on it.
@@ -388,6 +389,8 @@ pub struct SettingsMenu {
     /// Since when both sticks have been held, and whether that hold has opened or closed the
     /// menu already.
     chord: Option<(Instant, bool)>,
+    /// A gamepad's View was held when last looked at: it opens or closes the menu once a press.
+    menu_held: bool,
     ctx: egui::Context,
     look: Look,
     start: Instant,
@@ -422,6 +425,7 @@ impl SettingsMenu {
             last: Nav::default(),
             repeat: None,
             chord: None,
+            menu_held: false,
             ctx: ctx.clone(),
             look: Look::Failed,
             start: Instant::now(),
@@ -671,6 +675,11 @@ impl SettingsMenu {
         } else {
             self.chord = None;
         }
+        // A gamepad's View, bound to nothing: open or close at once, once per press.
+        if nav.menu && !self.menu_held {
+            self.toggle(world.current);
+        }
+        self.menu_held = nav.menu;
         // Popped up since the last look, however it was opened (the F2 key, both sticks held
         // on a gamepad or a headset's controllers, or asked for while its look was still
         // being read): the game's own sound for its pause menu appearing.
@@ -1084,7 +1093,7 @@ mod tests {
         press(menu, Nav::default(), at, current);
     }
 
-    const NONE: Nav = Nav { up: false, down: false, left: false, right: false, accept: false, back: false, both_sticks: false };
+    const NONE: Nav = Nav { up: false, down: false, left: false, right: false, accept: false, back: false, both_sticks: false, menu: false };
     const UP: Nav = Nav { up: true, ..NONE };
     const DOWN: Nav = Nav { down: true, ..NONE };
     const LEFT: Nav = Nav { left: true, ..NONE };
@@ -1544,12 +1553,12 @@ mod tests {
         assert!(menu.screen.popup.is_some(), "the fourth row is the output device");
     }
 
-    /// The Controls page's row of the first binding: after the prompt style, vibration and its
-    /// strength, the real Wii Remote's switch, its sensor bar and its pointer speed, the second
+    /// The Controls page's row of the first binding: after the prompt style, vibration, its
+    /// strength and the Wii Remote's speaker on the pad, the real Wii Remote's switch, its sensor bar and its pointer speed, the second
     /// player, the pointer's source, and the pointer speed, two dead zones, the inverted pointer
     /// and the trigger threshold, and pointing by turning, its speed, the touchpad, the shake and
     /// the tilt.
-    const FIRST_BINDING: usize = 18;
+    const FIRST_BINDING: usize = 19;
 
     #[test]
     fn a_binding_is_taken_from_the_keyboard_and_from_the_gamepad() {
@@ -1723,6 +1732,23 @@ mod tests {
         let update = menu.update(sticks, at, &world(&current));
         assert!(!menu.is_open(), "held again, it closes");
         assert!(update.frame.is_some_and(|f| f.page.is_none()), "the renderer is told to hide it");
+    }
+
+    #[test]
+    fn a_gamepads_view_opens_and_closes_it_at_once_once_a_press() {
+        let mut menu = menu(false, "view");
+        let current = Settings::default();
+        let mut at = Instant::now();
+        let view = Nav { menu: true, ..Default::default() };
+        menu.update(view, at, &world(&current));
+        assert!(menu.is_open(), "at once, not held");
+        at += Duration::from_millis(1500);
+        menu.update(view, at, &world(&current));
+        assert!(menu.is_open(), "once per press");
+        menu.update(Nav::default(), at, &world(&current));
+        at += Duration::from_millis(20);
+        menu.update(view, at, &world(&current));
+        assert!(!menu.is_open(), "pressed again, it closes");
     }
 
     #[test]

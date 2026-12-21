@@ -119,6 +119,9 @@ pub struct Nav {
     pub accept: bool,
     pub back: bool,
     pub both_sticks: bool,
+    /// A gamepad's View (Select), while nothing is bound to it: opens and closes the settings
+    /// menu at once, where both sticks must be held.
+    pub menu: bool,
 }
 
 impl Nav {
@@ -132,6 +135,7 @@ impl Nav {
             accept: self.accept || other.accept,
             back: self.back || other.back,
             both_sticks: self.both_sticks || other.both_sticks,
+            menu: self.menu || other.menu,
         }
     }
 
@@ -1273,6 +1277,7 @@ impl Host {
             accept: key(Key::Enter) || key(Key::NumpadEnter) || key(Key::Space),
             back: key(Key::Escape) || key(Key::Backspace),
             both_sticks: false,
+            menu: false,
         };
         if let Some(pad) = self.read_pad(false) {
             let stick = deadzone([pad.axis(PadAxis::LeftStickX), pad.axis(PadAxis::LeftStickY)], self.settings.stick_deadzone);
@@ -1284,6 +1289,7 @@ impl Host {
                 accept: pad.button(PadButton::South),
                 back: pad.button(PadButton::East),
                 both_sticks: pad.button(PadButton::LeftThumb) && pad.button(PadButton::RightThumb),
+                menu: pad.button(PadButton::Select) && !self.bound(GamepadBind::Button(PadButton::Select)),
             });
         }
         // A real Wii Remote works the menus as it does the console's: its + Control Pad (and
@@ -1302,6 +1308,7 @@ impl Host {
                 accept: held(button::A),
                 back: held(button::B),
                 both_sticks: held(button::HOME),
+                menu: false,
             });
         }
         nav

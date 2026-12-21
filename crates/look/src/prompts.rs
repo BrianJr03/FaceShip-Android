@@ -965,7 +965,7 @@ impl Art {
         let ink = face_color(kind, button).unwrap_or(self.ink);
         let label = button.label_for(kind);
         match (kind, button) {
-            (PadKind::Xbox | PadKind::Switch, B::South | B::East | B::West | B::North) => self.on_round(|art, to, center, cap| {
+            (PadKind::Xbox | PadKind::Switch | PadKind::Steam, B::South | B::East | B::West | B::North) => self.on_round(|art, to, center, cap| {
                 art.letters.write(to, label, center, cap, cap * 1.3, ink);
             }),
             (PadKind::PlayStation, B::South | B::East | B::West | B::North) => self.on_round(|art, to, center, cap| {
@@ -1012,8 +1012,8 @@ impl Art {
                 let text = match (kind, button) {
                     (PadKind::Xbox | PadKind::Switch, B::LeftThumb) => "LS",
                     (PadKind::Xbox | PadKind::Switch, _) => "RS",
-                    (PadKind::PlayStation, B::LeftThumb) => "L3",
-                    (PadKind::PlayStation, _) => "R3",
+                    (PadKind::PlayStation | PadKind::Steam, B::LeftThumb) => "L3",
+                    (PadKind::PlayStation | PadKind::Steam, _) => "R3",
                 };
                 self.on_round(|art, to, center, cap| {
                     art.letters.write(to, text, center, cap * 0.74, cap * 1.5, art.ink);
@@ -1036,7 +1036,7 @@ impl Art {
                         }
                     }
                     // View: two windows, one over the other.
-                    (PadKind::Xbox, _) => {
+                    (PadKind::Xbox | PadKind::Steam, _) => {
                         let side = cap * 0.3;
                         to.stroke(art.ink, w, |p| rounded_box(p, (center.0 + side * 0.4, center.1 + side * 0.4), (side, side * 0.8), w * 0.3));
                         to.fill(WHITE, |p| rounded_box(p, (center.0 - side * 0.4, center.1 - side * 0.4), (side + w * 0.5, side * 0.8 + w * 0.5), w * 0.3));
@@ -1058,6 +1058,7 @@ impl Art {
                 let text = match kind {
                     PadKind::PlayStation => "PS",
                     PadKind::Switch => "H",
+                    PadKind::Steam => "S",
                     PadKind::Xbox => "G",
                 };
                 art.letters.write(to, text, center, cap * if text.len() > 1 { 0.74 } else { 1.0 }, cap * 1.5, art.ink);
@@ -1368,6 +1369,7 @@ pub fn sheet(art: &Art, input: &InputSettings) -> Bitmap {
         Prompts::Gamepad(PadKind::Xbox),
         Prompts::Gamepad(PadKind::PlayStation),
         Prompts::Gamepad(PadKind::Switch),
+        Prompts::Gamepad(PadKind::Steam),
         Prompts::KeyboardMouse,
     ];
     styles.extend(VrPad::ALL.map(Prompts::Vr));
@@ -1390,7 +1392,7 @@ pub fn sheet(art: &Art, input: &InputSettings) -> Bitmap {
         }
     }
     let mut extra: Vec<Symbol> = Vec::new();
-    for kind in [PadKind::Xbox, PadKind::PlayStation, PadKind::Switch] {
+    for kind in [PadKind::Xbox, PadKind::PlayStation, PadKind::Switch, PadKind::Steam] {
         extra.extend(PadButton::ALL.iter().map(|&b| Symbol::Pad(kind, GamepadBind::Button(b))));
         extra.push(Symbol::Pad(kind, GamepadBind::Axis(PadAxis::RightStickX, AxisDirection::Positive)));
         extra.push(Symbol::PadItself(kind));
@@ -1705,7 +1707,7 @@ mod tests {
             let art = test_art(hd);
             assert_eq!(art.scale(), if hd { 4 } else { 1 });
             let mut symbols: Vec<Symbol> = vec![Symbol::Stick(true), Symbol::Stick(false), Symbol::Dpad, Symbol::KeyboardItself, Symbol::Unbound];
-            for kind in [PadKind::Xbox, PadKind::PlayStation, PadKind::Switch] {
+            for kind in [PadKind::Xbox, PadKind::PlayStation, PadKind::Switch, PadKind::Steam] {
                 symbols.push(Symbol::PadItself(kind));
                 symbols.extend(PadButton::ALL.iter().map(|&b| Symbol::Pad(kind, GamepadBind::Button(b))));
                 symbols.extend(PadAxis::ALL.iter().map(|&a| Symbol::Pad(kind, GamepadBind::Axis(a, AxisDirection::Positive))));
