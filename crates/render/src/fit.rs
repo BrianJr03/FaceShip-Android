@@ -37,8 +37,11 @@ const MOST_WAIT: Duration = Duration::from_secs(64);
 const LIGHTER: f32 = 0.88;
 const LIGHTER_AFTER: Duration = Duration::from_millis(1500);
 /// Not tried where the pictures would take more than this many times the time there is, more
-/// than a lowered clock makes of them.
+/// than a lowered clock makes of them…
 const NO_USE: f32 = 2.2;
+/// …nor, where the card has little time to spare now and its clock is up, more than this.
+const BUSY: f32 = 0.8;
+const NO_USE_BUSY: f32 = 1.02;
 
 /// The count, and what it goes by.
 #[derive(Debug)]
@@ -107,7 +110,7 @@ impl UnderLoad {
                 // (What did not hold was of another view: nothing is waited for.)
                 (self.more_from, self.wait) = (None, Duration::ZERO);
             }
-            if self.more_from.is_none_or(|from| now >= from) && takes(self.shown + 1) < NO_USE * period {
+            if self.more_from.is_none_or(|from| now >= from) && takes(self.shown + 1) < if load > BUSY { NO_USE_BUSY } else { NO_USE } * period {
                 (self.shown, self.added_at, self.given_up_at) = (self.shown + 1, Some(now), None);
             }
         }
@@ -145,9 +148,10 @@ mod tests {
     fn what_fits_under_load_is_shown_though_it_seems_not_to_with_the_clock_down() {
         let (start, mut count) = (Instant::now(), UnderLoad::default());
         assert!(play(&mut count, start, 0, 10, 8.0, 1.4).iter().all(|&n| n == 3));
-        // (A view that takes 14.8 ms a traced picture: one fits, and two are tried for moments.)
+        // (A view that takes 14.8 ms a traced picture: one fits, and with the clock up as it is, two
+        // are seen not to.)
         let heavy = play(&mut count, start, 10, 10, 14.8, 1.6);
-        assert!(heavy[150..].iter().filter(|&&n| n == 1).count() > 360, "{heavy:?}");
+        assert!(heavy[150..].iter().all(|&n| n == 1), "{heavy:?}");
         // Lighter again: three are back in two seconds.
         let light = play(&mut count, start, 20, 10, 8.0, 1.4);
         assert!(light[120..].iter().all(|&n| n == 3), "{:?}", light.iter().position(|&n| n == 3));
