@@ -7,11 +7,9 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
@@ -67,15 +65,12 @@ fun NebulaBackground(
     ) {
         Starfield(modifier = Modifier.matchParentSize())
         if (planet) {
-            // The box's empty margins slide past the insets, so the drawing sits as high and far
-            // out as it can while the sphere stays below the status bar and clear of the content.
-            PlanetMark(
+            // The ship drawn from the player's game files, or the planet where there is none.
+            HeroMark(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.End))
-                    .padding(top = FsTheme.spacing.sm, end = FsTheme.spacing.sm)
-                    .offset(x = sky.planetLarge * PLANET_MARGIN_SIDE, y = -sky.planetLarge * PLANET_MARGIN_TOP)
-                    .size(sky.planetLarge),
+                    .padding(top = FsTheme.spacing.sm, end = FsTheme.spacing.sm),
             )
         }
         CompositionLocalProvider(LocalContentColor provides colors.textPrimary) {
