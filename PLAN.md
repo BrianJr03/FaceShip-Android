@@ -2679,8 +2679,28 @@ With no upscaler the default picture is drawn as before.
   pipeline made ahead of time for the blends that add by alpha, too (`has_motion_pass`).
 - **FSR's version**: FidelityFX takes the newest upscaler the card can run unless asked for
   another, which on recent Radeons is FSR 4, a network: 3.9 ms a picture on an RX 7900 XT (the game
-  fell from 663 to 178 frames a second). It is asked for 3.1 by name (`Ffx::versions`;
-  `SB4_FSR=<start of a version>` asks for another, `SB4_FSR_SET=<key>=<value>,...` sets its settings).
+  fell from 663 to 178 frames a second). `Upscaler::Fsr` asks for 3.1 by name (`Ffx::versions`) and
+  `Upscaler::Fsr4` for 4.x (see *FSR 4* below); `SB4_FSR=<start of a version>` asks for another whatever the
+  setting says, `SB4_FSR_SET=<key>=<value>,...` sets its settings.
+- **FSR 4** (`upscaler = "fsr4"`, "AMD FSR 4" in the lists; FSR 4.1.2 of FidelityFX SDK 2.4.0, Vulkan, Windows):
+  the same kit as FSR 3.1, nothing more to fetch. It was never offered because FidelityFX tells which
+  upscalers there are by the device it is asked about, and `QueryVersions.device` was left empty: the answer
+  had 3.1.6 and 2.3.4 and no 4.1.2 (`[render] FSR: FidelityFX has 4.1.2, 3.1.6, 2.3.4` in the log with the device; Linux's library, SDK
+  1.1.4, takes none and has one version). AMD names the Radeon RX 6000 series and newer; here it ran on an RX 7900 XT and on nothing else
+  (no other Radeon, and no Intel or NVIDIA card, where it is the fall back below). The launcher offers it with AMD's kit
+  and a Radeon RX 6000 or newer in the card names (`settings::may_run_fsr4`: of the processors' own graphics only those
+  AMD names, 880M, 890M and 8040S to 8060S, and not the RX 500 and 5000); the game's menu says the same by the names Vulkan gives. Where the card or its driver
+  has none, or the system (not Windows), the kit's FSR 3.1 runs: the log says "FSR 4 was asked for, and this graphics card or its driver has none"
+  and the page puts `FSR4_CARD_NOTE` under the row (`Renderer::lacks_fsr4`, `SettingsMenu::fsr4_falls_back`); with no kit at all the game's own
+  FSR 3.1 passes run (and `FSR4_MISSING_NOTE`). Chosen and not offered, FSR 4 stays what the file says, the row's list keeps it so that it can be put
+  back to Off, and the rows under it are FSR 3.1's (`Kits::stands_in`: render resolution list, no MSAA, sharpening, FSR 3 frame generation),
+  never "kit not fetched". `SB4_FSR=3.1` with `upscaler = "fsr4"` makes the fall back happen on a Radeon. The counter says "FSR 4  2283x898 to 3424x1346".
+  What it costs (3424x1346 window, RX 7900 XT, card to itself, `SB4_UPSCALE_TIMER`, median of the card's time for the upscaler, Big Tree Galaxy, path
+  tracing on, one run each, 20 December): Native 3.43 ms, Quality 3.26, Performance 2.96, Ultra performance 3.11, against FSR 3.1's 0.51 at Quality (2.7 ms more).
+  It hardly follows the size drawn (1142x449 to 3424x1346 all between 3.0 and 3.5 ms), so the smaller steps save the tracer's time and
+  not the upscaler's. It is
+  the anti-aliasing, as FSR 3.1 is, and goes with FSR 3 frame generation. The kit's stamp text (`crates/kits`) still says
+  "FSR 3.1 upscaling and FSR 3 frame generation": it is compared word for word, and changing it would have every player fetch the 73 MB again.
 - **What FSR 4 is given, and its noise (20 December, evening)**. Checked against AMD's guide for SDK 2.4.0
   (`ffx.rs`, `upscale.rs`), item by item:
   - *Colour*: SDR is the console's gamma-coded picture, told as sRGB (`ENABLE_NON_LINEAR_COLORSPACE` at creation,

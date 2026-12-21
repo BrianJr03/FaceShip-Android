@@ -329,7 +329,7 @@ pub const FSR_OWN_NOTE_MAC: &str = "FSR here is the game's own version of AMD's 
 pub const FSR_CARD_NOTE: &str = "This graphics card cannot run the game's own FSR (it cannot write 16-bit images from compute shaders): drawn without it.";
 
 /// Under the Upscaler row while FSR 4 is chosen and can run: what it is, and what it takes.
-pub const FSR4_NOTE: &str = "FSR 4 is a neural network: finer and steadier than FSR 3.1, and several times the work for the graphics card. Radeon RX 6000 and newer.";
+pub const FSR4_NOTE: &str = "FSR 4 is AMD's neural network upscaler: several times the work of FSR 3.1 for the graphics card. Radeon RX 6000 and newer.";
 /// The same where the card or its driver turned out to have no FSR 4.
 pub const FSR4_CARD_NOTE: &str = "This graphics card or its driver has no FSR 4 (it needs a Radeon RX 6000 or newer): FSR 3.1 runs in its place.";
 /// The same where AMD's program is not there, or no Radeon is.
@@ -348,15 +348,18 @@ pub fn upscaler_missing_note(upscaler: Upscaler) -> &'static str {
     }
 }
 
-/// A graphics card by this name may run FSR 4: AMD says a Radeon RX 6000 or newer (or a Radeon PRO W6000 or newer).
-/// The processors' own graphics ("AMD Radeon(TM) Graphics") and older Radeons are not among them; the card's driver
-/// has the last word, which FidelityFX gives once the game runs.
+/// A graphics card by this name may run FSR 4: AMD says a Radeon RX 6000 or newer (or a Radeon PRO W6000 or newer), and of
+/// the processors' own graphics the newest (Radeon 880M and 890M, 8040S to 8060S, by a smaller network). The others
+/// ("AMD Radeon(TM) Graphics") and older Radeons are not among them; the card's driver has the last word, which
+/// FidelityFX gives once the game runs.
 pub fn may_run_fsr4(gpu: &str) -> bool {
     let after = |marker: &str| {
         let lower = gpu.to_ascii_lowercase();
         lower.find(marker).and_then(|at| lower[at + marker.len()..].chars().next()).and_then(|c| c.to_digit(10))
     };
-    [" rx ", " pro w"].iter().any(|marker| after(marker).is_some_and(|first| first >= 6)) && gpu.to_ascii_lowercase().contains("radeon")
+    let named = |names: &[&str]| names.iter().any(|name| gpu.to_ascii_lowercase().contains(name));
+    let card = [" rx ", " pro w"].iter().any(|marker| after(marker).is_some_and(|first| first >= 6));
+    named(&["radeon"]) && (card || named(&["880m", "890m", "8040s", "8050s", "8060s"]))
 }
 
 impl Kits {
@@ -3338,6 +3341,7 @@ mod tests {
         assert!(!none.stands_in(Upscaler::Fsr) && !none.stands_in(Upscaler::Xess) && !none.upscales(Upscaler::Off));
         assert!(!may_run_fsr4("NVIDIA GeForce RTX 5090") && !may_run_fsr4("AMD Radeon(TM) Graphics") && !may_run_fsr4("AMD Radeon RX 580"));
         assert!(may_run_fsr4("AMD Radeon RX 7900 XT") && may_run_fsr4("AMD Radeon RX 6600") && may_run_fsr4("AMD Radeon RX 9070 XT") && may_run_fsr4("AMD Radeon PRO W7800"));
+        assert!(may_run_fsr4("AMD Radeon(TM) 890M Graphics") && may_run_fsr4("AMD Radeon(TM) 8060S Graphics") && !may_run_fsr4("AMD Radeon 780M Graphics"));
     }
 
     /// FSR 4 chosen where only FSR 3.1 runs: the frame generation row is FSR's, not "its kit is not there".

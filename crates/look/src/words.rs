@@ -192,9 +192,9 @@ pub const WORDS: &[(&str, &str, &str)] = &[
         "Aquí, FSR es la versión propia del juego del escalador de AMD (código de AMD, licencia MIT): nada que descargar. En un Mac, Apple MetalFX es mucho más rápido.",
     ),
     (
-        "FSR 4 is a neural network: finer and steadier than FSR 3.1, and several times the work for the graphics card. Radeon RX 6000 and newer.",
-        "FSR 4 est un réseau de neurones : plus fin et plus stable que FSR 3.1, et plusieurs fois plus de travail pour la carte graphique. Radeon RX 6000 et plus récentes.",
-        "FSR 4 es una red neuronal: más fino y más estable que FSR 3.1, y varias veces más trabajo para la tarjeta gráfica. Radeon RX 6000 y posteriores.",
+        "FSR 4 is AMD's neural network upscaler: several times the work of FSR 3.1 for the graphics card. Radeon RX 6000 and newer.",
+        "FSR 4 est le réseau de neurones d'AMD : plusieurs fois le travail de FSR 3.1 pour la carte graphique. Radeon RX 6000 et plus récentes.",
+        "FSR 4 es la red neuronal de AMD: varias veces el trabajo de FSR 3.1 para la tarjeta gráfica. Radeon RX 6000 y posteriores.",
     ),
     (
         "This graphics card or its driver has no FSR 4 (it needs a Radeon RX 6000 or newer): FSR 3.1 runs in its place.",
