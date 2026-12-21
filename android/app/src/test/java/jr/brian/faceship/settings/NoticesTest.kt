@@ -34,7 +34,7 @@ class NoticesTest {
 
         assertEquals(lines.size, entries.size)
         val names = entries.map { it.name }.toSet()
-        for (name in listOf("FaceShip Android", "SDL", "libadrenotools", "liblinkernsbypass", "libarchive", "Nunito")) {
+        for (name in listOf("FaceShip Android", "SDL", "HIDAPI (in SDL)", "yuv2rgb (in SDL)", "libadrenotools", "libarchive", "Nunito")) {
             assertTrue("$name is missing", name in names)
         }
         assertTrue(entries.any { it.kind == NoticeKind.Rust })

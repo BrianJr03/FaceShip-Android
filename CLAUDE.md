@@ -13,6 +13,7 @@ Fork of tangerineturtle1/FaceShip (GPL-3.0-or-later): a Rust static recompilatio
 - `game/app/src/android.rs`: `SDL_main`, Android args (`--android-home`, `--android-env KEY=VALUE`).
 - `crates/render/src/entry_split.rs`, `gpu.rs`: Adreno workarounds, libadrenotools driver loading, rotated-panel swapchain.
 - `android/`: Gradle app (`jr.brian.faceship`), `fetch-sdl.sh`, `build-game.sh`, `build-adrenotools.sh`, `build-turnip.sh`, `build-libarchive.sh` (pinned libarchive for rar mods, linked into `android/front`; `host` builds it for `cargo test`), `make-icon.sh`.
+- `android/make-notices.sh` (with `scripts/notices.py`, `scripts/license-texts/`): writes the in-app open source licenses to `app/src/main/assets/licenses` from the pinned sources (SDL and the parts built into it, libadrenotools, libarchive, `android/front`'s crates, the release classpath). Run it after the native builds whenever a dependency changes and commit the output; CI runs it before `assembleRelease`.
 - `android/front/src/theme_art.rs` (paths from `crates/look/src/assets.rs`) and the app's `themeart/`: the Galaxy theme's pictures, read from `extracted/` at run time and cached only in the app's `noBackupFilesDir/theme-art/v1`.
 - On the device: `Android/data/jr.brian.faceship/files/` holds `extracted/`, `nand/`, `hd/pack`, `driver/` (AdrenoTools package), `sb4-recomp/` (settings, mods, crashes) and `game.log`.
 

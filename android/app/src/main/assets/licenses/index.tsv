@@ -1,5 +1,11 @@
 app	FaceShip Android		GPL-3.0-or-later	faceship-GPL-3.0.txt
 native	SDL	3.4.22	Zlib	sdl-LICENSE.txt
+native	HIDAPI (in SDL)	3.4.22	BSD-3-Clause OR HIDAPI	sdl-hidapi.txt
+native	yuv2rgb (in SDL)	3.4.22	BSD-3-Clause	sdl-yuv2rgb.txt
+native	fdlibm (in SDL)	3.4.22	SunPro	sdl-fdlibm.txt
+native	stb_image (in SDL)	3.4.22	MIT OR Unlicense	sdl-stb_image.txt
+native	miniz (in SDL)	3.4.22	Unlicense	sdl-miniz.txt
+native	Khronos EGL, OpenGL ES and Vulkan headers (in SDL)	3.4.22	Apache-2.0 AND MIT	sdl-khronos.txt
 native	libadrenotools	8fae8ce254df	BSD-2-Clause	libadrenotools-LICENSE.txt
 native	liblinkernsbypass		BSD-2-Clause	libadrenotools-LICENSE.txt
 native	libarchive	3.8.11	BSD-2-Clause	libarchive-COPYING.txt

@@ -15,6 +15,9 @@ import sys
 ANDROID_TARGET = "aarch64-linux-android"
 LICENSE_FILE = re.compile(r"^(licen[cs]e|copying|notice|copyright|unlicense)", re.IGNORECASE)
 
+# Khronos headers SDL builds against on Android; their license comments go in one notice.
+KHRONOS_HEADERS = ("KHR/khrplatform.h", "EGL/egl.h", "GLES2/gl2.h", "vulkan/vulkan_core.h")
+
 # Maven groups (or group:artifact) in the release runtime classpath, all published under
 # Apache-2.0 (their POMs say so). One not listed here fails the script, so a new library's
 # license gets looked at before it ships.
@@ -84,6 +87,50 @@ class Notices:
                 if any("\t" in field or "\n" in field for field in row):
                     sys.exit(f"tab or newline in {row}")
                 f.write("\t".join(row) + "\n")
+
+
+def comment_around(path, marker=None):
+    """The /* ... */ comment holding [marker], or the file's first comment."""
+    text = read(path)
+    at = text.index(marker) if marker else text.index("/*")
+    start = text.rindex("/*", 0, at + 2)
+    return text[start : text.index("*/", at) + 2]
+
+
+def sdl_notices(notices, android, apache):
+    """SDL and the code from others built into libSDL3.so for Android, from its pinned source."""
+    version = script_var(os.path.join(android, "fetch-sdl.sh"), "VERSION")
+    src = os.path.join(android, "app", "libs", "sdl-src")
+
+    def path(*parts):
+        return os.path.join(src, *parts)
+
+    notices.add("native", "SDL", version, "Zlib", read(path("LICENSE.txt")), "sdl-LICENSE.txt")
+    hidapi = "\n".join(
+        f"--- {name} ---\n\n{read(path('src', 'hidapi', name)).strip()}\n"
+        for name in ("LICENSE.txt", "LICENSE-bsd.txt", "LICENSE-orig.txt")
+    )
+    notices.add("native", "HIDAPI (in SDL)", version, "BSD-3-Clause OR HIDAPI", hidapi, "sdl-hidapi.txt")
+    yuv2rgb = read(path("src", "video", "yuv2rgb", "LICENSE"))
+    notices.add("native", "yuv2rgb (in SDL)", version, "BSD-3-Clause", yuv2rgb, "sdl-yuv2rgb.txt")
+    fdlibm = comment_around(path("src", "libm", "math_private.h"))
+    notices.add("native", "fdlibm (in SDL)", version, "SunPro", fdlibm, "sdl-fdlibm.txt")
+    stb = comment_around(path("src", "video", "stb_image.h"), "This software is available under 2 licenses")
+    notices.add("native", "stb_image (in SDL)", version, "MIT OR Unlicense", stb, "sdl-stb_image.txt")
+    miniz = comment_around(path("src", "video", "miniz.h"), "This is free and unencumbered software")
+    notices.add("native", "miniz (in SDL)", version, "Unlicense", miniz, "sdl-miniz.txt")
+    khronos = "\n\n".join(
+        f"--- {header} ---\n\n{comment_around(path('src', 'video', 'khronos', *header.split('/')))}"
+        for header in KHRONOS_HEADERS
+    )
+    notices.add(
+        "native",
+        "Khronos EGL, OpenGL ES and Vulkan headers (in SDL)",
+        version,
+        "Apache-2.0 AND MIT",
+        f"{khronos}\n\n--- Apache-2.0 ---\n\n{apache.strip()}\n",
+        "sdl-khronos.txt",
+    )
 
 
 def shipped_crates(front):
@@ -165,14 +212,7 @@ def main():
         "app",
         "FaceShip Android", "", "GPL-3.0-or-later", read(os.path.join(android, "..", "LICENSE")), "faceship-GPL-3.0.txt"
     )
-    notices.add(
-        "native",
-        "SDL",
-        script_var(os.path.join(android, "fetch-sdl.sh"), "VERSION"),
-        "Zlib",
-        read(os.path.join(android, "app", "libs", "SDL-LICENSE.txt")),
-        "sdl-LICENSE.txt",
-    )
+    sdl_notices(notices, android, read(os.path.join(args.texts, "apache-2.0.txt")))
     adrenotools = os.path.join(android, "adrenotools", "libadrenotools")
     commit = script_var(os.path.join(android, "build-adrenotools.sh"), "COMMIT")[:12]
     notices.add("native", "libadrenotools", commit, "BSD-2-Clause", read(os.path.join(adrenotools, "LICENSE")), "libadrenotools-LICENSE.txt")
