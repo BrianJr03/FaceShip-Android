@@ -1050,6 +1050,8 @@ pub enum Upscaler {
     /// some versions had, which FSR took the place of.)
     #[serde(alias = "temporal")]
     Fsr,
+    /// AMD FSR 4: the same kit's network, on a Radeon RX 6000 or newer (3.1 on any other card).
+    Fsr4,
     /// Intel Xe Super Sampling.
     Xess,
     /// NVIDIA Deep Learning Super Sampling, through NVIDIA Streamline (an NVIDIA RTX card).
@@ -1064,12 +1066,13 @@ pub enum Upscaler {
 }
 
 impl Upscaler {
-    pub const ALL: [Self; 5] = [Self::Off, Self::Fsr, Self::Xess, Self::Dlss, Self::MetalFx];
+    pub const ALL: [Self; 6] = [Self::Off, Self::Fsr, Self::Fsr4, Self::Xess, Self::Dlss, Self::MetalFx];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Off => "Off",
             Self::Fsr => "AMD FSR 3.1",
+            Self::Fsr4 => "AMD FSR 4",
             Self::Xess => "Intel XeSS",
             Self::Dlss => "NVIDIA DLSS",
             Self::MetalFx => "Apple MetalFX",
@@ -1081,7 +1084,7 @@ impl Upscaler {
     pub fn kit(self) -> Option<&'static str> {
         match self {
             Self::Off | Self::MetalFx => None,
-            Self::Fsr => Some("fsr"),
+            Self::Fsr | Self::Fsr4 => Some("fsr"),
             Self::Xess => Some("xess"),
             Self::Dlss => Some("dlss"),
         }
@@ -1142,7 +1145,7 @@ impl UpscaleQuality {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FrameGeneration {
-    /// AMD FSR 3 frame generation, with AMD FSR 3.1 or Intel XeSS upscaling.
+    /// AMD FSR 3 frame generation, with AMD FSR 3.1, FSR 4 or Intel XeSS upscaling.
     Fsr,
     /// NVIDIA DLSS frame generation, through NVIDIA Streamline, with DLSS upscaling (an NVIDIA
     /// RTX 40 or later card).
@@ -1178,7 +1181,7 @@ impl FrameGeneration {
     pub fn works_with(self, upscaler: Upscaler) -> bool {
         match self {
             Self::Off => true,
-            Self::Fsr => matches!(upscaler, Upscaler::Fsr | Upscaler::Xess),
+            Self::Fsr => matches!(upscaler, Upscaler::Fsr | Upscaler::Fsr4 | Upscaler::Xess),
             Self::Dlss => upscaler == Upscaler::Dlss,
         }
     }
@@ -2649,6 +2652,7 @@ mod tests {
         assert_eq!(read("").upscaler, Upscaler::Off, "a file from before there were upscalers");
         assert_eq!(read("").upscale_quality, UpscaleQuality::Quality);
         assert_eq!(read("upscaler = \"fsr\"").upscaler, Upscaler::Fsr);
+        assert_eq!(read("upscaler = \"fsr4\"").upscaler, Upscaler::Fsr4);
         assert_eq!(read("upscaler = \"dlss\"").upscaler, Upscaler::Dlss);
         assert_eq!(read("upscaler = \"temporal\"").upscaler, Upscaler::Fsr, "the built-in one some versions had");
         assert_eq!(read("upscaler = \"metalfx\"").upscaler, Upscaler::MetalFx);
@@ -2694,8 +2698,8 @@ mod tests {
         use FrameGeneration as G;
         use Upscaler as U;
         assert!(U::ALL.iter().all(|&u| G::Off.works_with(u)));
-        assert_eq!(U::ALL.map(|u| G::Fsr.works_with(u)), [false, true, true, false, false], "FSR's with FSR and XeSS");
-        assert_eq!(U::ALL.map(|u| G::Dlss.works_with(u)), [false, false, false, true, false], "DLSS's with DLSS");
+        assert_eq!(U::ALL.map(|u| G::Fsr.works_with(u)), [false, true, true, true, false, false], "FSR's with both FSRs and XeSS");
+        assert_eq!(U::ALL.map(|u| G::Dlss.works_with(u)), [false, false, false, false, true, false], "DLSS's with DLSS");
     }
 
     #[test]

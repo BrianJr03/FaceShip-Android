@@ -522,6 +522,11 @@ impl SettingsMenu {
         self.running.kits = kits;
     }
 
+    /// The graphics card or its driver turned out to have no FSR 4: the page says that FSR 3.1 runs.
+    pub fn fsr4_falls_back(&mut self) {
+        self.running.kits.fsr4_falls_back = true;
+    }
+
     /// For a game started only to calibrate HDR: the calibration opens with the menu, and the
     /// game ends when it is closed.
     /// What Windows says of the screen the window is on now.
@@ -2108,7 +2113,7 @@ mod tests {
             hdr_active: true,
             screen: Some(sb4_look::hdr::Screen { capable: true, on: true, sdr_white: Some(240.0), peak: Some(1000.0), full_frame: Some(400.0) }),
             gpus: vec!["NVIDIA GeForce RTX 4070 Ti SUPER".into(), "AMD Radeon(TM) Graphics".into()],
-            kits: settings::Kits { reflex: true, own_low_latency: false, fsr: true, fsr_kit: true, xess: true, dlss: true, metalfx: true, fsr_frame_generation: true, dlss_frame_generation: true, ray_tracing: true },
+            kits: settings::Kits { reflex: true, own_low_latency: false, fsr: true, fsr_kit: true, fsr4: true, fsr4_falls_back: false, xess: true, dlss: true, metalfx: true, fsr_frame_generation: true, dlss_frame_generation: true, ray_tracing: true },
             region: Default::default(),
         };
         let mut menu = SettingsMenu::new(running, Some(look), 8192);
@@ -2284,7 +2289,7 @@ mod tests {
             found.extend(sweep(&mut menu, name, &mut seen));
 
             // Every upscaler, with Reflex boosting; the widest screens; a texture pack and dumping.
-            for upscaler in [Upscaler::Fsr, Upscaler::Xess, Upscaler::Dlss, Upscaler::MetalFx] {
+            for upscaler in [Upscaler::Fsr, Upscaler::Fsr4, Upscaler::Xess, Upscaler::Dlss, Upscaler::MetalFx] {
                 reset(&mut menu);
                 menu.settings.graphics.upscaler = upscaler;
                 menu.settings.graphics.reflex = sb4_settings::Reflex::Boost;

@@ -57,12 +57,16 @@ pub fn frame_generation_offered(kits: Option<&Path>) -> Vec<sb4_settings::FrameG
     offered
 }
 
-/// The upscalers on offer with the kits in `kits`: Off and FSR always (FSR is the renderer's
-/// own passes where AMD's library is not there, see `crate::fsr3`), and XeSS and DLSS where
-/// their kits were fetched.
+/// The upscalers on offer with the kits in `kits`: Off and FSR 3.1 always (it is the renderer's
+/// own passes where AMD's library is not there, see `crate::fsr3`), FSR 4 where AMD's Windows
+/// program was fetched (Linux's library is older, and has 3.1 alone), and XeSS and DLSS where
+/// their kits were.
 pub fn offered(kits: Option<&Path>) -> Vec<Upscaler> {
     let mut offered = vec![Upscaler::Off, Upscaler::Fsr];
     if let Some(kits) = kits {
+        if cfg!(windows) && fsr_program(kits).is_some() {
+            offered.push(Upscaler::Fsr4);
+        }
         if xess_program(kits).is_some() {
             offered.push(Upscaler::Xess);
         }

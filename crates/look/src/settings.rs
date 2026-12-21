@@ -292,6 +292,10 @@ pub struct Kits {
     pub fsr: bool,
     /// AMD's own FSR program was fetched (Windows), and runs in place of the game's passes.
     pub fsr_kit: bool,
+    /// AMD FSR 4 can be offered: AMD's program was fetched (Windows), and there is a Radeon to run it.
+    pub fsr4: bool,
+    /// FSR 4 was asked for and the card or its driver has none, as the game found: FSR 3.1 runs.
+    pub fsr4_falls_back: bool,
     /// Intel XeSS's kit was fetched.
     pub xess: bool,
     /// NVIDIA DLSS's kit (NVIDIA Streamline) was fetched, and there is an NVIDIA card to run it.
@@ -324,10 +328,18 @@ pub const FSR_OWN_NOTE_MAC: &str = "FSR here is the game's own version of AMD's 
 /// of it (and AMD's program is not what runs): only the game's own menu can know that of the card.
 pub const FSR_CARD_NOTE: &str = "This graphics card cannot run the game's own FSR (it cannot write 16-bit images from compute shaders): drawn without it.";
 
+/// Under the Upscaler row while FSR 4 is chosen and can run: what it is, and what it takes.
+pub const FSR4_NOTE: &str = "FSR 4 is a neural network: finer and steadier than FSR 3.1, and several times the work for the graphics card. Radeon RX 6000 and newer.";
+/// The same where the card or its driver turned out to have no FSR 4.
+pub const FSR4_CARD_NOTE: &str = "This graphics card or its driver has no FSR 4 (it needs a Radeon RX 6000 or newer): FSR 3.1 runs in its place.";
+/// The same where AMD's program is not there, or no Radeon is.
+pub const FSR4_MISSING_NOTE: &str = "FSR 4 needs AMD's kit (`sb4 build --fsr` fetches it, on Windows) and a Radeon RX 6000 or newer: FSR 3.1 runs in its place.";
+
 /// Under the Upscaler row for an upscaler that is chosen and not offered: why it is not at work.
 pub fn upscaler_missing_note(upscaler: Upscaler) -> &'static str {
     match upscaler {
         Upscaler::Fsr => FSR_CARD_NOTE,
+        Upscaler::Fsr4 => FSR4_MISSING_NOTE,
         Upscaler::MetalFx if cfg!(target_os = "macos") => "MetalFX needs a MoltenVK that hands over its Metal objects (VK_EXT_metal_objects): drawn without it.",
         Upscaler::MetalFx => "MetalFX is Apple's, part of macOS: here the game is drawn without it.",
         _ if !cfg!(windows) => "XeSS's and DLSS's kits are Windows programs: here the game is drawn without them.",
@@ -336,12 +348,18 @@ pub fn upscaler_missing_note(upscaler: Upscaler) -> &'static str {
     }
 }
 
+/// A graphics card by this name may run FSR 4: a Radeon (which ones of them, FidelityFX says once the game runs).
+pub fn may_run_fsr4(gpu: &str) -> bool {
+    gpu.contains("Radeon") || gpu.contains("AMD")
+}
+
 impl Kits {
     /// The note to show under the Upscaler row for `upscaler`'s own sake, if any: DLSS's
     /// updater, while DLSS is chosen and its kit is there to run.
     pub fn upscaler_note(&self, upscaler: Upscaler) -> Option<&'static str> {
         match upscaler {
             Upscaler::Dlss if self.offers(upscaler) => Some(DLSS_UPDATER_NOTE),
+            Upscaler::Fsr4 if self.offers(upscaler) => Some(if self.fsr4_falls_back { FSR4_CARD_NOTE } else { FSR4_NOTE }),
             Upscaler::Fsr if self.offers(upscaler) && !self.fsr_kit => Some(if cfg!(windows) {
                 FSR_OWN_NOTE
             } else if cfg!(target_os = "macos") && self.metalfx {
@@ -367,6 +385,7 @@ impl Kits {
         match upscaler {
             Upscaler::Off => true,
             Upscaler::Fsr => self.fsr,
+            Upscaler::Fsr4 => self.fsr4,
             Upscaler::Xess => self.xess,
             Upscaler::Dlss => self.dlss,
             Upscaler::MetalFx => self.metalfx,
@@ -1726,7 +1745,9 @@ impl Pages<'_> {
         }
         let graphics = &self.settings.graphics;
         let chosen = graphics.upscaler;
-        let upscaling = chosen != Upscaler::Off && host.kits.offers(chosen);
+        // (FSR 4 where it cannot run is FSR 3.1, whose rows are then the ones that apply.)
+        let stands_in = chosen == Upscaler::Fsr4 && host.kits.offers(Upscaler::Fsr);
+        let upscaling = chosen != Upscaler::Off && (host.kits.offers(chosen) || stands_in);
         // (FSR runs everywhere, as the game's own passes where AMD's library is not there: it is
         // missing only where the card cannot run them.)
         let note = if chosen != Upscaler::Off && !host.kits.offers(chosen) {

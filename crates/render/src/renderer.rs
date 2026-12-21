@@ -6410,6 +6410,12 @@ impl Renderer {
         crate::fsr3::runs_here(&self.gpu).is_ok()
     }
 
+    /// FSR 4 was asked for and is not what runs, the card or its driver having none: known once the first
+    /// picture's upscaler was made.
+    pub fn lacks_fsr4(&self) -> bool {
+        self.upscale.as_ref().and_then(|u| u.backend.lacks_four()) == Some(true)
+    }
+
     /// Apple's MetalFX can run here: a Mac whose MoltenVK hands over its Metal objects.
     pub fn runs_metalfx(&self) -> bool {
         cfg!(target_os = "macos") && self.gpu.metal_objects

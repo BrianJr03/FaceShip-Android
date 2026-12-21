@@ -38,7 +38,7 @@ pub(crate) const REACTIVE_FORMAT: vk::Format = vk::Format::R8_UNORM;
 pub(crate) enum Backend {
     /// Development aid: the picture stretched to the window's size, nothing more.
     Stretch,
-    /// AMD FSR 3.1, through the FidelityFX SDK's loader.
+    /// AMD FSR 3.1 or FSR 4, through the FidelityFX SDK's loader (see [`Backend::network`]).
     Fsr(std::sync::Arc<ffx::Ffx>),
     /// AMD FSR 3.1's upscaler as the renderer's own compute passes ([`fsr3`]): where AMD's program
     /// is not there (Linux, macOS, a Windows build that did not fetch it), or when asked for.
@@ -62,7 +62,11 @@ impl Backend {
         if std::env::var("SB4_UPSCALER").is_ok_and(|v| v == "stretch") {
             return Some(Backend::Stretch);
         }
-        if upscaler == sb4_settings::Upscaler::Fsr && (std::env::var_os("SB4_FSR_OWN").is_some() || kits.and_then(kits::fsr_program).is_none()) {
+        let fsr = matches!(upscaler, sb4_settings::Upscaler::Fsr | sb4_settings::Upscaler::Fsr4);
+        if fsr && (std::env::var_os("SB4_FSR_OWN").is_some() || kits.and_then(kits::fsr_program).is_none()) {
+            if upscaler == sb4_settings::Upscaler::Fsr4 {
+                eprintln!("[render] FSR 4 is on in the settings, and AMD's program for it is not there: FSR 3.1, the game's own passes of it, in its place");
+            }
             return Some(Backend::OwnFsr);
         }
         if upscaler == sb4_settings::Upscaler::MetalFx {
@@ -74,7 +78,7 @@ impl Backend {
         }
         let program = match upscaler {
             sb4_settings::Upscaler::Off => return None,
-            sb4_settings::Upscaler::Fsr => kits.and_then(kits::fsr_program),
+            sb4_settings::Upscaler::Fsr | sb4_settings::Upscaler::Fsr4 => kits.and_then(kits::fsr_program),
             sb4_settings::Upscaler::Xess => kits.and_then(kits::xess_program),
             sb4_settings::Upscaler::Dlss => kits.and_then(kits::dlss_program),
             sb4_settings::Upscaler::MetalFx => None,
@@ -89,7 +93,8 @@ impl Backend {
             return None;
         };
         let loaded = match upscaler {
-            sb4_settings::Upscaler::Fsr => ffx::Ffx::load(&program).map(|ffx| Backend::Fsr(std::sync::Arc::new(ffx))),
+            sb4_settings::Upscaler::Fsr => ffx::Ffx::load(&program, ffx::Generation::Three).map(|ffx| Backend::Fsr(std::sync::Arc::new(ffx))),
+            sb4_settings::Upscaler::Fsr4 => ffx::Ffx::load(&program, ffx::Generation::Four).map(|ffx| Backend::Fsr(std::sync::Arc::new(ffx))),
             sb4_settings::Upscaler::Xess => xess::Xess::load(&program).map(Backend::Xess),
             _ => dlss::Dlss::load(&program, dlss_generation).map(|d| Backend::Dlss(std::rc::Rc::new(d))),
         };
@@ -97,7 +102,7 @@ impl Backend {
             Ok(backend) => Some(backend),
             // AMD's library there but not loading (on Linux a C++ runtime or driver it lacks, say):
             // FSR is the game's own passes then, as where there is none.
-            Err(e) if upscaler == sb4_settings::Upscaler::Fsr => {
+            Err(e) if fsr => {
                 eprintln!("[render] {}: {e}: the game's own passes instead", upscaler.label());
                 Some(Backend::OwnFsr)
             }
@@ -111,6 +116,7 @@ impl Backend {
     pub(crate) fn label(&self) -> &'static str {
         match self {
             Backend::Stretch => "stretch (development aid)",
+            Backend::Fsr(_) if self.network() => "AMD FSR 4",
             Backend::Fsr(_) => "AMD FSR 3.1",
             Backend::OwnFsr => "AMD FSR 3.1 (the port's own passes)",
             Backend::Xess(_) => "Intel XeSS",
@@ -123,11 +129,26 @@ impl Backend {
     pub(crate) fn short(&self) -> &'static str {
         match self {
             Backend::Stretch => "Stretch",
+            Backend::Fsr(_) if self.network() => "FSR 4",
             // (The game's own passes are FSR 3.1 too: the long label tells them apart.)
             Backend::Fsr(_) | Backend::OwnFsr => "FSR 3.1",
             Backend::Xess(_) => "XeSS",
             Backend::Dlss(_) => "DLSS",
             Backend::MetalFx => "MetalFX",
+        }
+    }
+
+    /// The upscaler is FSR 4: a network, which takes the card several times as long as FSR 3.1
+    /// (2.4 ms a picture against 0.6 on a Radeon RX 7900 XT, 2283x898 to 3424x1346).
+    pub(crate) fn network(&self) -> bool {
+        matches!(self, Backend::Fsr(ffx) if ffx.generation() == ffx::Generation::Four)
+    }
+
+    /// FSR 4 is asked for and is not what runs: `None` where that is not known yet, or nothing asks for it.
+    pub(crate) fn lacks_four(&self) -> Option<bool> {
+        match self {
+            Backend::Fsr(ffx) => ffx.lacks_four(),
+            _ => None,
         }
     }
 

@@ -1966,6 +1966,9 @@ impl App {
     /// the one after, or `None` if there is nothing to draw until the next game frame.
     fn tick(&mut self) -> Option<Duration> {
         self.menu.step(&mut self.renderer, self.vr.as_mut(), Nav::default(), &mut self.pace);
+        if self.renderer.lacks_fsr4() {
+            self.menu.menu.fsr4_falls_back();
+        }
         if self.platform.is_minimised() {
             return None;
         }
@@ -2636,6 +2639,8 @@ fn finish_create(
         // (Offered with AMD's program, or where the card runs the game's own passes of it.)
         fsr: fetched(sb4_settings::Upscaler::Fsr) && (fsr_kit || renderer.runs_own_fsr()),
         fsr_kit,
+        fsr4: fsr_kit && fetched(sb4_settings::Upscaler::Fsr4) && renderer.gpu_names().iter().any(|g| sb4_look::settings::may_run_fsr4(g)),
+        fsr4_falls_back: false,
         xess: fetched(sb4_settings::Upscaler::Xess),
         dlss: fetched(sb4_settings::Upscaler::Dlss) && renderer.gpu_names().iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
         metalfx: renderer.runs_metalfx(),
