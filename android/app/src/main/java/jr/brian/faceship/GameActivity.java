@@ -1,22 +1,42 @@
 package jr.brian.faceship;
 
+import android.util.Log;
+
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
+import org.json.JSONException;
+import org.json.JSONObject;
 import org.libsdl.app.SDLActivity;
 
 /**
  * The game, run by SDL. Its files live in the app's external files folder
  * (Android/data/jr.brian.faceship/files): extracted/ for the game, nand/ for saves, hd/pack for
- * the HD textures, and game.log for what the game prints.
+ * the HD textures, driver/ for a Vulkan driver of the player's own (an AdrenoTools package:
+ * meta.json and the library), and game.log for what the game prints.
  */
 public class GameActivity extends SDLActivity {
+    private static final String TAG = "FaceShip";
     private static final String GAME_FILES = "extracted";
     private static final String SAVES = "nand";
+    private static final String DRIVER = "driver";
+    private static final String DRIVER_META = "meta.json";
+    private static final String DRIVER_LIBRARY_KEY = "libraryName";
     /** Extra game options for a development run: am start ... --es args "--vk-validation". */
     private static final String EXTRA_ARGS = "args";
+    /** am start ... --es driver system: the system's Vulkan driver even where driver/ has one. */
+    private static final String EXTRA_DRIVER = "driver";
+    private static final String SYSTEM_DRIVER = "system";
+    private static final String ENV_FLAG = "--android-env";
 
     @Override
     protected String[] getLibraries() {
@@ -33,10 +53,57 @@ public class GameActivity extends SDLActivity {
             "--android-home", home.getAbsolutePath(),
             "--disc", new File(home, GAME_FILES).getAbsolutePath(),
             "--nand", new File(home, SAVES).getAbsolutePath()));
+        String driverChoice = getIntent() == null ? null : getIntent().getStringExtra(EXTRA_DRIVER);
+        if (!SYSTEM_DRIVER.equals(driverChoice)) {
+            args.addAll(driverArguments(new File(home, DRIVER)));
+        }
         String extra = getIntent() == null ? null : getIntent().getStringExtra(EXTRA_ARGS);
         if (extra != null && !extra.isBlank()) {
             args.addAll(Arrays.asList(extra.trim().split("\\s+")));
         }
         return args.toArray(new String[0]);
+    }
+
+    /**
+     * The game's options for the driver package in {@code source}, copied into the app's private
+     * folder first (a library cannot be loaded from shared storage). None where there is none.
+     */
+    private List<String> driverArguments(File source) {
+        List<String> none = new ArrayList<>();
+        File meta = new File(source, DRIVER_META);
+        if (!meta.isFile()) {
+            return none;
+        }
+        try {
+            String name = new JSONObject(new String(Files.readAllBytes(meta.toPath()), StandardCharsets.UTF_8))
+                .getString(DRIVER_LIBRARY_KEY);
+            File library = new File(source, name);
+            File privateDir = new File(getFilesDir(), DRIVER);
+            File privateLibrary = new File(privateDir, name);
+            if (!privateDir.isDirectory() && !privateDir.mkdirs()) {
+                return none;
+            }
+            if (privateLibrary.length() != library.length() || privateLibrary.lastModified() < library.lastModified()) {
+                copy(library, privateLibrary);
+            }
+            File tmp = new File(getCacheDir(), DRIVER);
+            if (!tmp.isDirectory() && !tmp.mkdirs()) {
+                return none;
+            }
+            return Arrays.asList(
+                ENV_FLAG, "SB4_ADRENOTOOLS_DRIVER=" + privateDir.getAbsolutePath() + "/",
+                ENV_FLAG, "SB4_ADRENOTOOLS_NAME=" + name,
+                ENV_FLAG, "SB4_ADRENOTOOLS_TMP=" + tmp.getAbsolutePath() + "/",
+                ENV_FLAG, "SB4_NATIVE_LIB_DIR=" + getApplicationInfo().nativeLibraryDir + "/");
+        } catch (IOException | JSONException e) {
+            Log.w(TAG, "driver package not used", e);
+            return none;
+        }
+    }
+
+    private static void copy(File from, File to) throws IOException {
+        try (InputStream in = new FileInputStream(from); OutputStream out = new FileOutputStream(to)) {
+            in.transferTo(out);
+        }
     }
 }

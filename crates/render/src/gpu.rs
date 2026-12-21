@@ -578,6 +578,8 @@ pub struct Swapchain {
     pub readable: bool,
     pub extent: vk::Extent2D,
     pub mode: vk::PresentModeKHR,
+    /// The compositor turns the picture to the panel (see `Gpu::create_swapchain`).
+    pub turned_by_compositor: bool,
     /// Signalled when rendering to image i is done; waited on by presentation.
     pub rendered: Vec<vk::Semaphore>,
     /// How many images have been presented, each given its number as its present id.
@@ -999,10 +1001,51 @@ fn load_vulkan() -> Result<Loader> {
             "neither the Vulkan loader (libvulkan.1.dylib: {loader_error}) nor MoltenVK (libMoltenVK.dylib) was found: run FaceShip's setup again, which downloads MoltenVK, or `brew install molten-vk`"
         ))
     }
+    #[cfg(target_os = "android")]
+    match android_driver() {
+        Ok(Some(entry)) => return Ok(Loader { entry }),
+        Ok(None) => {}
+        Err(e) => eprintln!("[render] the custom Vulkan driver did not load ({e}): the system's is used"),
+    }
     #[cfg(not(target_os = "macos"))]
     {
         let loader = if cfg!(windows) { "vulkan-1.dll" } else { "libvulkan.so.1" };
         unsafe { ash::Entry::load() }.map(|entry| Loader { entry }).map_err(|e| format!("the Vulkan loader ({loader}) is not available: {e}"))
+    }
+}
+
+/// A Vulkan driver of the player's choosing (Mesa's Turnip) in place of the system's, opened
+/// through libadrenotools (`libsb4_adrenotools.so`, see `android/adrenotools`). The app names it
+/// with `SB4_ADRENOTOOLS_DRIVER` (the app-private folder that holds it, ending in `/`) and
+/// `SB4_ADRENOTOOLS_NAME` (its file), and gives the app's library folder, where the hooks are,
+/// as `SB4_NATIVE_LIB_DIR`, and a folder of its own as `SB4_ADRENOTOOLS_TMP`. None unless named.
+#[cfg(target_os = "android")]
+fn android_driver() -> Result<Option<ash::Entry>> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    type Open = unsafe extern "C" fn(*const c_char, *const c_char, *const c_char, *const c_char) -> *mut c_void;
+    let Some(dir) = std::env::var_os("SB4_ADRENOTOOLS_DRIVER") else { return Ok(None) };
+    let var = |name: &str| -> Result<CString> {
+        let value = std::env::var_os(name).ok_or_else(|| format!("{name} is not set"))?;
+        CString::new(value.as_bytes()).map_err(|e| format!("{name}: {e}"))
+    };
+    let (name, hooks, tmp) = (var("SB4_ADRENOTOOLS_NAME")?, var("SB4_NATIVE_LIB_DIR")?, var("SB4_ADRENOTOOLS_TMP")?);
+    let dir = CString::new(dir.as_bytes()).map_err(|e| format!("SB4_ADRENOTOOLS_DRIVER: {e}"))?;
+    // SAFETY: the shim's one function, declared as `shim.c` defines it; the driver's
+    // `vkGetInstanceProcAddr` is Vulkan's. Both libraries stay loaded for the program's life.
+    unsafe {
+        let shim = libloading::Library::new("libsb4_adrenotools.so").map_err(|e| e.to_string())?;
+        let open = shim.get::<Open>(b"sb4_adrenotools_open\0").map_err(|e| e.to_string())?;
+        let handle = open(tmp.as_ptr(), hooks.as_ptr(), dir.as_ptr(), name.as_ptr());
+        if handle.is_null() {
+            return Err(format!("libadrenotools could not open {}", name.to_string_lossy()));
+        }
+        let driver = libloading::os::unix::Library::from_raw(handle);
+        let get_instance_proc_addr = *driver.get::<vk::PFN_vkGetInstanceProcAddr>(b"vkGetInstanceProcAddr\0").map_err(|e| e.to_string())?;
+        std::mem::forget(driver);
+        std::mem::forget(shim);
+        eprintln!("[render] Vulkan driver: {} (through libadrenotools)", name.to_string_lossy());
+        Ok(Some(ash::Entry::from_static_fn(ash::StaticFn { get_instance_proc_addr })))
     }
 }
 
@@ -2178,6 +2221,13 @@ impl Gpu {
         if extent.width == 0 || extent.height == 0 {
             return Ok(None);
         }
+        // Android reports a turned panel's rotation (the AYN Thor's is portrait). The picture is
+        // drawn upright and the compositor turns it, which Android calls suboptimal at every
+        // image: that is not a reason to make the swapchain again.
+        let turned_by_compositor = cfg!(target_os = "android")
+            && caps.current_transform != vk::SurfaceTransformFlagsKHR::IDENTITY
+            && caps.supported_transforms.contains(vk::SurfaceTransformFlagsKHR::IDENTITY);
+        let pre_transform = if turned_by_compositor { vk::SurfaceTransformFlagsKHR::IDENTITY } else { caps.current_transform };
         let readable = caps.supported_usage_flags.contains(vk::ImageUsageFlags::TRANSFER_SRC);
         let read = if readable { vk::ImageUsageFlags::TRANSFER_SRC } else { vk::ImageUsageFlags::empty() };
         let count = swapchain_image_count(caps.min_image_count, caps.max_image_count, just_in_time);
@@ -2195,7 +2245,7 @@ impl Gpu {
             .image_array_layers(1)
             .image_usage(vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::COLOR_ATTACHMENT | read)
             .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
-            .pre_transform(caps.current_transform)
+            .pre_transform(pre_transform)
             // Android's surfaces offer only INHERIT.
             .composite_alpha(if caps.supported_composite_alpha.contains(vk::CompositeAlphaFlagsKHR::OPAQUE) {
                 vk::CompositeAlphaFlagsKHR::OPAQUE
@@ -2265,6 +2315,7 @@ impl Gpu {
             readable,
             extent,
             mode,
+            turned_by_compositor,
             rendered: Vec::new(),
             presented,
             low_latency: reflex_on,
@@ -2342,7 +2393,8 @@ impl Gpu {
                     e => Err(e),
                 }
             }
-            None => unsafe { self.swapchain_fn.acquire_next_image(sc.handle, u64::MAX, acquired, vk::Fence::null()) },
+            None => unsafe { self.swapchain_fn.acquire_next_image(sc.handle, u64::MAX, acquired, vk::Fence::null()) }
+                .map(|(index, suboptimal)| (index, suboptimal && !sc.turned_by_compositor)),
         }
     }
 
@@ -2357,7 +2409,7 @@ impl Gpu {
                 vk::Result::SUBOPTIMAL_KHR => Ok(true),
                 e => Err(e),
             },
-            None => unsafe { self.swapchain_fn.queue_present(self.queue, info) },
+            None => unsafe { self.swapchain_fn.queue_present(self.queue, info) }.map(|suboptimal| suboptimal && !sc.turned_by_compositor),
         }
     }
 

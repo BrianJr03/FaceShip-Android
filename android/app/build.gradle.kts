@@ -24,7 +24,9 @@ android {
     }
 
     packaging {
-        jniLibs { useLegacyPackaging = false }
+        // libadrenotools installs its hooks from the app's library folder, so the libraries
+        // must be unpacked there.
+        jniLibs { useLegacyPackaging = true }
     }
 }
 
