@@ -281,6 +281,7 @@ fn main() -> ExitCode {
     if raw.first().map(String::as_str) == Some("zig-wrap") {
         return ExitCode::from(toolchain::wrap(&raw[1..]).clamp(0, 255) as u8);
     }
+    setup::take_appimage_env();
     #[cfg(all(windows, feature = "gui"))]
     if !raw.is_empty() {
         use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_DISK, FILE_TYPE_PIPE, GetFileType};

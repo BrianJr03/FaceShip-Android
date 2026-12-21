@@ -247,8 +247,9 @@ screen as in a checkout:
    `SHA256SUMS.txt` gives, and GitHub's own digest of the file where it gives one. Anything else
    is refused with nothing changed.
 2. The programs in use are moved aside, as in a checkout.
-3. The setup program is run on the copy with its questions answered (an AppImage unpacked for the
-   while, `APPIMAGE_EXTRACT_AND_RUN=1`, so that it needs no FUSE): `setup --yes --no-start
+3. The setup program is run on the copy with its questions answered (an AppImage is first
+   unpacked into `target/update` with its own `--appimage-extract`, so that it needs no FUSE,
+   and the unpacked folder is removed afterwards): `setup --yes --no-start
    --no-shortcuts --no-steam --no-desktop --out <the copy>`, with the choices of the optional
    parts (`--hd`, `--no-dlss`, ...). It writes the new source over the old (removing what is
    gone), finds the game's files in the copy, and builds as `sb4 build` does; what it prints is

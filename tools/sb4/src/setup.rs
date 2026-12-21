@@ -435,11 +435,37 @@ pub(crate) fn program_folder() -> Option<PathBuf> {
 pub(crate) fn own_file() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     if cfg!(target_os = "linux") {
-        if let Some(image) = appimage_of(&exe, std::env::var_os("APPIMAGE"), std::env::var_os("APPDIR")) {
+        let (image, appdir) = APPIMAGE_ENV.get().cloned().unwrap_or_else(|| (std::env::var_os("APPIMAGE"), std::env::var_os("APPDIR")));
+        if let Some(image) = appimage_of(&exe, image, appdir) {
             return Some(image);
         }
     }
     Some(exe)
+}
+
+/// `APPIMAGE` and `APPDIR` as the AppImage's runtime gave them to this program, kept by
+/// [`take_appimage_env`].
+static APPIMAGE_ENV: std::sync::OnceLock<(Option<std::ffi::OsString>, Option<std::ffi::OsString>)> = std::sync::OnceLock::new();
+
+/// Run from Linux's AppImage, takes what its runtime set in the environment (`APPIMAGE`,
+/// `APPDIR`, `ARGV0`, `OWD`) out of it, kept for [`own_file`]: the programs this one starts (the
+/// build, the launcher at the end) are not the AppImage, and would take them for their own. To
+/// be called first, before any other thread.
+pub(crate) fn take_appimage_env() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let (image, appdir) = (std::env::var_os("APPIMAGE"), std::env::var_os("APPDIR"));
+    let Ok(exe) = std::env::current_exe() else { return };
+    if appimage_of(&exe, image.clone(), appdir.clone()).is_none() {
+        // Not this program's AppImage (one that started it, a terminal say): left as it is.
+        return;
+    }
+    let _ = APPIMAGE_ENV.set((image, appdir));
+    for name in ["APPIMAGE", "APPDIR", "ARGV0", "OWD"] {
+        // SAFETY: called at the start of `main`, while no other thread reads the environment.
+        unsafe { std::env::remove_var(name) };
+    }
 }
 
 /// The AppImage `exe` runs from, where `appdir` (its runtime's `APPDIR`) holds it and `image`
