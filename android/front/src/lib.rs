@@ -1,12 +1,13 @@
 //! `libfaceship_front.so`: the app's mods for `jr.brian.faceship.mods.FrontBridge`. Every call
 //! answers JSON, `{"error": "..."}` when it fails; a panic is caught here, never let into Java.
+//! Also the Galaxy theme's pictures for `jr.brian.faceship.themeart.ThemeArtBridge`, as bytes.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 
 use jni::JNIEnv;
 use jni::objects::{JClass, JString};
-use jni::sys::{jboolean, jint, jlong, jstring};
+use jni::sys::{jboolean, jbyteArray, jint, jlong, jstring};
 use serde_json::{Value, json};
 
 // The desktop launcher's own installer, compiled from where it lives (not copied, not edited).
@@ -22,6 +23,7 @@ mod gb;
 mod mods;
 mod rar;
 mod sevenz;
+mod theme_art;
 
 fn error(message: impl Into<String>) -> Value {
     json!({ "error": message.into() })
@@ -176,4 +178,35 @@ pub extern "system" fn Java_jr_brian_faceship_mods_FrontBridge_gbProgress<'a>(mu
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_jr_brian_faceship_mods_FrontBridge_gbCancel<'a>(_env: JNIEnv<'a>, _class: JClass<'a>, job_id: jlong) {
     let _ = catch_unwind(|| gb::cancel(job_id));
+}
+
+/// Theme piece `piece` (`logo`, `backdrop`, `star_pointer`, `star_icon`, `ship`) from the game
+/// extracted in `extracted`, no side over `max_side`: width and height as big-endian u32s, then
+/// RGBA. Null when the game has no such picture, or anything fails.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_jr_brian_faceship_themeart_ThemeArtBridge_extract<'a>(
+    mut env: JNIEnv<'a>,
+    _class: JClass<'a>,
+    extracted: JString<'a>,
+    piece: JString<'a>,
+    max_side: jint,
+) -> jbyteArray {
+    let mut strings = Vec::with_capacity(2);
+    for arg in [&extracted, &piece] {
+        if arg.is_null() {
+            return std::ptr::null_mut();
+        }
+        match env.get_string(arg) {
+            Ok(s) => strings.push(String::from(s)),
+            Err(_) => return std::ptr::null_mut(),
+        }
+    }
+    let Ok(max_side) = u32::try_from(max_side) else {
+        return std::ptr::null_mut();
+    };
+    let found = catch_unwind(AssertUnwindSafe(|| theme_art::extract(Path::new(&strings[0]), &strings[1], max_side)));
+    match found {
+        Ok(Ok(Some(art))) => env.byte_array_from_slice(&theme_art::to_bytes(&art)).map(|a| a.into_raw()).unwrap_or(std::ptr::null_mut()),
+        _ => std::ptr::null_mut(),
+    }
 }

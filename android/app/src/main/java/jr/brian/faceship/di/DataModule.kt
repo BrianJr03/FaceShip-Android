@@ -12,6 +12,8 @@ import jr.brian.faceship.mods.GameBananaBridge
 import jr.brian.faceship.mods.GameBananaRepository
 import jr.brian.faceship.mods.GbCoverRepository
 import jr.brian.faceship.mods.ModRepository
+import jr.brian.faceship.themeart.DeviceThemeArtRepository
+import jr.brian.faceship.themeart.ThemeArtRepository
 
 @Module
 @InstallIn(SingletonComponent::class)
@@ -28,4 +30,7 @@ abstract class DataModule {
 
     @Binds
     abstract fun coverRepository(impl: GbCoverRepository): CoverRepository
+
+    @Binds
+    abstract fun themeArtRepository(impl: DeviceThemeArtRepository): ThemeArtRepository
 }

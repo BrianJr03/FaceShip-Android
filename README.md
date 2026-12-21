@@ -67,7 +67,9 @@ glow). Text and focus rings meet WCAG AA contrast in every theme.
   picture, as on the Thor's top screen.
 - **Mods without the PC launcher.** A small Rust bridge (`android/front`) reuses upstream's mod
   install and GameBanana code and writes the same `settings.toml`, so the game applies mods
-  exactly as on the PC.
+  exactly as on the PC. It also reads the Galaxy theme's pictures (logo, sky, star pointer, star
+  icon, ship) out of your own `extracted/` files at run time; the app keeps them only on the
+  device, in its no-backup folder, never in the repo or the APK.
 - Every Android change sits behind `cfg(target_os = "android")`, `cfg(sb4_android_lib)` or a GPU
   vendor check, so Windows, Linux and macOS build and run as upstream does.
 
@@ -80,7 +82,7 @@ instructions below).
 target/release/sb4 build            # recompile your disc into game/code
 android/fetch-sdl.sh                # SDL3 for Android
 android/build-game.sh               # the game as libmain.so
-android/build-front.sh              # the mods bridge (builds libarchive for rar mods first)
+android/build-front.sh              # the mods bridge and theme art (builds libarchive for rar mods first)
 android/build-adrenotools.sh        # driver loading
 android/build-turnip.sh             # optional: Mesa Turnip from source
 android/make-icon.sh                # optional: app icon from your game files (stays local)
