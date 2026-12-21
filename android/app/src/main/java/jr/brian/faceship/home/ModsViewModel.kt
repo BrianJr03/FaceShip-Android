@@ -6,9 +6,11 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import jr.brian.faceship.BuildConfig
+import jr.brian.faceship.mods.CoverRepository
 import jr.brian.faceship.mods.ModRepository
 import jr.brian.faceship.safemode.SafeModeStore
 import jr.brian.faceship.settings.GameDataRepository
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,6 +33,7 @@ class ModsViewModel @Inject constructor(
     private val gameData: GameDataRepository,
     private val safeMode: SafeModeStore,
     saved: SavedStateHandle = SavedStateHandle(),
+    private val covers: CoverRepository = CoverRepository.None,
 ) : ViewModel() {
 
     private val fakeNoGameFiles = BuildConfig.DEV_EXTRAS && saved.get<Boolean>(EXTRA_FAKE_NO_GAME_FILES) == true
@@ -48,6 +51,8 @@ class ModsViewModel @Inject constructor(
     private var installed: List<String> = emptyList()
     private var enabled: List<String> = emptyList()
     private var xmls: Map<String, List<String>> = emptyMap()
+    private var coverUrls: Map<String, String> = emptyMap()
+    private var backfillJob: Job? = null
 
     // The load order from before the carried mod was picked up, to put it back on cancel.
     private var carryOrigin: List<String>? = null
@@ -254,7 +259,20 @@ class ModsViewModel @Inject constructor(
         xmls = mods.associate { it.name to it.xmls }
         // Names of folders no longer there are dropped from the list on the next save.
         enabled = on.filter { it in names }.distinct()
+        coverUrls = covers.covers(names)
+        backfill()
         return null
+    }
+
+    /** Looks up covers for mods without one, off the disk lock; each mod is looked up once. */
+    private fun backfill() {
+        if (backfillJob?.isActive == true) return
+        backfillJob = viewModelScope.launch {
+            val found = covers.backfill(installed)
+            if (found.isEmpty()) return@launch
+            coverUrls = coverUrls + found
+            _state.update { it.copy(mods = items()) }
+        }
     }
 
     private fun items(): List<ModItem> {
@@ -266,12 +284,13 @@ class ModsViewModel @Inject constructor(
                 canMoveUp = i > 0,
                 canMoveDown = i < enabled.lastIndex,
                 xmls = xmls[name].orEmpty(),
+                thumbnailUrl = coverUrls[name],
             )
         }
         val off = installed
             .filterNot { it in enabled }
             .sortedWith(String.CASE_INSENSITIVE_ORDER)
-            .map { ModItem(name = it, enabled = false, xmls = xmls[it].orEmpty()) }
+            .map { ModItem(name = it, enabled = false, xmls = xmls[it].orEmpty(), thumbnailUrl = coverUrls[it]) }
         return on + off
     }
 

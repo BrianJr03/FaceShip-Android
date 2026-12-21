@@ -20,13 +20,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import coil3.compose.AsyncImage
 import jr.brian.faceship.R
-import jr.brian.faceship.browse.GbThumbnail
 import jr.brian.faceship.home.ModItem
 import jr.brian.faceship.home.ModsIntent
 import jr.brian.faceship.home.ModsUiState
@@ -204,15 +205,12 @@ private fun HeroActions(
 }
 
 /**
- * A mod's picture: its [thumbnailUrl] when there is one, else a planet-colored gradient tile with
- * the first letter of its [name]. Decorative: the name is always shown next to it.
+ * A mod's picture: its cover at [thumbnailUrl], over a planet-colored gradient tile with the first
+ * letter of its [name] that shows while it loads, when it fails, or when there is none.
+ * Decorative: the name is always shown next to it.
  */
 @Composable
 fun ModArt(name: String, thumbnailUrl: String?, modifier: Modifier = Modifier, small: Boolean = false) {
-    if (thumbnailUrl != null) {
-        GbThumbnail(url = thumbnailUrl, contentDescription = null, modifier = modifier)
-        return
-    }
     val colors = FsTheme.colors
     Box(
         modifier = modifier
@@ -226,6 +224,14 @@ fun ModArt(name: String, thumbnailUrl: String?, modifier: Modifier = Modifier, s
             style = if (small) FsTheme.typography.title else FsTheme.typography.display,
             color = colors.textPrimary,
         )
+        if (thumbnailUrl != null) {
+            AsyncImage(
+                model = thumbnailUrl,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.matchParentSize(),
+            )
+        }
     }
 }
 

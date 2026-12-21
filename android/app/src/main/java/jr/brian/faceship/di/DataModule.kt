@@ -4,11 +4,13 @@ import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
+import jr.brian.faceship.mods.CoverRepository
 import jr.brian.faceship.mods.FrontGameBananaBridge
 import jr.brian.faceship.mods.FrontGameBananaRepository
 import jr.brian.faceship.mods.FrontModRepository
 import jr.brian.faceship.mods.GameBananaBridge
 import jr.brian.faceship.mods.GameBananaRepository
+import jr.brian.faceship.mods.GbCoverRepository
 import jr.brian.faceship.mods.ModRepository
 
 @Module
@@ -23,4 +25,7 @@ abstract class DataModule {
 
     @Binds
     abstract fun gameBananaRepository(impl: FrontGameBananaRepository): GameBananaRepository
+
+    @Binds
+    abstract fun coverRepository(impl: GbCoverRepository): CoverRepository
 }

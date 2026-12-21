@@ -49,7 +49,7 @@ data class ModItem(
     val author: String? = null,
     /** Its size on disk, when known. */
     val sizeBytes: Long? = null,
-    /** Its picture, when known (mods installed from GameBanana, later); a gradient tile otherwise. */
+    /** Its cover from GameBanana (a `file://` URL), when known; a gradient tile otherwise. */
     val thumbnailUrl: String? = null,
 )
 

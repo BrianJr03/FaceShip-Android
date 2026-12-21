@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import jr.brian.faceship.mods.CoverRepository
 import jr.brian.faceship.mods.GameBananaRepository
 import jr.brian.faceship.mods.GbFile
 import jr.brian.faceship.mods.GbInstallState
@@ -26,6 +27,7 @@ import kotlinx.coroutines.launch
 @HiltViewModel
 class ModDetailsViewModel @Inject constructor(
     private val repository: GameBananaRepository,
+    private val covers: CoverRepository = CoverRepository.None,
     private val network: NetworkStatus,
 ) : ViewModel() {
 
@@ -134,6 +136,8 @@ class ModDetailsViewModel @Inject constructor(
             repository.install(details.id, file, details.name)
                 .catch { emit(GbInstallState.Failed(it)) }
                 .collect { step ->
+                    // Before Installed shows, so the Loadout it leads to has the cover.
+                    if (step is GbInstallState.Installed) covers.saveInstalled(step.folders, details.id, details.coverUrl())
                     val status = step.toStatus(file.id)
                     _state.update { it.copy(install = status, readyToPlay = status is InstallStatus.Installed) }
                 }
@@ -146,6 +150,8 @@ class ModDetailsViewModel @Inject constructor(
         installJob = null
         _state.update { it.copy(install = InstallStatus.Canceled(running.fileId)) }
     }
+
+    private fun GbModDetails.coverUrl(): String? = screenshots.firstOrNull()?.let { it.largeUrl.ifBlank { it.smallUrl } }
 
     private fun GbInstallState.toStatus(fileId: Long): InstallStatus = when (this) {
         is GbInstallState.Downloading -> InstallStatus.Downloading(fileId, doneBytes, totalBytes)
