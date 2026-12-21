@@ -9,6 +9,7 @@ import jr.brian.faceship.mods.GbFileBlocker
 import jr.brian.faceship.mods.GbInstallState
 import jr.brian.faceship.mods.GbSort
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -179,5 +180,53 @@ class DiscoverDeckTest {
 
         assertFalse(repository.installCanceled)
         assertTrue(vm.state.value.installing)
+    }
+
+    @Test
+    fun `rail focus follows an install from Install to Cancel to the card to the offer`() = runTest(dispatcher) {
+        val vm = focused(3)
+        assertEquals(DeckCardFocus.Install, vm.state.value.deckCardFocus)
+
+        vm.onIntent(ModDetailsIntent.InstallDeckCard)
+        advanceUntilIdle()
+        assertEquals(DeckCardFocus.Cancel, vm.state.value.deckCardFocus)
+
+        repository.installSteps.send(GbInstallState.Installing)
+        advanceUntilIdle()
+        assertEquals(DeckCardFocus.Card, vm.state.value.deckCardFocus)
+
+        repository.installSteps.send(GbInstallState.Installed(listOf("mod 3")))
+        repository.installSteps.close()
+        advanceUntilIdle()
+        assertEquals(DeckCardFocus.Offer, vm.state.value.deckCardFocus)
+
+        vm.onIntent(ModDetailsIntent.DismissReady)
+        assertEquals(DeckCardFocus.Install, vm.state.value.deckCardFocus)
+    }
+
+    @Test
+    fun `a failed or canceled install puts rail focus back on Install above its error`() = runTest(dispatcher) {
+        val vm = focused(3)
+        vm.onIntent(ModDetailsIntent.InstallDeckCard)
+        repository.installSteps.send(GbInstallState.Failed(IllegalStateException("disk full")))
+        repository.installSteps.close()
+        advanceUntilIdle()
+        assertTrue(vm.state.value.install is InstallStatus.Failed)
+        assertEquals(DeckCardFocus.Install, vm.state.value.deckCardFocus)
+
+        repository.installSteps = Channel(Channel.UNLIMITED)
+        vm.onIntent(ModDetailsIntent.InstallDeckCard)
+        advanceUntilIdle()
+        vm.onIntent(ModDetailsIntent.CancelInstall)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.install is InstallStatus.Canceled)
+        assertEquals(DeckCardFocus.Install, vm.state.value.deckCardFocus)
+    }
+
+    @Test
+    fun `a card with no button takes rail focus itself`() = runTest(dispatcher) {
+        repository.blockedMods += 5
+        assertEquals(DeckCardFocus.Card, focused(5).state.value.deckCardFocus)
+        assertEquals(DeckCardFocus.Card, ModDetailsUiState().deckCardFocus)
     }
 }

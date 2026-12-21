@@ -16,13 +16,16 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
@@ -214,7 +217,8 @@ private fun SortChips(state: BrowseUiState, onIntent: (BrowseIntent) -> Unit, mo
 
 /**
  * The offer after an install, else the running install, else Install for the mod in focus up top.
- * In the [rail], a card with no button takes gamepad focus itself, so D-pad scrolls its text into view.
+ * In the [rail], a card with no button takes gamepad focus itself, so D-pad scrolls its text into
+ * view, and focus inside the card follows the install ([ModDetailsUiState.deckCardFocus]).
  */
 @Composable
 private fun DeckInstallCard(
@@ -224,20 +228,42 @@ private fun DeckInstallCard(
     modifier: Modifier = Modifier,
     rail: Boolean = false,
 ) {
-    FsCard(modifier = modifier.then(if (rail && !state.deckCardHasButton()) Modifier.readOnlyFocus() else Modifier)) {
+    val focus = state.deckCardFocus
+    val requesters = remember { DeckCardFocus.entries.associateWith { FocusRequester() } }
+    val inCard = remember { FocusHeld() }
+    // Read while composing, before the old button leaves and takes focus with it.
+    val follow = remember(focus) { rail && inCard.value }
+    LaunchedEffect(focus) {
+        if (!follow || focus == DeckCardFocus.Offer) return@LaunchedEffect
+        withFrameNanos { }
+        runCatching { requesters.getValue(focus).requestFocus() }
+    }
+    val cardFocus = if (rail && focus == DeckCardFocus.Card) {
+        Modifier.focusRequester(requesters.getValue(DeckCardFocus.Card)).readOnlyFocus()
+    } else {
+        Modifier
+    }
+    FsCard(modifier = modifier.onFocusChanged { inCard.value = it.hasFocus }.then(cardFocus)) {
         when {
             state.readyToPlay -> DeckReady(modName = state.installTarget?.modName.orEmpty(), onReady = onReady)
-            state.installing -> DeckInstalling(state = state, onIntent = onIntent)
-            else -> DeckCardContent(card = state.deckCard, install = state.install, onIntent = onIntent, rail = rail)
+            state.installing -> DeckInstalling(
+                state = state,
+                onIntent = onIntent,
+                cancelFocus = requesters.getValue(DeckCardFocus.Cancel),
+            )
+            else -> DeckCardContent(
+                card = state.deckCard,
+                install = state.install,
+                onIntent = onIntent,
+                rail = rail,
+                installFocus = requesters.getValue(DeckCardFocus.Install),
+            )
         }
     }
 }
 
-private fun ModDetailsUiState.deckCardHasButton(): Boolean = when {
-    readyToPlay -> true
-    installing -> install is InstallStatus.Downloading
-    else -> deckCard is DeckCard.Ready
-}
+/** Whether focus is in the card; not state, since only the next composition reads it. */
+private class FocusHeld(var value: Boolean = false)
 
 /** A gamepad stop on text with nothing to press: shows the focus ring, A does nothing. */
 private fun Modifier.readOnlyFocus(): Modifier = composed {
@@ -276,7 +302,7 @@ private fun DeckReady(modName: String, onReady: (ReadyAnswer) -> Unit) {
 }
 
 @Composable
-private fun DeckInstalling(state: ModDetailsUiState, onIntent: (ModDetailsIntent) -> Unit) {
+private fun DeckInstalling(state: ModDetailsUiState, onIntent: (ModDetailsIntent) -> Unit, cancelFocus: FocusRequester) {
     Column(verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm)) {
         CardTitle(stringResource(R.string.discover_deck_installing, state.installTarget?.modName.orEmpty()))
         InstallProgress(state.install)
@@ -285,14 +311,20 @@ private fun DeckInstalling(state: ModDetailsUiState, onIntent: (ModDetailsIntent
                 text = stringResource(R.string.details_cancel),
                 onClick = { onIntent(ModDetailsIntent.CancelInstall) },
                 compact = true,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().focusRequester(cancelFocus),
             )
         }
     }
 }
 
 @Composable
-private fun DeckCardContent(card: DeckCard, install: InstallStatus, onIntent: (ModDetailsIntent) -> Unit, rail: Boolean) {
+private fun DeckCardContent(
+    card: DeckCard,
+    install: InstallStatus,
+    onIntent: (ModDetailsIntent) -> Unit,
+    rail: Boolean,
+    installFocus: FocusRequester,
+) {
     when (card) {
         DeckCard.None -> CardText(stringResource(R.string.discover_deck_pick))
         is DeckCard.Loading -> CardWithText(card.mod.name, stringResource(R.string.discover_deck_checking))
@@ -309,7 +341,7 @@ private fun DeckCardContent(card: DeckCard, install: InstallStatus, onIntent: (M
             warning = true,
         )
         is DeckCard.Ready -> if (rail) {
-            RailReadyToInstall(card = card, install = install, onIntent = onIntent)
+            RailReadyToInstall(card = card, install = install, onIntent = onIntent, installFocus = installFocus)
         } else {
             DeckReadyToInstall(card = card, install = install, onIntent = onIntent)
         }
@@ -354,7 +386,12 @@ private fun DeckReadyToInstall(card: DeckCard.Ready, install: InstallStatus, onI
  * focusing Install scrolls the whole card into view above it.
  */
 @Composable
-private fun RailReadyToInstall(card: DeckCard.Ready, install: InstallStatus, onIntent: (ModDetailsIntent) -> Unit) {
+private fun RailReadyToInstall(
+    card: DeckCard.Ready,
+    install: InstallStatus,
+    onIntent: (ModDetailsIntent) -> Unit,
+    installFocus: FocusRequester,
+) {
     val last = install.takeIf { it.fileId == card.file.id } ?: InstallStatus.Idle
     val installed = last is InstallStatus.Installed
     Column(verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm)) {
@@ -373,7 +410,7 @@ private fun RailReadyToInstall(card: DeckCard.Ready, install: InstallStatus, onI
             enabled = !installed,
             primary = true,
             compact = true,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().focusRequester(installFocus),
         )
     }
 }

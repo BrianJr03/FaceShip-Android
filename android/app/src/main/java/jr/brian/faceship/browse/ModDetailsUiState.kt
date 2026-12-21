@@ -71,7 +71,24 @@ data class ModDetailsUiState(
                 else -> DeckCard.Loading(target)
             }
         }
+
+    /** What holds gamepad focus in the rail's Install card at this point of an install. */
+    val deckCardFocus: DeckCardFocus
+        get() = when {
+            readyToPlay -> DeckCardFocus.Offer
+            install is InstallStatus.Downloading -> DeckCardFocus.Cancel
+            installing -> DeckCardFocus.Card
+            deckCard is DeckCard.Ready -> DeckCardFocus.Install
+            else -> DeckCardFocus.Card
+        }
 }
+
+/**
+ * Where the rail's Install card puts gamepad focus, so it never drops as the card's buttons come
+ * and go: Install, Cancel while downloading, the card itself while unpacking or when it has no
+ * button, and the offer once done (the showcase's Turn on and play takes it).
+ */
+enum class DeckCardFocus { Install, Cancel, Card, Offer }
 
 /** The deck's Install card for the mod in focus on the top screen. */
 sealed interface DeckCard {
