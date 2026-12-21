@@ -32,13 +32,26 @@ built for a gamepad first and touch second.
 - **Safe after a crash.** A crash card suggests the likely mod to turn off and offers to play
   once without mods. Nothing changes until you choose.
 - **Settings.** Game files and HD pack status, the Vulkan driver (the system's or a Turnip
-  package), crash reports to share or delete, animated stars, and the second screen.
+  package), crash reports to share or delete, the theme, animated stars, and the second screen.
 - **First launch.** If the game files are missing, a checklist shows where to copy them and
   notices them as they arrive.
 
 | Single screen | First launch | Settings |
 | --- | --- | --- |
 | ![Single-screen rail](docs/android/single.png) | ![Setup checklist](docs/android/setup-top.png) | ![Settings](docs/android/settings-top.png) |
+
+### Themes
+
+Four themes, picked in Settings > Appearance and applied to both screens at once: Observatory
+(the default, shown above), Dawn, Deep space and OLED black (true black for OLED panels, no
+glow). Text and focus rings meet WCAG AA contrast in every theme.
+
+| Dawn | Deep space | OLED black |
+| --- | --- | --- |
+| ![Dawn, top screen](docs/android/theme-dawn-top.png) | ![Deep space, top screen](docs/android/theme-deep-top.png) | ![OLED black, top screen](docs/android/theme-oled-top.png) |
+| ![Dawn, deck](docs/android/theme-dawn-bot.png) | ![Deep space, deck](docs/android/theme-deep-bot.png) | ![OLED black, deck](docs/android/theme-oled-bot.png) |
+
+![The theme picker on the deck](docs/android/theme-picker.png)
 
 ## What the Android build adds
 
