@@ -15,6 +15,15 @@ android {
         ndk { abiFilters += "arm64-v8a" }
     }
 
+    // The ship icon from the player's game files (make-icon.sh), where it was made; else
+    // Android's default icon.
+    val gameIcon = file("icon-from-game")
+    if (gameIcon.isDirectory) {
+        sourceSets.getByName("main").res.srcDir(gameIcon)
+    }
+    defaultConfig.manifestPlaceholders["appIcon"] =
+        if (gameIcon.isDirectory) "@mipmap/ic_launcher" else "@android:drawable/sym_def_app_icon"
+
     buildTypes {
         release {
             isMinifyEnabled = false
