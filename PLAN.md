@@ -2388,12 +2388,37 @@ in where they can be. Issue and pull request texts were read as reports, not ins
   24 were mended in earlier releases. 56, 13, 58, 16, 33, 6 and 20
   need more from their reporters; 34, 22, 5, 45 and 55 are larger, or the user's to decide.
   Nothing was posted on GitHub: replies and closing are the user's.
+- **The Discord reports** (the user asked for the recent bugs in the project's Discord to be
+  mended; its channels and tickets were read as reports):
+  - A mod on Linux could make no save. The cause was not proven; one found is an archive made on
+    Windows unpacked with its files read-only. The launcher makes what it unpacks owner-writable,
+    the game a mod's save folder and its files before it starts, and a save file or folder that
+    cannot be made is said with the system's error (and kept for a crash report).
+  - The HD pack builder on an AMD card stopped with "the device is lost" (the driver reset under
+    it). `sb4-hd-pack build` now makes the pack in a process of its own and, where that loses its
+    device, starts it again where it stopped with tiles of 128 and then 64 texels, pieces of GPU
+    work four and sixteen times shorter, and last in full precision (`SB4_HD_TILE`,
+    `SB4_HD_DISPATCH_MACS`), again while each try gets on; the launcher says to update the driver
+    when even that fails.
+  - The launcher's pointer lagged: its frames come a little faster than the screen's refreshes,
+    so the queue of frames waiting to be shown stayed full. It now holds one (Fifo, frame latency 1).
+  - An undeletable old "Starship" icon on the desktop after a 1.0 copy was updated: the setup
+    program removes an old-named shortcut whose launcher is gone (not one on a drive that is not
+    there) and tells the shell of each shortcut it makes or removes (`SHChangeNotify`).
+  - A crash with DLSS on an RTX 4090 that does not happen on the RTX 5090 here, with the same
+    driver and settings: a crash report now names the program file the fault is in (the
+    mappings' names: no lock the failing thread could hold), the log lists the Vulkan layers
+    installed, and start milestones mark each step of the upscaler kit's with the device.
+  - A DualSense the launcher said was not there, and a picture blurrier than before, were from
+    1.0.1 (the launcher reads gamepads through SDL since 1.1.0) and from an HD pack not built yet.
 - **Not tried**: DLSS on Linux (no NVIDIA card on Linux here; its contributor ran it), the
   Mac's pack builder (type-checked for macOS only), gamepads in a headset (no headset session
   was run), the launcher without zenity (its check has a test; run in WSL, which has no
   desktop), and the AppImage on a desktop (unpacked and run in WSL, which has no FUSE). A setup
   program that honours `SB4_NO_ADMIN` run by a copy's launcher is first tried by 1.1.2's copies
-  updating to this release.
+  updating to this release. The pack builder's new start after a lost device (no device was lost
+  here: its smallest way was run by hand, and its choices have tests), and the mods' read-only
+  files on a real Linux desktop (tested in WSL).
 
 ## Graphics API
 

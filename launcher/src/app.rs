@@ -291,10 +291,16 @@ fn renderer_backends() -> eframe::wgpu::Backends {
     }
 }
 
-/// The renderer: wgpu on that one API, and nothing else.
+/// The renderer: wgpu on that one API, and nothing else. The frames wait for the screen (Fifo),
+/// with one frame at most waiting to be shown: the launcher's frames come a little faster than
+/// the screen refreshes ([`AHEAD_OF_REFRESH`]), so a longer queue fills up and stays full, and
+/// the pointer, which is drawn into each frame, was shown two or three refreshes after the mouse
+/// moved (a lagging cursor, as a player said).
 fn renderer_config() -> eframe::egui_wgpu::WgpuConfiguration {
     eframe::egui_wgpu::WgpuConfiguration {
         supported_backends: renderer_backends(),
+        present_mode: eframe::wgpu::PresentMode::Fifo,
+        desired_maximum_frame_latency: Some(1),
         ..Default::default()
     }
 }

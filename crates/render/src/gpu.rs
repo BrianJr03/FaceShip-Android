@@ -1443,16 +1443,18 @@ impl Gpu {
             }
         }
         let validation_layer = c"VK_LAYER_KHRONOS_validation";
+        // The layers installed, said once: the loader puts those that other programs installed
+        // as implicit (an overlay's, a recorder's) into the game's Vulkan without being asked,
+        // where a crash inside one of them looks like the driver's.
+        let installed = unsafe { entry.enumerate_instance_layer_properties() }.unwrap_or_default();
+        let names: Vec<String> = installed.iter().map(|l| unsafe { CStr::from_ptr(l.layer_name.as_ptr()) }.to_string_lossy().into_owned()).collect();
+        if !names.is_empty() {
+            eprintln!("[render] Vulkan layers installed: {}", names.join(", "));
+        }
         // On macOS the layer comes with the Vulkan SDK, which Homebrew's loader does without: a
         // run asked to validate goes on without it.
         let mut validation = validation;
-        if cfg!(target_os = "macos")
-            && validation
-            && !unsafe { entry.enumerate_instance_layer_properties() }
-            .unwrap_or_default()
-            .iter()
-            .any(|l| unsafe { CStr::from_ptr(l.layer_name.as_ptr()) } == validation_layer)
-        {
+        if cfg!(target_os = "macos") && validation && !installed.iter().any(|l| unsafe { CStr::from_ptr(l.layer_name.as_ptr()) } == validation_layer) {
             eprintln!("[render] the Khronos validation layer is not installed: going on without it");
             validation = false;
         }
@@ -1849,7 +1851,11 @@ impl Gpu {
                 kit_features.p_next = &mut kit_accel as *mut _ as *mut c_void;
             }
             let mut chain = &mut kit_features as *mut _ as *mut c_void;
-            match needs.device(&instance, physical, &mut chain) {
+            let asked = needs.device(&instance, physical, &mut chain);
+            // (Each step of the kit's own start is said: a crash report ends with the log's last
+            // lines, and one in the middle of them was known only to come after the card's.)
+            sb4_perf::milestone("the upscaler kit's needs of the device read");
+            match asked {
                 Ok(names) if !lacking(&names, &exts).is_empty() => {
                     eprintln!("[render] the upscaler needs {}'s {}: drawn without it", device_name, lacking(&names, &exts).join(", "));
                 }
@@ -1866,6 +1872,9 @@ impl Gpu {
             Some(host) => host.create_device(&entry, &instance, physical, &info)?,
             None => unsafe { instance.create_device(physical, &info, None) }.map_err(vk_err("create Vulkan device"))?,
         };
+        if kit_ready {
+            sb4_perf::milestone("Vulkan device created by the driver");
+        }
         std::mem::forget(unmade);
         let queue = unsafe { device.get_device_queue(queue_family, 0) };
         let fg_queues = fg_picked.map(|[present, acquire]| {
@@ -1874,7 +1883,9 @@ impl Gpu {
         });
         let mut swapchain_through = None;
         if let Some(needs) = kit.filter(|_| kit_ready) {
-            match needs.device_made(instance.handle(), physical, device.handle(), queue_family, kit_places.as_ref()) {
+            let told = needs.device_made(instance.handle(), physical, device.handle(), queue_family, kit_places.as_ref());
+            sb4_perf::milestone("the upscaler kit told of the device");
+            match told {
                 Ok(()) => swapchain_through = needs.device_proc_addr(),
                 Err(e) => {
                     eprintln!("[render] {e}: drawn without it");

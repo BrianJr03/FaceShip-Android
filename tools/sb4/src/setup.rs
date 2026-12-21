@@ -2182,13 +2182,18 @@ fn unpack_source(root: &Path) -> AnyResult<()> {
 
 /// The script that makes the shortcuts, over the folders `SHORTCUT_FOLDERS` names.
 #[cfg(windows)]
-const SHORTCUT_SCRIPT: &str = "$shell = New-Object -ComObject WScript.Shell; \
+const SHORTCUT_SCRIPT: &str = "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; \
+    $shell = New-Object -ComObject WScript.Shell; \
+    $gone = { param($t) if (-not $t -or (Split-Path -Leaf $t) -ne 'sb4-launcher.exe') { return $false }; \
+    try { $r = [System.IO.Path]::GetPathRoot($t) } catch { return $false }; \
+    [bool]$r -and (Test-Path -LiteralPath $r) -and -not (Test-Path -LiteralPath $t) }; \
     foreach ($dir in @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('Desktop'))) { \
     $old = Join-Path $dir ($env:SB4_OLD_NAME + '.lnk'); \
-    if ((Test-Path -LiteralPath $old) -and ($shell.CreateShortcut($old).TargetPath -eq $env:SB4_LAUNCHER)) { Remove-Item -LiteralPath $old -Force } \
+    if (Test-Path -LiteralPath $old) { $t = $shell.CreateShortcut($old).TargetPath; \
+    if (($t -eq $env:SB4_LAUNCHER) -or (& $gone $t)) { Remove-Item -LiteralPath $old -Force; Write-Output \"removed $old\" } } \
     $path = Join-Path $dir ($env:SB4_NAME + '.lnk'); \
-    if (Test-Path -LiteralPath $path) { \
-    if ($shell.CreateShortcut($path).TargetPath -ne $env:SB4_LAUNCHER) { Write-Output \"kept $path\"; continue } \
+    if (Test-Path -LiteralPath $path) { $t = $shell.CreateShortcut($path).TargetPath; \
+    if (($t -ne $env:SB4_LAUNCHER) -and -not (& $gone $t)) { Write-Output \"kept $path\"; continue } \
     Remove-Item -LiteralPath $path -Force } \
     $link = $shell.CreateShortcut($path); \
     $link.TargetPath = $env:SB4_LAUNCHER; $link.WorkingDirectory = $env:SB4_ROOT; \
@@ -2227,9 +2232,10 @@ fn add_shortcuts(root: &Path) {
     }
     let launcher = long_path(&launcher);
     // A shortcut named FaceShip that starts another copy (one put there by hand, say) is left as
-    // it is. One with the old name that starts this copy gives way to the new one, and this
-    // copy's own is made anew, so that its file has the name as it is written today (Windows
-    // would keep the letters a trial build of 1.0.1 gave it: Faceship).
+    // it is. One with the old name that starts this copy, or a launcher that is gone (a copy
+    // deleted since, on a drive that is there: one on a drive unplugged stays), gives way to the new one, and this copy's own is made anew, so that its
+    // file has the name as it is written today (Windows would keep the letters a trial build of
+    // 1.0.1 gave it: Faceship). The desktop is then told of each (see `tell_the_shell`).
     let output = command("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", SHORTCUT_SCRIPT])
         .env("SB4_LAUNCHER", &launcher)
@@ -2240,15 +2246,56 @@ fn add_shortcuts(root: &Path) {
         .output();
     match output {
         Ok(out) if out.status.success() => {
+            let mut changed = Vec::new();
+            // (Written in UTF-8, which the script asks for: a folder's name can have any letters.)
             for line in String::from_utf8_lossy(&out.stdout).lines() {
+                let line = line.trim_start_matches('\u{feff}');
                 if let Some(path) = line.strip_prefix("made ") {
                     println!("Shortcut: {path}");
+                    changed.push((true, PathBuf::from(path)));
+                } else if let Some(path) = line.strip_prefix("removed ") {
+                    println!("Old shortcut removed: {path}");
+                    changed.push((false, PathBuf::from(path)));
                 } else if let Some(path) = line.strip_prefix("kept ") {
                     println!("note: {path} starts another copy of FaceShip, so it was left as it is");
                 }
             }
+            tell_the_shell(&changed);
         }
         _ => println!("note: the shortcuts could not be made; start the launcher from {}", launcher.display()),
+    }
+}
+
+/// Tells Windows' shell of the shortcuts made (true) and removed (false), and of their folders:
+/// the desktop did not always see a file deleted by another program, and kept showing the old
+/// shortcut beside the new one; that icon, its file gone, could not be deleted ("Item Not
+/// Found", issue of 1.1.2's setup run over a copy of 1.0.0).
+#[cfg(windows)]
+fn tell_the_shell(changed: &[(bool, PathBuf)]) {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn SHChangeNotify(event: i32, flags: u32, item1: *const std::ffi::c_void, item2: *const std::ffi::c_void);
+    }
+    const CREATE: i32 = 0x2;
+    const DELETE: i32 = 0x4;
+    const UPDATE_DIR: i32 = 0x1000;
+    const PATH: u32 = 0x5;
+    const FLUSH: u32 = 0x1000;
+    let wide = |path: &Path| path.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+    let mut folders: Vec<&Path> = Vec::new();
+    for (made, path) in changed {
+        let name = wide(path);
+        // SAFETY: a path, ended by a nul, that lives through the call.
+        unsafe { SHChangeNotify(if *made { CREATE } else { DELETE }, PATH, name.as_ptr().cast(), std::ptr::null()) };
+        if let Some(folder) = path.parent().filter(|f| !folders.contains(f)) {
+            folders.push(folder);
+        }
+    }
+    for folder in folders {
+        let name = wide(folder);
+        // SAFETY: as above; FLUSH waits until the shell has had it.
+        unsafe { SHChangeNotify(UPDATE_DIR, PATH | FLUSH, name.as_ptr().cast(), std::ptr::null()) };
     }
 }
 
@@ -2639,7 +2686,24 @@ mod tests {
         shortcut(&start.join("Starship.lnk"), &launcher);
         shortcut(&start.join("Faceship.lnk"), &launcher);
         shortcut(&desktop.join("FaceShip.lnk"), &other);
-        let script = SHORTCUT_SCRIPT.replace(SHORTCUT_FOLDERS, "@($env:T_START, $env:T_DESKTOP)");
+        // The desktop also has the old shortcut to a copy deleted since; and a folder of its
+        // own, one called FaceShip to a deleted copy, and one with the old name to another
+        // program of that name, which stays.
+        let deleted = home.join("deleted").join("target").join("release").join("sb4-launcher.exe");
+        shortcut(&desktop.join("Starship.lnk"), &deleted);
+        // (Its name has letters past ASCII, which the paths said back keep.)
+        let third = home.join("third J\u{fc}rgen");
+        std::fs::create_dir_all(&third).unwrap();
+        shortcut(&third.join("FaceShip.lnk"), &deleted);
+        shortcut(&third.join("Starship.lnk"), &other);
+        // A fourth has both to a copy on a drive that is not there (unplugged): they stay.
+        let missing = (b'D'..=b'Z').rev().map(char::from).find(|d| !Path::new(&format!("{d}:\\")).exists()).expect("a drive letter not in use");
+        let unplugged = PathBuf::from(format!("{missing}:\\FaceShip\\target\\release\\sb4-launcher.exe"));
+        let away = home.join("away");
+        std::fs::create_dir_all(&away).unwrap();
+        shortcut(&away.join("FaceShip.lnk"), &unplugged);
+        shortcut(&away.join("Starship.lnk"), &unplugged);
+        let script = SHORTCUT_SCRIPT.replace(SHORTCUT_FOLDERS, "@($env:T_START, $env:T_DESKTOP, $env:T_THIRD, $env:T_AWAY)");
         let out = command("powershell")
             .args(["-NoProfile", "-NonInteractive", "-Command", &script])
             .env("SB4_LAUNCHER", &launcher)
@@ -2648,6 +2712,8 @@ mod tests {
             .env("SB4_OLD_NAME", OLD_NAME)
             .env("T_START", &start)
             .env("T_DESKTOP", &desktop)
+            .env("T_THIRD", &third)
+            .env("T_AWAY", &away)
             .output()
             .unwrap();
         let said = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -2658,6 +2724,11 @@ mod tests {
         let names: Vec<String> = std::fs::read_dir(&start).unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
         assert_eq!(names, ["FaceShip.lnk"], "{said}");
         assert!(said.contains("kept") && desktop.join("FaceShip.lnk").exists(), "the one to another copy stays: {said}");
+        assert!(!desktop.join("Starship.lnk").exists() && said.contains(&format!("removed {}", desktop.join("Starship.lnk").display())), "the old one to a deleted copy is gone: {said}");
+        assert!(third.join("Starship.lnk").exists(), "the old name's shortcut to another program stays: {said}");
+        assert!(said.contains(&format!("made {}", third.join("FaceShip.lnk").display())), "one to a deleted copy gives way: {said}");
+        assert!(away.join("Starship.lnk").exists() && said.contains(&format!("kept {}", away.join("FaceShip.lnk").display())), "a copy on a drive unplugged is not gone: {said}");
+        assert!(!said.starts_with('\u{feff}'), "{said}");
         std::fs::remove_dir_all(&home).unwrap();
     }
 

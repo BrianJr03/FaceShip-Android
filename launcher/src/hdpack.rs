@@ -231,6 +231,11 @@ pub fn explain_failure(tail: &[String], free_gb: Option<f64>, needed_gb: f64) ->
     if has(&["Access is denied", "os error 5)", "os error 32", "being used by another process", "Text file busy"]) {
         return "A file of the pack builder is in use by another program. Close the programs of this copy that run, then try again.".to_string();
     }
+    // (The builder goes on with smaller pieces of work after a reset, and says this when it stops
+    // for them: the words of a reset it went on from are no reason for another failure.)
+    if has(&["graphics driver reset again"]) {
+        return "The graphics driver reset while the textures were made, even with the smallest pieces of work. Update the graphics driver, then try again: what was made is kept.".to_string();
+    }
     if has(&["NoSuitableAdapter", "no suitable", "No suitable", "No adapter", "no adapter", "VK_ERROR", "Vulkan"]) {
         return "The graphics card could not be used for the upscaling: it needs Vulkan (Metal on a Mac) and up-to-date drivers. See the log.".to_string();
     }
@@ -1653,6 +1658,10 @@ mod tests {
         assert!(explain_failure(&tail("error: another build of the HD texture pack is at work in hd/pack"), None, 4.0).starts_with("Another build"));
         assert!(explain_failure(&tail("error: linker `link.exe` not found"), None, 4.0).contains("C++ build tools"));
         assert!(explain_failure(&tail("error: no game files (sys/main.dol and files/) in x"), None, 4.0).contains("Game Files"));
+        let reset = "error: the graphics driver reset again (the device was lost), with the smallest pieces of work; the textures made are kept";
+        assert!(explain_failure(&tail(reset), None, 4.0).contains("Update the graphics driver"));
+        let went_on = "[hd-pack] the graphics driver reset as textures were made (the device was lost): going on where the build stopped";
+        assert!(!explain_failure(&[went_on.to_string(), "error: something nobody foresaw".to_string()], None, 4.0).contains("graphics driver"));
         let other = explain_failure(&tail("error: something nobody foresaw"), None, 4.0);
         assert!(other.contains("something nobody foresaw") && other.ends_with("See the log."), "{other}");
     }
