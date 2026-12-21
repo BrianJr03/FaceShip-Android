@@ -3,6 +3,17 @@ name = "sb4-game"
 version = "1.1.2"
 edition = "2024"
 
+# Android: SDLActivity loads the game as a library (`libmain.so`) and calls its `SDL_main`.
+# Built with `cargo rustc --lib -- --cfg sb4_android_lib` (android/build-game.sh). Desktop
+# builds take `--bins` and skip it.
+[lib]
+name = "main"
+path = "src/main.rs"
+crate-type = ["cdylib"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(sb4_android_lib)"] }
+
 [dependencies]
 sb4-code = { path = "../code/table" }
 sb4-runtime = { path = "../../crates/runtime" }

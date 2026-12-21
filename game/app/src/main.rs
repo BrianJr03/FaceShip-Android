@@ -5,6 +5,8 @@
 #[macro_use(eprintln)]
 extern crate sb4_runtime;
 
+#[cfg(sb4_android_lib)]
+mod android;
 mod ctl;
 mod hooks;
 mod full_dive;
@@ -227,6 +229,9 @@ fn parse_options() -> Result<Options, String> {
         from_launcher: None,
     };
     let (mut dump_every, mut dump_from, mut dump_to, mut dump_blend, mut dump_between) = (60, 0, None, None, 0u32);
+    #[cfg(sb4_android_lib)]
+    let mut args = ANDROID_ARGS.get().cloned().unwrap_or_default().into_iter();
+    #[cfg(not(sb4_android_lib))]
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
@@ -1524,6 +1529,10 @@ fn write_mod_memory(mem: Mem) -> usize {
     }
     written
 }
+
+/// On Android the arguments come to `SDL_main` from the activity, not to the process.
+#[cfg(sb4_android_lib)]
+static ANDROID_ARGS: OnceLock<Vec<String>> = OnceLock::new();
 
 fn main() -> ExitCode {
     // The system's language, for the settings' Automatic, before the game's is chosen.

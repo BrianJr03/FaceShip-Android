@@ -27,3 +27,9 @@ common-key.bin
 /sdl
 /tools/hd-pack/target
 texture-dump/
+/android/.gradle
+/android/build
+/android/app/build
+/android/app/libs
+/android/app/src/main/jniLibs
+/android/local.properties

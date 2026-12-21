@@ -482,6 +482,13 @@ fn surface_of(window: SdlWindow) -> Result<NativeWindow, String> {
     let api = api();
     let props = unsafe { (api.get_window_properties)(window) };
     let pointer = |name: &std::ffi::CStr| unsafe { (api.get_pointer_property)(props, name.as_ptr(), std::ptr::null_mut()) };
+    #[cfg(target_os = "android")]
+    {
+        let window = pointer(c"SDL.window.android.window");
+        if !window.is_null() {
+            return Ok(NativeWindow::Android { window: window as usize });
+        }
+    }
     let (display, surface) = (pointer(c"SDL.window.wayland.display"), pointer(c"SDL.window.wayland.surface"));
     if !display.is_null() && !surface.is_null() {
         return Ok(NativeWindow::Wayland { display: display as usize, surface: surface as usize });
@@ -574,7 +581,12 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
     }
     let flags = unsafe { (api.get_window_flags)(window) };
     let on = unsafe { (api.get_display_for_window)(window) };
-    let driver = if matches!(surface, NativeWindow::Wayland { .. }) { "Wayland" } else { "X11" };
+    let driver = match surface {
+        NativeWindow::Wayland { .. } => "Wayland",
+        #[cfg(target_os = "android")]
+        NativeWindow::Android { .. } => "Android",
+        _ => "X11",
+    };
     eprintln!("[window] SDL {} on {driver}, on {}", sb4_sdl::words(version), sb4_sdl::text_of(unsafe { (api.get_display_name)(on) }));
     // The desktop tells a window when it gets the focus and loses it, not that it opened without:
     // the player may be working in another program by now.

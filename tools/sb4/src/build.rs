@@ -921,7 +921,7 @@ fn build_game_only(root: &Path, game: &Path) -> AnyResult<()> {
         recompile_for(root, game)?;
         println!("\n==> [2/{steps}] Building the game for {} (game/target/release)", region.name());
         programs.begin();
-        run_tagged("game", "building the game", &root.join("game"), "cargo", &["build".into(), "--release".into()], &game_jobs_env(cores()))?;
+        run_tagged("game", "building the game", &root.join("game"), "cargo", &["build".into(), "--release".into(), "--bins".into()], &game_jobs_env(cores()))?;
         keep_program(root, region, sources.as_deref());
     }
     #[cfg(target_os = "macos")]
@@ -1193,7 +1193,7 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
     let t = Instant::now();
     let launcher_args: Vec<OsString> = vec![os("build"), os("--release"), os("-p"), os("sb4-launcher")];
     let game_dir = root.join("game");
-    let game_args: Vec<OsString> = vec![os("build"), os("--release")];
+    let game_args: Vec<OsString> = vec![os("build"), os("--release"), os("--bins")];
     let kits = wanted_kits(&wanted);
     let mut kits_failed: Vec<String> = Vec::new();
     let mut launcher_built: Result<(), String> = Ok(());
