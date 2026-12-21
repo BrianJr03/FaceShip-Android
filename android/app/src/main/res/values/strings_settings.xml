@@ -92,6 +92,35 @@
     <string name="settings_crash_share_failed">Couldn\'t share that report</string>
     <string name="settings_crash_delete_failed">Couldn\'t delete that report</string>
 
+    <!-- App icon: the planet ships in the APK; the Starship is a home screen shortcut drawn on this device from the player's game files. -->
+    <string name="settings_app_icon_title">App icon</string>
+    <string name="settings_app_icon_note">The app drawer always shows the planet. The Starship goes on your home screen as a shortcut.</string>
+    <string name="settings_app_icon_planet">Planet</string>
+    <string name="settings_app_icon_planet_caption">Built in</string>
+    <string name="settings_app_icon_starship">Starship</string>
+    <string name="settings_app_icon_starship_caption">From your game files</string>
+    <string name="settings_app_icon_never_shared">Made from your own game files on this device, never shared.</string>
+    <string name="settings_app_icon_needs_game_files">Needs your game files</string>
+    <string name="settings_app_icon_set_up">Set up game files</string>
+    <string name="settings_app_icon_on_home">On your home screen</string>
+    <string name="settings_app_icon_starship_description">Press the Starship to draw it from your game files and add it to your home screen.</string>
+    <string name="settings_app_icon_starship_redraw">Press the Starship to redraw it from your game files. To go back to the planet, remove it from your home screen.</string>
+    <string name="settings_app_icon_starship_files_gone">Bring your game files back to redraw the Starship. To go back to the planet, remove it from your home screen.</string>
+    <string name="settings_app_icon_getting">Getting the Starship from your game files… %1$d%%</string>
+    <string name="settings_app_icon_no_ship">Your game files don\'t have the Starship picture.</string>
+    <string name="settings_app_icon_not_found">Couldn\'t get the Starship: your game files weren\'t found.</string>
+    <string name="settings_app_icon_not_saved">Couldn\'t save the Starship picture. Free up some space, then retry.</string>
+    <string name="settings_app_icon_confirm_top">Confirm on the top screen</string>
+    <string name="settings_app_icon_confirm">Confirm on your home screen\'s prompt</string>
+    <string name="settings_app_icon_added">Starship added to your home screen.</string>
+    <string name="settings_app_icon_updated">Starship icon updated.</string>
+    <string name="settings_app_icon_pin_failed">Your home screen didn\'t add the shortcut. Try again.</string>
+    <string name="settings_app_icon_planet_help">Long-press the Starship on your home screen and remove it. FaceShip stays in your app drawer.</string>
+    <string name="settings_app_icon_unsupported">Your home screen app can\'t add shortcuts. Save the picture and set it as FaceShip\'s icon there.</string>
+    <string name="settings_app_icon_save">Save icon picture</string>
+    <string name="settings_app_icon_saved">Icon picture saved.</string>
+    <string name="settings_app_icon_save_failed">Couldn\'t save the picture.</string>
+
     <string name="settings_section_about">About</string>
     <string name="settings_licenses_title">Open source licenses</string>
     <string name="settings_licenses_description">The libraries, fonts and crates in this app, and their licenses</string>

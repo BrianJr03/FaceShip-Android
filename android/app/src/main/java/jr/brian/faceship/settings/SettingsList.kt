@@ -12,6 +12,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -28,12 +29,14 @@ import jr.brian.faceship.ui.components.FsRowText
 import jr.brian.faceship.ui.components.FsSwitchRow
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
+import kotlinx.coroutines.launch
 
 /**
  * The settings, a titled card per section. Rows take gamepad focus on the top screen and taps on
  * the deck; [firstRow] is where the top screen puts focus first and [screenSwitch] is the "Use
  * the second screen" row, which reports its focus to [onScreenSwitchFocus]. Showing it looks at
  * the game's files again. Open source licenses opens in its place, on this screen only.
+ * [onBottomScreen] is the deck on the second display, where the launcher's confirmations don't show.
  */
 @Composable
 fun SettingsList(
@@ -44,9 +47,11 @@ fun SettingsList(
     firstRow: FocusRequester? = null,
     screenSwitch: FocusRequester? = null,
     onScreenSwitchFocus: (Boolean) -> Unit = {},
+    onBottomScreen: Boolean = false,
 ) {
     LaunchedEffect(Unit) { onIntent(SettingsIntent.Refresh) }
     val scroll = rememberScrollState()
+    val scope = rememberCoroutineScope()
     var licensesOpen by rememberSaveable { mutableStateOf(false) }
     var licensesClosed by remember { mutableStateOf(false) }
     if (licensesOpen) {
@@ -102,6 +107,16 @@ fun SettingsList(
                     description = stringResource(R.string.settings_reset_ship_description),
                 )
             }
+            AppIconRows(
+                state = state,
+                onIntent = onIntent,
+                onGoToGameFiles = {
+                    scope.launch { scroll.animateScrollTo(0) }
+                    firstRow?.let { runCatching { it.requestFocus() } }
+                },
+                gamepad = firstRow != null,
+                onBottomScreen = onBottomScreen,
+            )
         }
         AboutSection(onOpenLicenses = { licensesOpen = true }, refocus = licensesClosed)
     }

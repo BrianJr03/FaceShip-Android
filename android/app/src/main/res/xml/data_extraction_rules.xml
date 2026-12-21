@@ -6,6 +6,8 @@
      from the game files (theme-art) lives in noBackupFilesDir, which no backup takes, and must
      never be included here. Vulkan drivers (drivers, driver-state) live there too and are never
      backed up; a restored active driver that isn't in the store reads as the system's.
+     The Starship shortcut's icon is drawn in memory from that art and
+     never written by the app, and whether it is pinned is read from the system, not saved.
      Keep in step with full_backup_content.xml. -->
 <data-extraction-rules>
     <cloud-backup>

@@ -26,6 +26,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import jr.brian.faceship.R
 import jr.brian.faceship.settings.SettingsEffect
 import jr.brian.faceship.settings.SettingsEffects
@@ -84,7 +85,7 @@ fun SettingsShowcase(
     modifier: Modifier = Modifier,
     effects: Flow<SettingsEffect> = emptyFlow(),
 ) {
-    SettingsEffects(effects)
+    SettingsEffects(effects, onIntent)
     val first = remember { FocusRequester() }
     val screenSwitch = remember { FocusRequester() }
     // The rail's showcase is subcomposed during layout, after the replaced one is gone: whatever
@@ -93,6 +94,11 @@ fun SettingsShowcase(
     val startFocus = remember { state.startFocus }
     var switchFocused by remember { mutableStateOf(false) }
     val currentOnIntent by rememberUpdatedState(onIntent)
+    // The launcher's pin confirmation pauses the app; coming back is when to ask what it did.
+    LifecycleResumeEffect(Unit) {
+        currentOnIntent(SettingsIntent.AppIconVisible(true))
+        onPauseOrDispose { currentOnIntent(SettingsIntent.AppIconVisible(false)) }
+    }
     LaunchedEffect(Unit) {
         withFrameNanos { }
         val onSwitch = startFocus == SettingsStartFocus.ScreenSwitch &&

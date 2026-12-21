@@ -192,6 +192,7 @@ private fun DeckPanel(
             state = settings,
             onIntent = onSettingsIntent,
             contentPadding = PaddingValues(vertical = focusEdgeRoom()),
+            onBottomScreen = !rail,
             modifier = modifier,
         )
     }

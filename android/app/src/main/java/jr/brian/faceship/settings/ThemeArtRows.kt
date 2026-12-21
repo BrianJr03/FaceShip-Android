@@ -1,6 +1,7 @@
 package jr.brian.faceship.settings
 
 import android.text.format.Formatter
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -112,6 +113,7 @@ internal fun ThemeArtRows(
     ) {
         when (status) {
             ArtStatus.Building -> BuildingStatus(
+                messageRes = R.string.settings_theme_art_building,
                 progress = (state.themeArt as? ThemeArtState.Building)?.progress ?: 0f,
                 onCancel = { onIntent(SettingsIntent.CancelThemeArt) },
                 cancelFocus = action,
@@ -158,15 +160,22 @@ internal fun ThemeArtRows(
     }
 }
 
+/** A build's progress, [messageRes] taking the percent, with Cancel. */
 @Composable
-private fun BuildingStatus(progress: Float, onCancel: () -> Unit, cancelFocus: FocusRequester, modifier: Modifier = Modifier) {
+internal fun BuildingStatus(
+    @StringRes messageRes: Int,
+    progress: Float,
+    onCancel: () -> Unit,
+    cancelFocus: FocusRequester,
+    modifier: Modifier = Modifier,
+) {
     val colors = FsTheme.colors
     Column(
         modifier = modifier.padding(horizontal = FsTheme.spacing.md, vertical = FsTheme.spacing.xs),
         verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm),
     ) {
         Text(
-            text = stringResource(R.string.settings_theme_art_building, (progress * PERCENT).roundToInt()),
+            text = stringResource(messageRes, (progress * PERCENT).roundToInt()),
             style = FsTheme.typography.body,
             color = colors.textPrimary,
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },

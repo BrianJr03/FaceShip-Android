@@ -5,6 +5,8 @@ import android.content.ClipData
 import android.content.Intent
 import android.text.format.Formatter
 import android.util.Log
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts.CreateDocument
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -13,7 +15,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -22,6 +26,7 @@ import androidx.core.net.toUri
 import java.text.DateFormat
 import java.util.Date
 import jr.brian.faceship.R
+import jr.brian.faceship.appicon.DeviceStarshipShortcut
 import jr.brian.faceship.ui.components.FsButton
 import jr.brian.faceship.ui.components.FsButtonStyle
 import jr.brian.faceship.ui.components.FsFocusRow
@@ -100,13 +105,18 @@ private fun CrashReportRow(report: CrashReportFile, confirming: Boolean, onShare
 }
 
 /**
- * Opens the share sheet for each [SettingsEffect.Share]. Only the top screen's activity calls
- * this, so a share pressed on either screen opens one sheet there.
+ * Opens the share sheet for each [SettingsEffect.Share], and the system Save dialog for the
+ * Starship icon's picture, whose answer goes to [onIntent]. Only the top screen's activity calls
+ * this, so a press on either screen opens one sheet or dialog there.
  */
 @Composable
-fun SettingsEffects(effects: Flow<SettingsEffect>) {
+fun SettingsEffects(effects: Flow<SettingsEffect>, onIntent: (SettingsIntent) -> Unit) {
     val context = LocalContext.current
     val title = stringResource(R.string.settings_crash_share_title)
+    val currentOnIntent by rememberUpdatedState(onIntent)
+    val savePicture = rememberLauncherForActivityResult(CreateDocument(DeviceStarshipShortcut.PICTURE_MIME_TYPE)) { uri ->
+        currentOnIntent(SettingsIntent.StarshipPictureTarget(uri?.toString()))
+    }
     LaunchedEffect(effects) {
         effects.collect { effect ->
             when (effect) {
@@ -122,6 +132,12 @@ fun SettingsEffects(effects: Flow<SettingsEffect>) {
                     } catch (e: ActivityNotFoundException) {
                         Log.w(TAG, "no share sheet", e)
                     }
+                }
+                SettingsEffect.PickStarshipPictureTarget -> try {
+                    savePicture.launch(DeviceStarshipShortcut.PICTURE_FILE_NAME)
+                } catch (e: ActivityNotFoundException) {
+                    Log.w(TAG, "no save dialog", e)
+                    currentOnIntent(SettingsIntent.StarshipPictureTarget(null))
                 }
             }
         }

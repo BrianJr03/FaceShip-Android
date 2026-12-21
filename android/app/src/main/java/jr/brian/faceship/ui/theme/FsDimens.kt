@@ -50,6 +50,10 @@ data class FsFocus(
     val scaleControl: Float = 1.06f,
     /** Rows and cards, where a big scale would crowd neighbors. */
     val scaleRow: Float = 1.02f,
+    /** Picture tiles side by side, such as the app icon choices. */
+    val scaleTile: Float = 1.04f,
+    /** The accent outline of a chosen tile. */
+    val selectedWidth: Dp = 2.dp,
     val minTarget: Dp = 48.dp,
     /** Minimum height of a compact bottom-screen touch button (the deck's Import and Play). */
     val touchActionHeight: Dp = 64.dp,
@@ -94,6 +98,10 @@ data class FsSky(
     val swatchDot: Dp = 12.dp,
     /** A theme that can't be chosen yet shows its swatch at this opacity. */
     val swatchDisabledAlpha: Float = 0.4f,
+    /** An app icon choice in Settings: the tile's width and its icon preview, with the chosen check. */
+    val appIconTile: Dp = 128.dp,
+    val appIconPreview: Dp = 72.dp,
+    val appIconBadge: Dp = 22.dp,
     /** Home's ship: as tall as [planetLarge]'s sphere, so it keeps the planet's clearances. */
     val ship: Dp = 120.dp,
     /** The ship's gold halo: radius as a share of [ship], and strength at its center. */

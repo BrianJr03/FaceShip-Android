@@ -7,6 +7,11 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import jr.brian.faceship.R
+import jr.brian.faceship.appicon.AppIconController
+import jr.brian.faceship.appicon.AppIconStatus
+import jr.brian.faceship.appicon.StarshipArt
+import jr.brian.faceship.appicon.StarshipShortcut
+import jr.brian.faceship.appicon.starshipArt
 import jr.brian.faceship.drivers.DriverStoreRepository
 import jr.brian.faceship.drivers.DriverStoreState
 import jr.brian.faceship.themeart.ThemeArtRepository
@@ -69,7 +74,12 @@ data class SettingsUiState(
     val confirmClearArt: Long? = null,
     /** Goes up each time a build the player watched ends with art; each new one is announced once. */
     val themeArtReadyCount: Int = 0,
+    /** The app icon: whether the Starship shortcut is on the home screen, and what a press did. */
+    val appIcon: AppIconStatus = AppIconStatus(),
 ) {
+    /** Where the Starship icon's picture stands. */
+    val starshipArt: StarshipArt get() = starshipArt(files, themeArt)
+
     /** The game's files were found the last time they were looked at. */
     val gameFilesPresent: Boolean get() = files?.gameFiles?.present == true
 
@@ -157,11 +167,29 @@ sealed interface SettingsIntent {
 
     /** The first press asks to confirm; the second on the same report deletes it. */
     data class DeleteCrashReport(val name: String) : SettingsIntent
+
+    /** Planet is always the app's icon; with the Starship pinned this says how to remove it. */
+    data object PressPlanet : SettingsIntent
+
+    /** Gets the art, pins, redraws or saves the Starship, whichever fits its state now. */
+    data class PressStarship(val onBottomScreen: Boolean) : SettingsIntent
+
+    /** Opens the system Save dialog for the Starship icon's picture. */
+    data object SaveStarshipPicture : SettingsIntent
+
+    /** The document picked in the Save dialog, or null when it was canceled. */
+    data class StarshipPictureTarget(val uri: String?) : SettingsIntent
+
+    /** The top screen's Settings is showing with the app in front (true) or not anymore (false). */
+    data class AppIconVisible(val visible: Boolean) : SettingsIntent
 }
 
 sealed interface SettingsEffect {
     /** Open the share sheet for [target]; only the top screen's activity collects this. */
     data class Share(val target: ShareTarget) : SettingsEffect
+
+    /** Open the system Save dialog for the Starship icon's PNG; only the top screen's activity collects this. */
+    data object PickStarshipPictureTarget : SettingsEffect
 }
 
 /** What the view model keeps itself, beside the saved settings. */
@@ -188,6 +216,7 @@ class SettingsViewModel @Inject constructor(
     private val gameData: GameDataRepository,
     private val themeArt: ThemeArtRepository,
     private val driverStore: DriverStoreRepository,
+    starshipShortcut: StarshipShortcut = StarshipShortcut.None,
 ) : ViewModel() {
 
     private val filesState = MutableStateFlow(FilesState())
@@ -208,7 +237,20 @@ class SettingsViewModel @Inject constructor(
     /** The saved theme, then each change; no default before the first read. */
     val theme: Flow<ThemeChoice> = repository.settings.map { it.theme }.distinctUntilChanged()
 
-    val state: StateFlow<SettingsUiState> = combine(repository.settings, filesState, themeArt.state) { settings, files, art ->
+    private val appIcon = AppIconController(
+        scope = viewModelScope,
+        shortcut = starshipShortcut,
+        themeArt = themeArt,
+        files = { filesState.value.files },
+        pickPictureTarget = { effectChannel.send(SettingsEffect.PickStarshipPictureTarget) },
+    )
+
+    val state: StateFlow<SettingsUiState> = combine(
+        repository.settings,
+        filesState,
+        themeArt.state,
+        appIcon.status,
+    ) { settings, files, art, icon ->
         SettingsUiState(
             animateStars = settings.animateStars,
             shipPosition = settings.shipPosition,
@@ -231,6 +273,7 @@ class SettingsViewModel @Inject constructor(
             galaxyBannerDismissed = settings.galaxyBannerDismissed,
             confirmClearArt = files.confirmClearArt,
             themeArtReadyCount = files.themeArtReadyCount,
+            appIcon = icon,
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, SettingsUiState())
 
@@ -250,7 +293,10 @@ class SettingsViewModel @Inject constructor(
             }
             SettingsIntent.ResetShipPosition -> viewModelScope.launch { repository.setShipPosition(null) }
             is SettingsIntent.SetShipSize -> viewModelScope.launch { repository.setShipSize(intent.size) }
-            SettingsIntent.Refresh -> refresh()
+            SettingsIntent.Refresh -> {
+                refresh()
+                appIcon.check(resumed = false)
+            }
             is SettingsIntent.SelectDriver -> viewModelScope.launch { driverStore.select(intent.key).onSuccess { loadDrivers() } }
             SettingsIntent.UseDriverFolderPackage -> viewModelScope.launch { driverStore.useFolderPackage().onSuccess { loadDrivers() } }
             is SettingsIntent.SetTheme -> when {
@@ -261,6 +307,7 @@ class SettingsViewModel @Inject constructor(
             SettingsIntent.BuildThemeArt -> themeArt.build()
             SettingsIntent.CancelThemeArt -> if (themeArt.state.value is ThemeArtState.Building) {
                 artCanceled = true
+                appIcon.cancelArt()
                 themeArt.cancel()
             }
             SettingsIntent.ClearThemeArt -> clearArt()
@@ -294,6 +341,14 @@ class SettingsViewModel @Inject constructor(
             is SettingsIntent.CutoutPresent -> filesState.update { it.copy(hasCutout = intent.present) }
             is SettingsIntent.ShareCrashReport -> share(intent.name)
             is SettingsIntent.DeleteCrashReport -> delete(intent.name)
+            SettingsIntent.PressPlanet -> appIcon.pressPlanet()
+            is SettingsIntent.PressStarship -> {
+                appIcon.pressStarship(intent.onBottomScreen)
+                if (state.value.starshipArt == StarshipArt.NeedsGameFiles) refresh()
+            }
+            SettingsIntent.SaveStarshipPicture -> appIcon.savePicture()
+            is SettingsIntent.StarshipPictureTarget -> appIcon.writePicture(intent.uri)
+            is SettingsIntent.AppIconVisible -> appIcon.setVisible(intent.visible)
         }
     }
 
@@ -304,7 +359,8 @@ class SettingsViewModel @Inject constructor(
     /** Intents the player didn't press, which leave a pending confirmation alone. */
     private fun SettingsIntent.passive(): Boolean =
         this is SettingsIntent.SecondScreenPresent || this is SettingsIntent.CutoutPresent ||
-            this == SettingsIntent.ScreenSwitchRefocusDone
+            this == SettingsIntent.ScreenSwitchRefocusDone || this is SettingsIntent.AppIconVisible ||
+            this is SettingsIntent.StarshipPictureTarget
 
     /** Read from what this view model holds, so it is current inside a coroutine too. */
     private fun canChoose(theme: ThemeChoice): Boolean =
