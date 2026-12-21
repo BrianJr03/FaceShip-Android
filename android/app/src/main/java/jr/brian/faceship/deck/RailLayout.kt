@@ -24,6 +24,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import jr.brian.faceship.R
 import jr.brian.faceship.home.ModItem
@@ -39,6 +40,10 @@ import jr.brian.faceship.ui.theme.FsTheme
 private const val RAIL_SHARE = 0.35f
 private const val RAIL_MAX_SHARE = 0.5f
 internal val RailMinWidth = 320.dp
+
+/** Half the width at most, even where that is under [RailMinWidth] (a phone held upright). */
+internal fun railWidth(maxWidth: Dp): Dp =
+    (maxWidth * RAIL_SHARE).coerceAtLeast(RailMinWidth).coerceAtMost(maxWidth * RAIL_MAX_SHARE)
 
 /**
  * One screen: the [showcase] with the deck docked beside it as a [rail] about a third of the
@@ -62,7 +67,7 @@ fun RailLayout(
         currentOnFocusIntent(RailFocusIntent.Moved)
     }
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-        val railWidth = (maxWidth * RAIL_SHARE).coerceIn(RailMinWidth, maxWidth * RAIL_MAX_SHARE)
+        val railWidth = railWidth(maxWidth)
         Row(modifier = Modifier.fillMaxSize()) {
             Box(
                 modifier = Modifier
