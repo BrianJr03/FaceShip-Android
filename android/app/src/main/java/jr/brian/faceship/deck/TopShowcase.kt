@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -38,6 +37,7 @@ import jr.brian.faceship.settings.ThemeArtReadySnackbar
 import jr.brian.faceship.ui.components.LocalShowcaseGround
 import jr.brian.faceship.ui.components.NebulaBackground
 import jr.brian.faceship.ui.focus.listEndMargin
+import jr.brian.faceship.ui.system.fsSafeDrawing
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
 import kotlinx.coroutines.flow.Flow
@@ -104,7 +104,7 @@ fun SettingsShowcase(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeDrawing),
+                .windowInsetsPadding(WindowInsets.fsSafeDrawing),
             verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm),
         ) {
             Text(
@@ -134,7 +134,7 @@ fun SettingsShowcase(
             readyCount = state.themeArtReadyCount,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .windowInsetsPadding(WindowInsets.fsSafeDrawing)
                 .padding(FsTheme.spacing.xl),
         )
     }

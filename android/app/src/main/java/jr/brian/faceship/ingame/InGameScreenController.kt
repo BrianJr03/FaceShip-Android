@@ -7,6 +7,7 @@ import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.ComposeView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -19,10 +20,12 @@ import jr.brian.faceship.R
 import jr.brian.faceship.dual.BottomScreenController
 import jr.brian.faceship.mods.FrontModRepository
 import jr.brian.faceship.settings.PrefsSettingsRepository
+import jr.brian.faceship.settings.ScreenSetting
 import jr.brian.faceship.settings.ThemeSetting
 import jr.brian.faceship.themeart.ThemeArt
 import jr.brian.faceship.themeart.readSavedThemeArt
 import jr.brian.faceship.themeart.useGameArt
+import jr.brian.faceship.ui.system.LocalAvoidCutout
 import jr.brian.faceship.ui.theme.FsTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -74,6 +77,7 @@ class InGameScreenController(
     private val theme = MutableStateFlow(ThemeSetting.theme(activity))
     private val gameArtOn = MutableStateFlow(ThemeSetting.useGameArt(activity))
     private val starPointer = MutableStateFlow(ThemeSetting.starPointer(activity))
+    private val avoidCutout = MutableStateFlow(ScreenSetting.avoidCutout(activity))
 
     /** The Galaxy art as saved; this process never builds it. */
     private val themeArt = MutableStateFlow<ThemeArt?>(null)
@@ -102,6 +106,7 @@ class InGameScreenController(
                 theme.value = it.theme
                 gameArtOn.value = useGameArt(it)
                 starPointer.value = it.starPointer
+                avoidCutout.value = it.avoidCutout
             }
         }
         scope.launch {
@@ -116,13 +121,15 @@ class InGameScreenController(
         val artOn by gameArtOn.collectAsStateWithLifecycle()
         val art by themeArt.collectAsStateWithLifecycle()
         val pointer by starPointer.collectAsStateWithLifecycle()
+        val keepClear by avoidCutout.collectAsStateWithLifecycle()
         FsTheme(
             theme = current,
             animateStars = stars,
             themeArt = art.takeIf { artOn },
             starPointer = pointer,
-            content = content,
-        )
+        ) {
+            CompositionLocalProvider(LocalAvoidCutout provides keepClear, content = content)
+        }
     }
 
     fun onIntent(intent: InGameIntent) {

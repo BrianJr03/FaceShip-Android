@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -29,6 +28,7 @@ import jr.brian.faceship.ui.components.FsButton
 import jr.brian.faceship.ui.components.FsButtonStyle
 import jr.brian.faceship.ui.components.NebulaBackground
 import jr.brian.faceship.ui.components.StarBitBurst
+import jr.brian.faceship.ui.system.fsSafeDrawing
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
 
@@ -104,7 +104,7 @@ fun ReadyToPlayScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeDrawing),
+                .windowInsetsPadding(WindowInsets.fsSafeDrawing),
             contentAlignment = Alignment.Center,
         ) {
             StarBitBurst(modifier = Modifier.size(FsTheme.sky.starBitReach * 2))

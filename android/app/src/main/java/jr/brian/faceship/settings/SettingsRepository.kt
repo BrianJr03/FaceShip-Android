@@ -63,6 +63,8 @@ data class AppSettings(
     val starPointer: Boolean = true,
     /** The home screen's "Try the Galaxy theme" banner was acted on or dismissed, so it stays away. */
     val galaxyBannerDismissed: Boolean = false,
+    /** The screens and the game keep clear of a camera cutout; only offered where a display has one. */
+    val avoidCutout: Boolean = true,
 )
 
 interface SettingsRepository {
@@ -96,4 +98,6 @@ interface SettingsRepository {
     suspend fun setStarPointer(on: Boolean): Result<Unit>
 
     suspend fun setGalaxyBannerDismissed(): Result<Unit>
+
+    suspend fun setAvoidCutout(on: Boolean): Result<Unit>
 }

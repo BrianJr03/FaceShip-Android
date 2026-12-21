@@ -75,6 +75,8 @@ import jr.brian.faceship.ui.components.ShipPlacement
 import jr.brian.faceship.ui.components.releaseThemeArt
 import jr.brian.faceship.ui.focus.ActivationFallback
 import jr.brian.faceship.ui.focus.LocalActivationFallback
+import jr.brian.faceship.ui.system.LocalAvoidCutout
+import jr.brian.faceship.ui.system.anyDisplayHasCutout
 import jr.brian.faceship.ui.system.keepSystemBarsHidden
 import jr.brian.faceship.ui.theme.FsTheme
 import kotlinx.coroutines.flow.map
@@ -110,6 +112,7 @@ class HomeActivity : ComponentActivity() {
     private var railFocus by mutableStateOf(RailFocusState())
     private lateinit var savedTheme: ThemeChoice
     private var savedStarPointer = true
+    private var savedAvoidCutout = true
 
     @Inject lateinit var themeArt: ThemeArtRepository
 
@@ -128,6 +131,7 @@ class HomeActivity : ComponentActivity() {
         keepSystemBarsHidden()
         savedTheme = ThemeSetting.theme(this)
         savedStarPointer = ThemeSetting.starPointer(this)
+        savedAvoidCutout = ScreenSetting.avoidCutout(this)
         setContent {
             setSingletonImageLoaderFactory(GbImages::imageLoader)
             CompositionLocalProvider(LocalActivationFallback provides activationFallback) {
@@ -197,6 +201,7 @@ class HomeActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        settings.onIntent(SettingsIntent.CutoutPresent(anyDisplayHasCutout()))
         deckShowing = bottomScreen.showing
         holdThemeArt = true
         gameStarting = false
@@ -244,8 +249,9 @@ class HomeActivity : ComponentActivity() {
 
     /**
      * [FsTheme] with the player's settings, so a change shows on both screens at once. The theme
-     * starts from [savedTheme] (and the Star Pointer from [savedStarPointer]) so the first frame is
-     * already in it. The game card's logo ([LocalGameLogo]) shows in every theme.
+     * starts from [savedTheme] (and the Star Pointer from [savedStarPointer], the cutout choice
+     * from [savedAvoidCutout]) so the first frame is already in it. The game card's logo
+     * ([LocalGameLogo]) shows in every theme.
      */
     @Composable
     private fun AppTheme(content: @Composable () -> Unit) {
@@ -256,6 +262,7 @@ class HomeActivity : ComponentActivity() {
             .collectAsStateWithLifecycle(initialValue = false)
         val starPointer by remember { settingsRepository.settings.map { it.starPointer } }
             .collectAsStateWithLifecycle(initialValue = savedStarPointer)
+        val avoidCutout by settings.avoidCutout.collectAsStateWithLifecycle(initialValue = savedAvoidCutout)
         val art = if (holdThemeArt) themeArtFor(theme, gameArtOn, artState) else null
         val logo = if (holdThemeArt) gameLogoFor(gameArtOn, artState) else null
         FsTheme(
@@ -264,7 +271,11 @@ class HomeActivity : ComponentActivity() {
             themeArt = art,
             starPointer = starPointer,
         ) {
-            CompositionLocalProvider(LocalGameLogo provides logo, content = content)
+            CompositionLocalProvider(
+                LocalGameLogo provides logo,
+                LocalAvoidCutout provides avoidCutout,
+                content = content,
+            )
         }
     }
 

@@ -125,6 +125,14 @@ class PrefsSettingsRepository internal constructor(
         }
     }
 
+    override suspend fun setAvoidCutout(on: Boolean): Result<Unit> = withContext(io) {
+        runCatching {
+            val store = prefs.value
+            store.edit(commit = true) { putBoolean(KEY_AVOID_CUTOUT, on) }
+            check(store.read().avoidCutout == on) { "settings not saved" }
+        }
+    }
+
     private fun SharedPreferences.read(): AppSettings {
         val defaults = AppSettings()
         return AppSettings(
@@ -138,6 +146,7 @@ class PrefsSettingsRepository internal constructor(
             useGameArt = getBoolean(KEY_USE_GAME_ART, defaults.useGameArt),
             starPointer = getBoolean(KEY_STAR_POINTER, defaults.starPointer),
             galaxyBannerDismissed = getBoolean(KEY_GALAXY_BANNER_DISMISSED, defaults.galaxyBannerDismissed),
+            avoidCutout = getBoolean(KEY_AVOID_CUTOUT, defaults.avoidCutout),
         )
     }
 
@@ -147,7 +156,10 @@ class PrefsSettingsRepository internal constructor(
     }
 
     internal companion object {
-        /** Also read by the `:game` process through [GameDriverSetting], [ScreenSetting] and [ThemeSetting] (theme, game art and Star Pointer). */
+        /**
+         * Also read by the `:game` process through [GameDriverSetting], [ScreenSetting] (second
+         * screen, camera cutout) and [ThemeSetting] (theme, game art and Star Pointer).
+         */
         const val PREFS = "settings"
         const val KEY_DRIVER = "driver"
         const val KEY_USE_SECOND_SCREEN = "use_second_screen"
@@ -160,5 +172,6 @@ class PrefsSettingsRepository internal constructor(
         const val KEY_SHIP_Y = "ship_y"
         const val KEY_SHIP_SIZE = "ship_size"
         const val KEY_DISCOVER_RIIVOLUTION_ONLY = "discover_riivolution_only"
+        const val KEY_AVOID_CUTOUT = "avoid_cutout"
     }
 }

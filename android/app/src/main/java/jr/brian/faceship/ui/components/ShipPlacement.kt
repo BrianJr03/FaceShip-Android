@@ -3,7 +3,6 @@ package jr.brian.faceship.ui.components
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
@@ -30,6 +29,7 @@ import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.LayoutDirection
 import jr.brian.faceship.settings.ShipSize
+import jr.brian.faceship.ui.system.fsSafeDrawing
 import jr.brian.faceship.ui.theme.FsSky
 import jr.brian.faceship.ui.theme.FsTheme
 import kotlin.math.roundToInt
@@ -186,7 +186,7 @@ internal fun ShipLayer(drag: ShipDrag, keepOut: ShipKeepOut, modifier: Modifier 
     val placement = LocalShipPlacement.current
     val saved = placement.position
     val scale = FsTheme.sky.shipScale(placement.size)
-    val insets = WindowInsets.safeDrawing
+    val insets = WindowInsets.fsSafeDrawing
     val gap = FsTheme.spacing.sm
     Layout(
         content = { HeroMark(scale = scale) },

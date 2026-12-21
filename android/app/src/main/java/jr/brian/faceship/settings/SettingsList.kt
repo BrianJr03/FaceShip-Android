@@ -62,9 +62,9 @@ fun SettingsList(
         verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.xl),
     ) {
         GameFilesSection(state = state, onIntent = onIntent, firstRow = firstRow)
-        if (state.hasSecondScreen) {
+        if (state.showsScreensSection) {
             ScreensSection(
-                useSecondScreen = state.useSecondScreen,
+                state = state,
                 onIntent = onIntent,
                 switchRow = screenSwitch,
                 onSwitchFocus = onScreenSwitchFocus,
@@ -138,6 +138,7 @@ private fun SettingsListPreview() {
             state = SettingsUiState(
                 animateStars = true,
                 hasSecondScreen = true,
+                hasCutout = true,
                 files = previewFiles(installed = true),
                 confirmDelete = PREVIEW_REPORT_OLDER,
             ),
@@ -156,7 +157,8 @@ private fun SettingsListEmptyPreview() {
             state = SettingsUiState(
                 animateStars = false,
                 useSecondScreen = false,
-                hasSecondScreen = true,
+                hasCutout = true,
+                avoidCutout = false,
                 files = previewFiles(installed = false),
                 notice = SettingsNotice.DeleteFailed,
             ),

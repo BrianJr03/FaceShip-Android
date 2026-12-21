@@ -73,26 +73,37 @@ internal fun GameFilesSection(state: SettingsUiState, onIntent: (SettingsIntent)
 }
 
 /**
- * Only on a device with a second display. Off takes the bottom screen down at once and docks the
- * deck beside the showcase; the game reads it as it starts.
+ * "Use the second screen" only on a device with a second display: Off takes the bottom screen
+ * down at once and docks the deck beside the showcase. "Avoid camera cutout" only where a display
+ * has a camera cutout: the screens follow it at once. The game reads both as it starts.
  */
 @Composable
 internal fun ScreensSection(
-    useSecondScreen: Boolean,
+    state: SettingsUiState,
     onIntent: (SettingsIntent) -> Unit,
     switchRow: FocusRequester?,
     onSwitchFocus: (Boolean) -> Unit,
 ) {
     SettingsSection(title = stringResource(R.string.settings_section_screens)) {
-        FsSwitchRow(
-            title = stringResource(R.string.settings_use_second_screen_title),
-            description = stringResource(R.string.settings_use_second_screen_description),
-            checked = useSecondScreen,
-            onCheckedChange = { onIntent(SettingsIntent.SetUseSecondScreen(it)) },
-            modifier = Modifier
-                .then(if (switchRow != null) Modifier.focusRequester(switchRow) else Modifier)
-                .onFocusChanged { onSwitchFocus(it.hasFocus) },
-        )
+        if (state.hasSecondScreen) {
+            FsSwitchRow(
+                title = stringResource(R.string.settings_use_second_screen_title),
+                description = stringResource(R.string.settings_use_second_screen_description),
+                checked = state.useSecondScreen,
+                onCheckedChange = { onIntent(SettingsIntent.SetUseSecondScreen(it)) },
+                modifier = Modifier
+                    .then(if (switchRow != null) Modifier.focusRequester(switchRow) else Modifier)
+                    .onFocusChanged { onSwitchFocus(it.hasFocus) },
+            )
+        }
+        if (state.hasCutout) {
+            FsSwitchRow(
+                title = stringResource(R.string.settings_avoid_cutout_title),
+                description = stringResource(R.string.settings_avoid_cutout_description),
+                checked = state.avoidCutout,
+                onCheckedChange = { onIntent(SettingsIntent.SetAvoidCutout(it)) },
+            )
+        }
     }
 }
 

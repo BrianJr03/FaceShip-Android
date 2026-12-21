@@ -38,8 +38,11 @@ data class SettingsUiState(
     val driver: DriverChoice = AppSettings().driver,
     val useSecondScreen: Boolean = AppSettings().useSecondScreen,
     val theme: ThemeChoice = AppSettings().theme,
-    /** The device has a second display right now; the Screens section shows only then. */
+    /** The device has a second display right now; "Use the second screen" shows only then. */
     val hasSecondScreen: Boolean = false,
+    val avoidCutout: Boolean = AppSettings().avoidCutout,
+    /** A display of the device has a camera cutout; "Avoid camera cutout" shows only then. */
+    val hasCutout: Boolean = false,
     /** Null until the files were first looked at. */
     val files: GameDataStatus? = null,
     val filesFailed: Boolean = false,
@@ -72,6 +75,9 @@ data class SettingsUiState(
 
     /** The Galaxy theme's art rows (rebuild, clear, "Use game art") show under it. */
     val showsThemeArtRows: Boolean get() = theme == ThemeChoice.Galaxy || themeArt is ThemeArtState.Ready
+
+    /** The Screens section shows when it has a row: a second display or a camera cutout. */
+    val showsScreensSection: Boolean get() = hasSecondScreen || hasCutout
 
     /** "Star Pointer on focus" shows only while Galaxy, the one theme with the pointer, is in use. */
     val showsStarPointerRow: Boolean get() = theme == ThemeChoice.Galaxy
@@ -134,6 +140,12 @@ sealed interface SettingsIntent {
     /** From the home screen as displays come and go: whether a second display is there. */
     data class SecondScreenPresent(val present: Boolean) : SettingsIntent
 
+    /** Applies to the screens at once; the game reads it as it starts. */
+    data class SetAvoidCutout(val on: Boolean) : SettingsIntent
+
+    /** From the home screen as it starts: whether any display has a camera cutout. */
+    data class CutoutPresent(val present: Boolean) : SettingsIntent
+
     data class ShareCrashReport(val name: String) : SettingsIntent
 
     /** The first press asks to confirm; the second on the same report deletes it. */
@@ -152,6 +164,7 @@ private data class FilesState(
     val confirmDelete: String? = null,
     val notice: SettingsNotice? = null,
     val hasSecondScreen: Boolean = false,
+    val hasCutout: Boolean = false,
     val refocusScreenSwitch: Boolean = false,
     val confirmClearArt: Long? = null,
     val themeArtReadyCount: Int = 0,
@@ -180,6 +193,9 @@ class SettingsViewModel @Inject constructor(
     /** The saved "Use the second screen" choice, then each change; no default before the first read. */
     val useSecondScreen: Flow<Boolean> = repository.settings.map { it.useSecondScreen }.distinctUntilChanged()
 
+    /** The saved "Avoid camera cutout" choice, then each change; no default before the first read. */
+    val avoidCutout: Flow<Boolean> = repository.settings.map { it.avoidCutout }.distinctUntilChanged()
+
     /** The saved theme, then each change; no default before the first read. */
     val theme: Flow<ThemeChoice> = repository.settings.map { it.theme }.distinctUntilChanged()
 
@@ -192,6 +208,8 @@ class SettingsViewModel @Inject constructor(
             useSecondScreen = settings.useSecondScreen,
             theme = settings.theme,
             hasSecondScreen = files.hasSecondScreen,
+            avoidCutout = settings.avoidCutout,
+            hasCutout = files.hasCutout,
             files = files.files,
             filesFailed = files.failed,
             confirmDelete = files.confirmDelete,
@@ -262,6 +280,8 @@ class SettingsViewModel @Inject constructor(
             }
             SettingsIntent.ScreenSwitchRefocusDone -> filesState.update { it.copy(refocusScreenSwitch = false) }
             is SettingsIntent.SecondScreenPresent -> filesState.update { it.copy(hasSecondScreen = intent.present) }
+            is SettingsIntent.SetAvoidCutout -> viewModelScope.launch { repository.setAvoidCutout(intent.on) }
+            is SettingsIntent.CutoutPresent -> filesState.update { it.copy(hasCutout = intent.present) }
             is SettingsIntent.ShareCrashReport -> share(intent.name)
             is SettingsIntent.DeleteCrashReport -> delete(intent.name)
         }
@@ -273,7 +293,8 @@ class SettingsViewModel @Inject constructor(
 
     /** Intents the player didn't press, which leave a pending confirmation alone. */
     private fun SettingsIntent.passive(): Boolean =
-        this is SettingsIntent.SecondScreenPresent || this == SettingsIntent.ScreenSwitchRefocusDone
+        this is SettingsIntent.SecondScreenPresent || this is SettingsIntent.CutoutPresent ||
+            this == SettingsIntent.ScreenSwitchRefocusDone
 
     /** Read from what this view model holds, so it is current inside a coroutine too. */
     private fun canChoose(theme: ThemeChoice): Boolean =

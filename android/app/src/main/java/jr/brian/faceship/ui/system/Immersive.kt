@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.mandatorySystemGestures
 import androidx.compose.foundation.layout.only
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.union
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -75,8 +74,9 @@ fun DialogSystemBarsHidden() {
 }
 
 /**
- * [WindowInsets.safeDrawing] plus the bottom edge's system swipe zone, which stays when the bars
- * are hidden: for a screen whose buttons sit at its very bottom, so a swipe up never lands on one.
+ * [WindowInsets.Companion.fsSafeDrawing] plus the bottom edge's system swipe zone, which stays when
+ * the bars are hidden: for a screen whose buttons sit at its very bottom, so a swipe up never lands
+ * on one.
  */
 val WindowInsets.Companion.safeDrawingAboveGestures: WindowInsets
-    @Composable get() = safeDrawing.union(mandatorySystemGestures.only(WindowInsetsSides.Bottom))
+    @Composable get() = fsSafeDrawing.union(mandatorySystemGestures.only(WindowInsetsSides.Bottom))

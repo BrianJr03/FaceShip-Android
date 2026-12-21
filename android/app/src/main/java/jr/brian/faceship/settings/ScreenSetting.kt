@@ -3,9 +3,9 @@ package jr.brian.faceship.settings
 import android.content.Context
 
 /**
- * The saved "Use the second screen" choice, read straight from the preferences: by HomeActivity
- * before its first frame (so a saved Off never flashes the bottom screen up) and by GameActivity
- * in the `:game` process, which starts anew on each Play.
+ * The saved screen choices ("Use the second screen", "Avoid camera cutout"), read straight from
+ * the preferences: by HomeActivity before its first frame (so a saved Off never flashes the bottom
+ * screen up) and by GameActivity in the `:game` process, which starts anew on each Play.
  */
 object ScreenSetting {
 
@@ -13,6 +13,15 @@ object ScreenSetting {
     fun useSecondScreen(context: Context): Boolean =
         context.getSharedPreferences(PrefsSettingsRepository.PREFS, Context.MODE_PRIVATE)
             .getBoolean(PrefsSettingsRepository.KEY_USE_SECOND_SCREEN, AppSettings().useSecondScreen)
+
+    /**
+     * The saved "Avoid camera cutout" choice, for GameActivity as it starts and HomeActivity's
+     * first frame.
+     */
+    @JvmStatic
+    fun avoidCutout(context: Context): Boolean =
+        context.getSharedPreferences(PrefsSettingsRepository.PREFS, Context.MODE_PRIVATE)
+            .getBoolean(PrefsSettingsRepository.KEY_AVOID_CUTOUT, AppSettings().avoidCutout)
 
     /** Whether the bottom screen may be used: the setting is on and no debug extra forces one screen. */
     @JvmStatic

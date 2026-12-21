@@ -4,7 +4,6 @@ import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -24,6 +23,7 @@ import jr.brian.faceship.R
 import jr.brian.faceship.ui.components.FsIconButton
 import jr.brian.faceship.ui.focus.LocalDeckGamepad
 import jr.brian.faceship.ui.focus.isBackKey
+import jr.brian.faceship.ui.system.fsSafeDrawing
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
 
@@ -71,7 +71,7 @@ fun PauseOverlay(
 fun PauseButton(onPause: () -> Unit, modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
-            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .windowInsetsPadding(WindowInsets.fsSafeDrawing)
             .padding(FsTheme.spacing.sm),
     ) {
         FsIconButton(

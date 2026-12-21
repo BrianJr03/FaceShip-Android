@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.Composable
@@ -49,6 +48,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.util.lerp
+import jr.brian.faceship.ui.system.fsSafeDrawing
 import jr.brian.faceship.ui.theme.FsTheme
 
 /**
@@ -121,7 +121,7 @@ fun Modifier.bringIntoViewOnFocus(key: Any? = null): Modifier = composed {
     var size by remember { mutableStateOf(IntSize.Zero) }
     var placed by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val density = LocalDensity.current
-    val insets = WindowInsets.safeDrawing
+    val insets = WindowInsets.fsSafeDrawing
     val spacing = FsTheme.spacing
     val room = LocalFocusRoom.current
     val above = insets.getTop(density) + with(density) { (spacing.xl + room.above).toPx() }
@@ -181,7 +181,7 @@ val LocalFocusRoom = compositionLocalOf { FocusRoom() }
  * Layout and scrolling are unchanged, so [fsScreenPadding] still lets the first item start clear.
  */
 fun Modifier.clipBelowStatusBar(): Modifier = composed {
-    val top = WindowInsets.safeDrawing.getTop(LocalDensity.current).toFloat()
+    val top = WindowInsets.fsSafeDrawing.getTop(LocalDensity.current).toFloat()
     drawWithContent { clipRect(top = top) { this@drawWithContent.drawContent() } }
 }
 
@@ -204,7 +204,7 @@ fun listEndMargin(): Dp = FsTheme.spacing.xxxl
  */
 @Composable
 fun fsScreenPadding(): PaddingValues {
-    val insets = WindowInsets.safeDrawing.asPaddingValues()
+    val insets = WindowInsets.fsSafeDrawing.asPaddingValues()
     val direction = LocalLayoutDirection.current
     val margin = FsTheme.spacing.xl
     return PaddingValues(

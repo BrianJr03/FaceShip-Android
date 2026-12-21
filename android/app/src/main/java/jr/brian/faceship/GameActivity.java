@@ -23,6 +23,7 @@ import jr.brian.faceship.game.GameLibraryStatus;
 import jr.brian.faceship.ingame.InGameScreenController;
 import jr.brian.faceship.settings.GameDriverSetting;
 import jr.brian.faceship.settings.ScreenSetting;
+import jr.brian.faceship.ui.system.Cutout;
 import jr.brian.faceship.ui.system.Immersive;
 
 import org.json.JSONException;
@@ -84,6 +85,10 @@ public class GameActivity extends SDLActivity {
         if (gameLibrary == null) {
             returnToSetup();
             return;
+        }
+        // Before the first layout, so SDL's surface is made at its final size.
+        if (ScreenSetting.avoidCutout(this)) {
+            Cutout.keepContentClearOfCutout(this);
         }
         boolean noMods = getIntent() != null && getIntent().getBooleanExtra(EXTRA_NO_MODS, false);
         boolean forcedSingleScreen = BuildConfig.DEV_EXTRAS && getIntent() != null && getIntent().getBooleanExtra(EXTRA_SINGLE_SCREEN, false);
