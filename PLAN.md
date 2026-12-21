@@ -2264,6 +2264,45 @@ and it left out everyone who installs the usual way.
   `SB4_NO_ADMIN` run by the launcher (there is none published before this release: the rule
   has a test of its own in the setup tool).
 
+### Eighteenth pass (20 December 2026, evening): the game's own FSR on a Linux graphics card
+
+On the user's Xbox Ally X (Radeon 890M, RDNA 3.5, Linux), for a Linux speed pass and FSR's
+pictures there, which the user found badly wrong. The game itself could not be run in the session
+(no extracted disc or install where it ran), so the own FSR passes were run outside it: a harness
+(kept out of the repository) compiles `fsr3.rs` and `fsr.spv` as they are, over stand-ins for
+`Gpu` and `Image`, on Mesa 26.2.4's RADV, and gives them a scene drawn on the processor with the
+renderer's jitter, depth (0 near to 1 far) and motion vectors (a panning background, a nearer
+object crossing it, a thin pole and wire fixed to the screen, a light that flashes), against the
+same scene drawn at the output's size with 16 samples a pixel.
+
+- **The shading change pass read only level 0 of its pyramid.** `fsr3.rs` made the passes'
+  sampler with Vulkan's default `maxLod` of 0, so `textureSampleLevel` at levels 1 and 2 in
+  `shading_change` read level 0 three times; AMD's backend makes its samplers with
+  `VK_LOD_CLAMP_NONE`. A change of light was then found only in the pixels it was in, not the 8
+  to 16 round them, and the history there was kept: a rim of the old light round a flash or a
+  light that moves. Now `sampler_info` (with a test). In the flashing scene 1.4% of the
+  picture's channels change, at the lit region's edge; the rest is as it was.
+- **Checked and as AMD's** (a second reading of every pass against the SDK's shaders, and the
+  host code's formats and options): the history's taps clamped to one in from the edge and its
+  fraction taken before the clamp, luma instability at the unjittered position, the locks, the
+  formats. RADV runs the passes as written: still, the picture is 28.2 dB from the truth against
+  23.4 stretched; panning, 25.5 against 23.7. A thin object fixed to the screen over a panning
+  background is lost into a pale band some five pixels drawn wide (the nearest depth's motion
+  taken by its neighbours), as FSR 3.1 does by its design.
+- **Speed on the 890M** (the card kept busy, so at its clock; 1920x1080 shown): 2.03 ms a picture
+  from 1280x720, 1.6 ms from 960x540. Of the 2.03: accumulate 0.81, luma instability 0.41,
+  prepare inputs with its clears 0.39, reactivity 0.23, the shading pyramid 0.14, the rest 0.05.
+  The passes are held by memory (luma instability moves some 37 MB a picture, at about 90 GB/s
+  of the card's 128), and their images are the formats AMD's are. RADV takes them as wave64;
+  wave32 (`RADV_PERFTEST=cswave32`) was 13% slower. The history's Lanczos weights are now one sine
+  and one cosine a tap row instead of eight sines (the same weights within rounding: pictures
+  within a level of 255 in 0.007% of channels): 7% of accumulate at the card's lower clock
+  (946 MHz), within the noise at its full one.
+- **Looked at and left** for Linux: precise sleeps, Anti-Lag, compile threads at `SCHED_BATCH`,
+  large pages, the host memory types (cached for reading back, the card's own for vertices) and
+  the present modes are as they should be. Not measured in the game, nor the FSR pictures the
+  user saw: what they show is still to be found.
+
 ## Graphics API
 
 The PC build renders with **Vulkan only**: no Direct3D, OpenGL or Metal path, and no API choice
@@ -5210,7 +5249,7 @@ does, the Windows code is kept as it was and Linux has a branch of its own:
   XeSS are Windows programs. `kit_program` gives none on Linux, so their rows are not shown, and a
   settings file from Windows that names one is drawn without it, with a note saying why. The
   exception is the FSR upscaler, which is offered everywhere and is the game's own passes (see
-  *Own FSR* under "Upscalers"); it has not been run on Linux. Path
+  *Own FSR* under "Upscalers"); its passes have been run on a Radeon 890M with RADV outside the game (see the eighteenth pass), not yet in it. Path
   tracing uses the port's own denoiser. Reflex stays wherever the driver has
   `VK_NV_low_latency2` (NVIDIA's). NVIDIA's Linux DLSS SDK was not fetched: that needs the user's
   yes.

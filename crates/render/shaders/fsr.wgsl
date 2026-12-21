@@ -691,15 +691,6 @@ fn luma_instability(@builtin(global_invocation_id) id: vec3<u32>) {
 
 // ---- Accumulate ----
 
-fn lanczos2(x_in: f32) -> f32 {
-    let x = min(abs(x_in), 2.0);
-    let pi = 3.141592653589793;
-    if abs(x) < EPS {
-        return 1.0;
-    }
-    return (sin(pi * x) / (pi * x)) * (sin(0.5 * pi * x) / (0.5 * pi * x));
-}
-
 fn lanczos2_approx_sq(x2_in: f32) -> f32 {
     let x2 = min(x2_in, 4.0);
     let a = (2.0 / 5.0) * x2 - 1.0;
@@ -712,8 +703,19 @@ fn history_load(pos: vec2<i32>, off: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
     return textureLoad(t_hist_prev, q, 0);
 }
 
+// AMD's Lanczos 2 at the four taps -1-t, -t, 1-t and 2-t (t from 0 to 1), normalised:
+// sin(πx) sin(πx/2) / (π²x²/2), with 1 where x is 0. At whole steps from t, sin(πx) is ±sin(πt)
+// and sin(πx/2) is ±sin(πt/2) or ±cos(πt/2), so one sine and one cosine give all four, where each
+// tap's own two sines were sixteen a pixel: a fifth of the accumulate pass on a Radeon 890M at its
+// lower clock. (The same weights within float rounding: pictures within a level of 255.)
 fn lanczos_weights(t: f32) -> vec4<f32> {
-    let w = vec4<f32>(lanczos2(-1.0 - t), lanczos2(0.0 - t), lanczos2(1.0 - t), lanczos2(2.0 - t));
+    let pi = 3.141592653589793;
+    let s = sin(0.5 * pi * t);
+    let c = cos(0.5 * pi * t);
+    let s1 = 2.0 * s * c;
+    let x = vec4<f32>(-1.0 - t, -t, 1.0 - t, 2.0 - t);
+    let sines = vec4<f32>(-s1 * c, s1 * s, s1 * c, -s1 * s);
+    let w = select(sines / (0.5 * pi * pi * x * x), vec4<f32>(1.0), abs(x) < vec4<f32>(EPS));
     return w / (w.x + w.y + w.z + w.w);
 }
 
