@@ -30,7 +30,8 @@ copy the setup program made updates itself from its launcher (see [Updates](#upd
 - **Graphics.** Vulkan, MSAA, a render resolution from 50% to 800% of the window's, native HDR (HDR10 and
   scRGB) with a calibration screen, and on Windows the upscalers NVIDIA DLSS (with Ray
   Reconstruction and frame generation), AMD FSR 3 (with frame generation) and Intel XeSS; on Linux
-  and macOS the game's own FSR 3.1 upscaler (not yet run there). NVIDIA
+  NVIDIA DLSS with Ray Reconstruction, through NVIDIA's driver (x86-64), and on Linux and macOS
+  the game's own FSR 3.1 upscaler (not yet run there). NVIDIA
   Reflex on Windows, and on Linux where NVIDIA's driver offers it. On macOS, HDR through EDR and a
   Low latency mode (experimental).
 - **Path tracing.** The whole game can be path traced: light, shadows, light from around and
@@ -75,7 +76,8 @@ has no use for.
 | Path tracing | yes | with the port's own denoiser; not yet seen on a Linux GPU | no (MoltenVK has no ray tracing) |
 | FSR 3.1 upscaler | AMD's program, or the game's own passes | the game's own passes (not yet run on Linux) | the game's own passes |
 | Apple MetalFX upscaler | no | no | yes |
-| DLSS, XeSS, frame generation | yes | no | no |
+| DLSS and Ray Reconstruction | yes | through NVIDIA's driver, on x86-64 (run by a contributor on an RTX 4080 SUPER) | no |
+| XeSS, frame generation | yes | no | no |
 | NVIDIA Reflex | yes | where NVIDIA's driver offers it | a Low latency mode in its place |
 | HDR | yes | KDE Plasma 6 on Wayland, or gamescope | through EDR, on screens that have it |
 | HD texture pack builder | yes | built by a contributor on an AMD card (RX 9070 XT: 3400 textures in 37 minutes) | through Metal; not yet tried |
@@ -315,6 +317,15 @@ GeForce RTX cards only). NVIDIA's programs come under NVIDIA's own licences, whi
 them in `hd/kits/dlss`, and while DLSS is on in the game, NVIDIA's driver updater runs at each
 start and contacts NVIDIA. `sb4 kits --list` lists the kits; `sb4 kits <kit>` fetches one alone.
 
+On Linux (x86-64) the DLSS kit is instead DLSS's own Linux programs from NVIDIA's DLSS SDK
+310.9.16 (108 MB; super resolution and Ray Reconstruction, no frame generation), fetched from
+`github.com/NVIDIA/DLSS` and pinned the same way. Streamline has no Linux release, so the game runs
+them through NGX, which comes with NVIDIA's Linux driver (`libnvidia-ngx.so.1`;
+`crates/render/src/kits/dlss_ngx.rs`). NGX starts the driver's updater (`nvidia-ngx-updater`)
+too, which by the driver's README downloads newer DLSS from NVIDIA only where the system's NGX
+configuration allows it (`allow_ngx_updater` in `nvidia-ngx-conf.json`). FSR 3's frame generation
+and XeSS are Windows programs: on Linux they are neither offered nor fetched.
+
 If the checkout is deep, the Windows linker can fail with `LNK1104` (paths over 260 characters):
 `sb4 build` then points cargo's intermediate files at a short folder itself, and says when the
 folder is too deep to build in at all. It also stops at once, saying what to do, when cargo or
@@ -504,8 +515,9 @@ sh sb4.sh build                                   # builds the tools, then every
 ```
 
 `sb4.sh` builds `sb4` (fetching the C toolchain first where the system has no working compiler) and runs it; `cargo build --release -p sb4` and `target/release/sb4 build` do
-the same. On Linux, `sb4 build` leaves out the upscaler kits (DLSS, FSR 3, XeSS and their
-frame generation are Windows programs; the FSR upscaler is the game's own) and SDL3.dll. Each program's icon is a PNG file beside it:
+the same. On Linux, `sb4 build` fetches of the upscaler kits only NVIDIA DLSS's Linux programs (on
+x86-64, where the player chooses it; FSR 3's, XeSS's and frame generation's kits are Windows
+programs, and the FSR upscaler is the game's own) and leaves out SDL3.dll. Each program's icon is a PNG file beside it:
 `target/release/sb4-launcher.png` and `game/target/release/sb4-game.png`. Last, the build puts
 `sb4-launcher.desktop` and `sb4-game.desktop` in `~/.local/share/applications`, so the launcher
 is in the desktop's app menu as FaceShip Launcher, and the game's window has its name and icon.
@@ -515,9 +527,10 @@ found. The programs are `target/release/sb4-launcher` and `game/target/release/s
 What is different from Windows:
 
 - **Graphics.** The AMD FSR 3.1 upscaler is there: the game runs its own passes of it (AMD's
-  source, MIT licence), with nothing to download. The XeSS and DLSS rows and frame generation are
-  not shown (their kits are Windows programs). Path tracing uses the
-  port's own denoiser. Reflex is offered where NVIDIA's driver has `VK_NV_low_latency2`.
+  source, MIT licence), with nothing to download. On an NVIDIA RTX card, DLSS with Ray
+  Reconstruction is there where its kit was fetched (on x86-64, run by NVIDIA's driver: see
+  *Upscaler kits*). The XeSS row and frame generation are not shown (their kits are Windows
+  programs). Path tracing uses the port's own denoiser, or DLSS Ray Reconstruction. Reflex is offered where NVIDIA's driver has `VK_NV_low_latency2`.
 - **AMD cards.** Mesa 26.3.0 and 26.3.1 have a driver crash at the title screen, which the game
   works around by itself (it says so in its log). Mesa 26.3.2 or newer does not have it.
 - **HDR.** HDR10 works where the desktop offers it to games: KDE Plasma 6 on Wayland, or

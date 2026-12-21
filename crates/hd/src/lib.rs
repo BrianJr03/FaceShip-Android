@@ -138,13 +138,22 @@ pub fn frame_generation_program(id: &str) -> Option<&'static str> {
 /// open-source SDK (the kits are otherwise Windows programs).
 pub const FSR_LINUX_LIBRARY: &str = "libamd_fidelityfx_vk.so";
 
+/// Linux (x86-64): the DLSS kit's program, DLSS super resolution's library from NVIDIA's DLSS
+/// SDK, which the NVIDIA driver's NGX loads (Ray Reconstruction's lies beside it).
+pub const DLSS_LINUX_LIBRARY: &str = "libnvidia-ngx-dlss.so.310.9.16";
+
 /// Whether kit `id`'s upscaler can run here: on Windows, the kit fetched whole; on Linux, FSR's
-/// kit with its Linux library; nowhere else.
+/// kit with its Linux library, and on x86-64 DLSS's with its Linux library; nowhere else.
 pub fn upscaler_usable(kits: &Path, id: &str) -> bool {
     if cfg!(windows) {
         kit_fetched(kits, id)
     } else if cfg!(target_os = "linux") {
-        id == "fsr" && kit_fetched(kits, id) && kits.join(id).join(FSR_LINUX_LIBRARY).is_file()
+        let library = match id {
+            "fsr" => FSR_LINUX_LIBRARY,
+            "dlss" if cfg!(target_arch = "x86_64") => DLSS_LINUX_LIBRARY,
+            _ => return false,
+        };
+        kit_fetched(kits, id) && kits.join(id).join(library).is_file()
     } else {
         false
     }

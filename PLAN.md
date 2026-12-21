@@ -3021,7 +3021,9 @@ With no upscaler the default picture is drawn as before.
   - The DLSS SDK itself (rather than Streamline): its functions come from a static library
     (`nvsdk_ngx_s.lib`) linked into the program, which the user's choice of a separate,
     optional file rules out (and its licence, 4e, forbids making it subject to an open-source
-    licence). Streamline's programs are NVIDIA-signed and loaded at run time.
+    licence). Streamline's programs are NVIDIA-signed and loaded at run time. (On Linux, where
+    Streamline has no release, the game calls NGX's own core in NVIDIA's driver, with no static
+    library: see *Linux*.)
   - Intel's frame generation (XeSS-FG) and XeLL: XeSS 3.0.2 (July 2026, the latest) still has
     them for DirectX 12 only; Intel's release notes say frame generation is not on Vulkan.
 - **Frame generation** (`[graphics] frame_generation`: `off`, `fsr`, `dlss`; the Graphics page's
@@ -5326,13 +5328,26 @@ does, the Windows code is kept as it was and Linux has a branch of its own:
   through SDL (motion, touchpad and vibration where the pad has them). The launcher reads pads
   through the same SDL reader (`launcher/src/pads.rs`, over `sb4_input::SdlPads`), so that building needs no libudev and no pkg-config. (Since 19 Dec Windows' launcher reads them that way too, beside XInput, and falls back to gilrs only without `SDL3.dll`; macOS' reads them through gilrs.)
 - **Upscaler kits**: DLSS, ray reconstruction and frame generation through Streamline, FSR 3 and
-  XeSS are Windows programs. `kit_program` gives none on Linux, so their rows are not shown, and a
-  settings file from Windows that names one is drawn without it, with a note saying why. The
-  exception is the FSR upscaler, which is offered everywhere and is the game's own passes (see
-  *Own FSR* under "Upscalers"); its passes have been run on a Radeon 890M with RADV outside the game (see the eighteenth pass), not yet in it. Path
-  tracing uses the port's own denoiser. Reflex stays wherever the driver has
-  `VK_NV_low_latency2` (NVIDIA's). NVIDIA's Linux DLSS SDK was not fetched: that needs the user's
-  yes.
+  XeSS are Windows programs. `kit_program` gives none of them on Linux, so their rows are not
+  shown, and a settings file from Windows that names one is drawn without it, with a note saying
+  why. One exception is the FSR upscaler, which is offered everywhere and is the game's own passes
+  (see *Own FSR* under "Upscalers"); its passes have been run on a Radeon 890M with RADV outside
+  the game (see the eighteenth pass), not yet in it. The other is DLSS on x86-64 (PR 3, by a
+  contributor, ported on the user's yes of 21 Dec): its kit there is DLSS's own Linux programs from
+  NVIDIA's DLSS SDK 310.9.16 (`sb4_kits::DLSS_LINUX`, 108 MB, pinned by the SDK's git blobs, on
+  the player's yes as on Windows), run through NGX, which comes with NVIDIA's Linux driver
+  (`libnvidia-ngx.so.1`, loaded at run time; `crates/render/src/kits/dlss_ngx.rs`, which stands in
+  for `dlss.rs` there with the same functions). NGX's core exports are called as the SDK's static
+  library calls them (its `Init_ProjectID_Ext` takes the SDK's version before the common info,
+  and its `Shutdown1` a count it writes), and its parameter maps through their C++ virtual table,
+  in the order the header declares their `Set` and `Get`; the SDK's `CreateFeature` defaults for
+  the preset hints are given by hand. Super resolution and Ray Reconstruction only: the DLSS SDK
+  has no frame generation (that is Streamline's, which has no Linux release), and Reflex stays the
+  game's own. The NGX updater runs at NGX's start and, by NVIDIA's driver README, downloads only
+  where `allow_ngx_updater` is set; the notice says so. The contributor ran it on an RTX 4080 SUPER
+  (driver 620.85.02, CachyOS); nothing here has an NVIDIA card on Linux. Path tracing uses the
+  port's own denoiser, or Ray Reconstruction. Reflex stays wherever the driver has
+  `VK_NV_low_latency2` (NVIDIA's).
 - **HDR**: Vulkan's HDR10 colour space where the surface offers it (KDE Plasma 6 on Wayland, or
   gamescope), with the brightness the settings and the calibration give. Linux does not say
   whether a screen can show HDR, so the settings say that and leave HDR to the surface.

@@ -644,7 +644,8 @@ impl State {
             // game's own menu asks the device, and its row says what it needs). On Linux with
             // another maker's card it is AMD's Anti-Lag, where the driver has it. An
             // upscaler where `sb4 build` fetched its kit and it runs here (XeSS and DLSS on
-            // Windows; AMD's FSR there and, built from its open source, on Linux); FSR is offered
+            // Windows; AMD's FSR there and, built from its open source, on Linux, and NVIDIA's
+            // DLSS on x86-64 Linux through its driver, without frame generation); FSR is offered
             // everywhere, as the game runs its own passes of it where AMD's library is not there.
             kits: settings::Kits {
                 reflex: cfg!(not(windows)) || self.gpus.iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
