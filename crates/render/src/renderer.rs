@@ -2841,6 +2841,10 @@ pub struct Renderer {
     /// And how many pictures of a game frame are shown then (see [`Renderer::shown_of_traced`]),
     /// from when one more may be tried, and how long the wait after the last that did not fit was.
     shown_of_frame: u32,
+    under_load: crate::fit::UnderLoad,
+    /// How long after the one before each picture is shown, at the soonest (see
+    /// [`Renderer::show_apart`]).
+    apart: Option<Duration>,
     shown_more_from: Option<Instant>,
     shown_more_after: Duration,
     /// When one more was last shown, until fewer are again or it has held.
@@ -4326,6 +4330,8 @@ impl Renderer {
             lit_again: false,
             traced_at: None,
             shown_of_frame: 1,
+            under_load: Default::default(),
+            apart: None,
             shown_more_from: None,
             shown_more_after: Duration::ZERO,
             shown_added_at: None,
@@ -6231,7 +6237,7 @@ impl Renderer {
         // (With no upscaler: of a game frame's pictures one is traced, and the frame before drawn
         // as the game made it and those shown between cost what one lit again does. As a third of
         // what a game frame's pictures take together, which is how `Pace::keep_up` counts.)
-        if self.tracing_wanted() && self.upscale.is_none() && !self.generates_frames() {
+        if self.counts_shown() {
             let between = self.between_ms.unwrap_or(gpu * LIT_AGAIN_COST);
             return Some((gpu + between * self.shown_of_frame as f32) / 3.0);
         }
@@ -6294,6 +6300,7 @@ impl Renderer {
     fn count_shown_anew(&mut self) {
         (self.shown_of_frame, self.shown_more_from, self.shown_more_after, self.shown_added_at, self.shown_timed) = (1, None, Duration::ZERO, None, 0);
         (self.gpu_ms, self.between_ms, self.gpu_most) = (None, None, None);
+        self.under_load = Default::default();
     }
 
     /// Another scene (a cut, a warp, another galaxy): the wait the last one's tries of one more
@@ -6305,16 +6312,36 @@ impl Renderer {
     fn pace_scene_anew(&mut self) {
         (self.shown_more_after, self.shown_more_from, self.shown_added_at) = (Duration::ZERO, None, None);
         self.gpu_most = self.gpu_ms;
+        self.under_load.scene_anew();
     }
 
     pub fn shown_of_traced(&mut self, period: f32, most: u32) -> Option<u32> {
-        if !(self.tracing_wanted() && self.upscale.is_none() && !self.generates_frames()) {
+        if !self.counts_shown() {
             return None;
         }
         let gpu = self.gpu_ms?;
         let between = self.between_ms.unwrap_or(gpu * LIT_AGAIN_COST).max(0.05);
         let now = Instant::now();
         let before = self.shown_of_frame.clamp(1, most.max(1));
+        // (By what they take while they are shown, except as it was found out on an NVIDIA card with
+        // no upscaler, whose rule follows.)
+        if self.upscale.is_some() || !self.gpu.nvidia {
+            // (Development aid: `SB4_PT_SHOWN=<n>` shows that many whatever they take.)
+            static GIVEN: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+            let given = *GIVEN.get_or_init(|| std::env::var("SB4_PT_SHOWN").ok().and_then(|v| v.trim().parse().ok()));
+            let shown = match given {
+                Some(given) => given.clamp(1, most.max(1)),
+                None => self.under_load.count(most, gpu, between, period, self.shown_timed, now),
+            };
+            if shown != before {
+                if log_on() {
+                    eprintln!("[pace] {shown} pictures of a game frame, not {before}, of the {most} the screen shows: {gpu:.1} ms a traced one, {between:.1} one between, {period:.1} between game frames");
+                }
+                self.shown_timed = 0;
+            }
+            self.shown_of_frame = shown;
+            return Some(shown);
+        }
         // (One more by what the pictures cost as they are shown now: a dozen traced ones timed
         // since the count last changed, which is what the average is of.)
         const TIMED_FIRST: u32 = 12;
@@ -6344,6 +6371,23 @@ impl Renderer {
         }
         self.shown_of_frame = shown;
         Some(shown)
+    }
+
+    /// Has pictures shown `apart` one after another at the soonest, where the card's queues allow it
+    /// (see [`crate::presenter`]), or each as soon as the card is done with it (`None`).
+    pub fn show_apart(&mut self, apart: Option<Duration>) {
+        self.apart = apart;
+    }
+
+    /// Whether the count of [`Renderer::shown_of_traced`] decides how many pictures of a game frame are
+    /// shown: while path tracing with no upscaler, and with FSR or XeSS, whose own picture is the one
+    /// traced. (With those it was all the screen shows or the game's frames alone: with FSR 4, whose
+    /// network makes a traced picture 11 ms of the 16.7 on a Radeon RX 7900 XT, the three pictures
+    /// did not fit by a hair, and 60 a second were shown where 120 to 175 are possible.)
+    fn counts_shown(&self) -> bool {
+        self.tracing_wanted()
+            && !self.generates_frames()
+            && self.upscale.as_ref().is_none_or(|u| self.traces_some() && matches!(u.backend, upscale::Backend::Fsr(_) | upscale::Backend::OwnFsr | upscale::Backend::Xess(_)))
     }
 
     /// Whether DLSS Ray Reconstruction denoises the light traced.
@@ -7779,7 +7823,7 @@ impl Renderer {
                 anti_lag.mark(crate::anti_lag::Stage::Present, frame);
             }
             let generated = self.framegen.as_mut().is_some_and(|framegen| framegen.presenting(sc));
-            let queued = self.gpu.present(sc, &info);
+            let queued = self.gpu.present(sc, index, &info, self.apart);
             if let Some(waiting) = waiting {
                 waited += waiting.elapsed();
             }
@@ -7863,6 +7907,9 @@ impl Renderer {
             }
             if let Some(memory) = memory {
                 log.sample(memory);
+            }
+            if let Some(presenter) = &self.gpu.presenter {
+                log.presented(&presenter.times());
             }
         }
 
@@ -9291,7 +9338,8 @@ impl Renderer {
         }
         if let (Some(row), Some(log)) = (row, self.log.as_mut()) {
             let wait_us = span(data[1], data[2]) as f64 * f64::from(self.gpu.limits.timestamp_period) / 1e3;
-            log.gpu_time(row, (ms * 1000.0) as u32, wait_us as u32);
+            let end_us = (data[3] & mask) as f64 * f64::from(self.gpu.limits.timestamp_period) / 1e3;
+            log.gpu_time(row, (ms * 1000.0) as u32, wait_us as u32, end_us as u64);
             // The upscaler's share, read apart: a frame that did not reach it left them unwritten.
             let mut up = [0u64; 2];
             if upscale_timed

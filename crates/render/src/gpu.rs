@@ -587,6 +587,9 @@ pub struct Swapchain {
     /// Made for the game's own low latency (see [`Gpu::paces_just_in_time`]): the fewest images the surface allows, and each frame
     /// started once the one before is on screen (see `present_to_wait_for` in the renderer).
     pub just_in_time: bool,
+    /// Its pictures may be presented from the presenter's queue (see [`crate::presenter`]): the
+    /// images are shared by the two queues' families, and there are some more of them.
+    pub apart: bool,
     /// FSR frame generation's swapchain, if it is that: `handle` is then its stand-in, used only
     /// through the functions it gave (see [`crate::kits::ffx`]), never Vulkan's own.
     pub fsr: Option<FsrChain>,
@@ -1022,6 +1025,9 @@ pub struct Gpu {
     /// The kit presents pictures of its own between the game's, paced itself (Streamline's
     /// frame generation): without vsync, they are handed to the screen at once.
     kit_presents: bool,
+    /// Hands pictures to the screen at even times, from a queue of its own (see
+    /// [`crate::presenter`]): on a Radeon, where the game presents itself.
+    pub(crate) presenter: Option<crate::presenter::Presenter>,
     pub push_fn: ash::khr::push_descriptor::Device,
     /// Waiting until a presented image is on screen, if the GPU offers it.
     pub present_wait: Option<ash::khr::present_wait::Device>,
@@ -1683,7 +1689,22 @@ impl Gpu {
         } else {
             None
         };
-        let (wanted_queues, kit_places) = plan_queues(&families, queue_family, fg_picked.as_ref().map_or(&[][..], |p| &p[..]), kit_queues);
+        // (And one more to present from, for pictures shown at even times: see `crate::presenter`. On
+        // AMD's cards on Windows, which it was measured on. `SB4_PRESENT_APART`, a development aid:
+        // 0 leaves it out, 1 has it anywhere there is a queue for it.)
+        let evenly = match std::env::var("SB4_PRESENT_APART").as_deref() {
+            Ok("0") => false,
+            Ok("1") => true,
+            _ => cfg!(windows) && props.vendor_id == 0x1002,
+        };
+        let apart = (evenly && fg_picked.is_none() && host.is_none())
+            .then(|| {
+                let presents = |f: u32| unsafe { surface_fn.get_physical_device_surface_support(physical, f, surface) }.unwrap_or(false);
+                frame_generation_queues(&families, queue_family, presents).map(|[present, _]| present)
+            })
+            .flatten();
+        let beside: Vec<(u32, u32)> = fg_picked.into_iter().flatten().chain(apart).collect();
+        let (wanted_queues, kit_places) = plan_queues(&families, queue_family, &beside, kit_queues);
         if kit_places.is_none() {
             eprintln!("[render] {device_name} has too few queues for the {:?} the upscaler's kit asks for", kit_queues);
         }
@@ -1908,6 +1929,13 @@ impl Gpu {
             }
             None => ash::khr::swapchain::Device::new(&instance, &device),
         };
+        let presenter = apart.filter(|_| !kit_presents).and_then(|(family, index)| {
+            let queue = unsafe { device.get_device_queue(family, index) };
+            let seen = std::env::var_os("SB4_PRESENT_SEEN").filter(|_| present_wait).map(|_| ash::khr::present_wait::Device::new(&instance, &device));
+            crate::presenter::Presenter::new(&instance, &device, family, queue, seen)
+                .map_err(|e| eprintln!("[render] {e}: pictures are shown as the card is done with them"))
+                .ok()
+        });
         let push_fn = ash::khr::push_descriptor::Device::new(&instance, &device);
         let present_wait = present_wait.then(|| ash::khr::present_wait::Device::new(&instance, &device));
         let hdr_metadata = hdr_metadata.then(|| ash::ext::hdr_metadata::Device::new(&instance, &device));
@@ -1948,6 +1976,7 @@ impl Gpu {
             kit_running: std::sync::atomic::AtomicBool::new(true),
             fsr_presenting: std::sync::Mutex::new(None),
             kit_presents,
+            presenter,
             push_fn,
             present_wait,
             metal_objects,
@@ -2162,7 +2191,13 @@ impl Gpu {
         }
         let readable = caps.supported_usage_flags.contains(vk::ImageUsageFlags::TRANSFER_SRC);
         let read = if readable { vk::ImageUsageFlags::TRANSFER_SRC } else { vk::ImageUsageFlags::empty() };
-        let count = swapchain_image_count(caps.min_image_count, caps.max_image_count, just_in_time);
+        let presenter = self
+            .presenter
+            .as_ref()
+            .filter(|_| !through_fsr && reflex.is_none() && !just_in_time && matches!(mode, vk::PresentModeKHR::IMMEDIATE | vk::PresentModeKHR::MAILBOX));
+        let least = caps.min_image_count + if presenter.is_some() { crate::presenter::EXTRA_IMAGES } else { 0 };
+        let count = swapchain_image_count(least, caps.max_image_count, just_in_time);
+        let families = [self.queue_family, presenter.map_or(self.queue_family, |p| p.family)];
         // Covering the whole monitor, the window stays one the desktop composes: a driver taking
         // the screen for itself (exclusive fullscreen) blacks it out for a moment and stalls each
         // time the game goes to the background and back. A framed window is left to the driver:
@@ -2182,6 +2217,9 @@ impl Gpu {
             .present_mode(mode)
             .clipped(true)
             .old_swapchain(old_handle);
+        if families[0] != families[1] {
+            info = info.image_sharing_mode(vk::SharingMode::CONCURRENT).queue_family_indices(&families);
+        }
         if covers_monitor && self.exclusive_control {
             info = info.push_next(&mut composed);
         }
@@ -2246,6 +2284,7 @@ impl Gpu {
             presented,
             low_latency: reflex_on,
             just_in_time,
+            apart: presenter.is_some(),
             fsr: fsr_chain,
         };
         // What it holds, each as it is made: on a failure, what was made is let go with it
@@ -2319,13 +2358,17 @@ impl Gpu {
                     e => Err(e),
                 }
             }
-            None => unsafe { self.swapchain_fn.acquire_next_image(sc.handle, u64::MAX, acquired, vk::Fence::null()) },
+            None => match self.presenter.as_ref().filter(|_| sc.apart) {
+                Some(presenter) => presenter.acquire(sc.handle, acquired),
+                None => unsafe { self.swapchain_fn.acquire_next_image(sc.handle, u64::MAX, acquired, vk::Fence::null()) },
+            },
         }
     }
 
-    /// Hands `info`'s image of `sc` to the screen from the game's queue: whether the swapchain
-    /// should be made again (suboptimal).
-    pub fn present(&self, sc: &Swapchain, info: &vk::PresentInfoKHR) -> std::result::Result<bool, vk::Result> {
+    /// Hands `info`'s image (`index`) of `sc` to the screen from the game's queue: whether the swapchain
+    /// should be made again (suboptimal). With `apart`, where the swapchain is made for it, by
+    /// the presenter instead, that long after the picture before at the soonest.
+    pub fn present(&self, sc: &Swapchain, index: u32, info: &vk::PresentInfoKHR, apart: Option<std::time::Duration>) -> std::result::Result<bool, vk::Result> {
         static FIRST: std::sync::Once = std::sync::Once::new();
         FIRST.call_once(|| sb4_perf::milestone("first picture handed to the screen"));
         match &sc.fsr {
@@ -2334,7 +2377,11 @@ impl Gpu {
                 vk::Result::SUBOPTIMAL_KHR => Ok(true),
                 e => Err(e),
             },
-            None => unsafe { self.swapchain_fn.queue_present(self.queue, info) },
+            None => match (self.presenter.as_ref().filter(|_| sc.apart), apart) {
+                (Some(presenter), Some(apart)) => presenter.hand(self.queue, sc.handle, index, sc.rendered[index as usize], apart),
+                (Some(presenter), None) => presenter.at_once(self.queue, info),
+                (None, _) => unsafe { self.swapchain_fn.queue_present(self.queue, info) },
+            },
         }
     }
 
@@ -2537,6 +2584,10 @@ impl Gpu {
         if let Some((ffx, id)) = &*self.fsr_presenting.lock().unwrap_or_else(|e| e.into_inner()) {
             ffx.wait_for_presents_of(*id);
         }
+        // (The presenter's queue too.)
+        if let Some(presenter) = &self.presenter {
+            presenter.drain();
+        }
         match self.kit_wait_idle.filter(|_| self.kit_running.load(std::sync::atomic::Ordering::Relaxed)) {
             Some(wait) => unsafe { wait(self.device.handle()) }.result(),
             None => unsafe { self.device.device_wait_idle() },
@@ -2584,6 +2635,9 @@ impl Drop for Unmade {
 
 impl Drop for Gpu {
     fn drop(&mut self) {
+        if let Some(presenter) = &mut self.presenter {
+            presenter.end();
+        }
         unsafe {
             let _ = self.device.device_wait_idle();
             self.device.destroy_device(None);

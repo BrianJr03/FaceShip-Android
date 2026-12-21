@@ -10,6 +10,7 @@ extern crate sb4_runtime;
 
 mod anti_lag;
 mod exact;
+mod fit;
 mod framegen;
 mod fsr3;
 mod gpu;
@@ -26,6 +27,7 @@ mod painter;
 mod pairer;
 #[cfg(windows)]
 mod placement;
+mod presenter;
 pub mod prompts;
 mod renderer;
 mod room;

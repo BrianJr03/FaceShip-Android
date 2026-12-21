@@ -705,7 +705,7 @@ impl Upscale {
         let Some(output) = &self.output else { return Err("no picture to move on".into()) };
         if self.between.as_ref().is_none_or(|pass| pass.format != output.format) {
             if let Some(old) = self.between.take() {
-                let _ = unsafe { gpu.device.device_wait_idle() };
+                let _ = gpu.wait_idle();
                 old.destroy(&gpu.device);
             }
             self.between = Some(MovedPass::new(&gpu.device, gpu.pipeline_cache(), output.format)?);

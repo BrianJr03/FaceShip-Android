@@ -2264,6 +2264,52 @@ and it left out everyone who installs the usual way.
   `SB4_NO_ADMIN` run by the launcher (there is none published before this release: the rule
   has a test of its own in the setup tool).
 
+### Eighteenth pass (20 December 2026, night): FSR 4, how many pictures fit, and when they are shown
+
+On the Radeon RX 7900 XT of the eighth pass (3424x1346, FSR Quality, four bounces, HDR10, HD textures, uncapped on a 175 Hz
+screen), the card to itself. Main showed 60 pictures a second in Cosmic Cove's pool and Big Tree where the build of
+17 December had shown 174 and 138, and FSR 4 60 everywhere. Three things were in it.
+
+- **What a picture costs was measured with the card's clock down.** A Radeon lowers its clock as soon as it has time to
+  spare. In Starship Mario, with three pictures of each game frame shown, a traced one takes 8.0 ms and one between 1.4;
+  with one or two shown, up to 9.7 and 3.3. The rule for the pictures between (`Pace::keep_up`) gave them up where they did not fit
+  and had them back when four thirds of them would, at what they cost *then*: never. (The Mac's rule had met the same,
+  see `PROBE_SETTLE`.) With FSR and XeSS, and with no upscaler on any card but NVIDIA's (whose rule was found out on one, and
+  is as it was), the count of the pictures a game frame has time for (eleventh pass, `Renderer::shown_of_traced`) decides now,
+  by a rule of its own (`crate::fit`): as many as the screen shows to begin with, one fewer after half a second of taking
+  more than 97% of the time between game frames, and one more *tried*, not reckoned, after a wait that grows from 4 s to 64 with
+  each try that does not hold, or at once when a traced picture costs a tenth less than when it was given up. So there is
+  something between all and none too: 120 a second where three pictures do not fit and two do. `SB4_PT_LOG` says each change and why,
+  `SB4_PT_SHOWN=<n>` has it at n.
+- **Pictures came to the screen in clumps.** A traced picture is on the card for 8 to 12 ms and those between for 1.4 each, after
+  it: 175 pictures a second were 2 to 3 ms apart and then 13 to 15. The frame log hid it, as it had the times the drawing thread
+  was done; it has the card's now (`gpu_end_us`). A picture between is right for its time and was shown at another.
+  `crate::presenter` hands pictures over from a thread and a queue of their own, each as long after the one before as
+  the game frame's pictures are apart: a present on the game's queue would wait behind the next traced picture, which is on the card by
+  then. The first picture of a game frame is shown when it is done, as before, so nothing newer is held back; those between
+  move into the time the card needs for the next. When the pictures came up on the screen
+  (`SB4_PRESENT_SEEN=1`, by present wait; the hub):
+
+  | Time from one picture to the next (ms) | a tenth under | half under | nine tenths under | 99 of 100 under |
+  |---|---|---|---|---|
+  | as the card is done with them | 1.7 | 3.1 | 13.4 | 15.1 |
+  | by the presenter | 5.7 | 5.7 | 8.2 | 8.6 |
+
+  The swapchain has two images more for it, shared between two queue families (nothing to measure in what a picture costs). On AMD's cards on Windows,
+  where it was measured, without vsync, low latency, frame generation or a headset, and only while pictures go between
+  traced ones; `SB4_PRESENT_APART` is 0 to leave it out and 1 to have it elsewhere (Linux's Radeons have the queue it needs;
+  not run there).
+- **The tracer itself had become slower**: see below.
+
+What it came to in Starship Mario (one run of 20 s each):
+
+| | Pictures a second | Time between two on the screen, half and 99 of 100 under (ms) |
+|---|---|---|
+| Main, FSR 3.1 | 175 | 3.1 and 15 |
+| Now, FSR 3.1 | 174 | 5.7 and 7.0 |
+| Main, FSR 4 | 60 | 16.7 and 18.7 |
+| Now, FSR 4 | 160 | 5.7 and 12.9 |
+
 ## Graphics API
 
 The PC build renders with **Vulkan only**: no Direct3D, OpenGL or Metal path, and no API choice

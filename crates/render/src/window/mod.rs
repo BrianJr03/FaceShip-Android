@@ -1559,6 +1559,7 @@ impl App {
         } else {
             None
         };
+        self.show_evenly();
         self.pace.back_pictures = if every { TRACED_BACK } else if self.pace.between_traced.is_some() { TRACED_SOME_BACK } else { 4.0 };
         // Pictures between the game's frames were left to frame generation: while it makes none
         // (it failed, and says why) they are FaceShip's own again, and its again once it does (a
@@ -1718,6 +1719,14 @@ impl App {
             }
         }
         self.update_title();
+    }
+
+    /// Has the pictures of a game frame shown at even times where one of them is traced and others go
+    /// between (see `crate::presenter`), and each as it is done anywhere else.
+    fn show_evenly(&mut self) {
+        let pace = &self.pace;
+        let evenly = pace.traced_shown.is_some_and(|shown| shown > 1) && pace.interpolate && !pace.behind && !pace.fast && !pace.split && !self.in_vr;
+        self.renderer.show_apart(pace.interval().filter(|_| evenly));
     }
 
     /// How long until the frame-rate cap lets the next frame be shown, if it does not yet.
