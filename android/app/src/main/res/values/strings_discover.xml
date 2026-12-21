@@ -2,6 +2,7 @@
 <resources>
     <!-- Discover on two screens: the grid on top, search, filters and Install on the deck. -->
     <string name="discover_newest">Newest on GameBanana</string>
+    <string name="discover_newest_in">Newest in %1$s on GameBanana</string>
     <string name="discover_deck_hint">Search and filter on the bottom screen</string>
     <string name="discover_rail_hint">Search and filter in the side panel (Select)</string>
     <string name="discover_chip_most_downloaded">Most downloaded</string>

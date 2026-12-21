@@ -35,19 +35,25 @@ import jr.brian.faceship.ui.components.FsButtonStyle
 import jr.brian.faceship.ui.components.NebulaBackground
 import jr.brian.faceship.ui.components.PlayButton
 import jr.brian.faceship.ui.focus.bringIntoViewOnFocus
+import jr.brian.faceship.ui.theme.FsBesideRailPreviews
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
 
 private const val ART_RATIO = 16f / 9f
 private const val NAME_LINES = 2
 
-/** Below this width the art sits above the details instead of beside them. */
+/** Below this width the compact layout puts smaller art beside the name, with Play right under them. */
 private const val SIDE_BY_SIDE_PLANETS = 3
+
+/** The art's share of the width in the compact layout. */
+private const val COMPACT_ART_SHARE = 0.4f
 
 /**
  * The showcased mod: large art beside its name, load order, author and size when known, and its
  * Riivolution files, over Play (focused first through [playFocus]) and Turn on/Turn off. With no
- * mods, the empty title and message take the details' place.
+ * mods, the empty title and message take the details' place. In a narrow width (the single
+ * screen beside the rail) the art shrinks beside the name and Play comes before the files, so it
+ * is always on screen without scrolling.
  */
 @Composable
 fun ModShowcaseHero(
@@ -64,32 +70,41 @@ fun ModShowcaseHero(
         val art = @Composable { artModifier: Modifier ->
             ModArt(name = mod?.name.orEmpty(), thumbnailUrl = mod?.thumbnailUrl, modifier = artModifier)
         }
-        val details = @Composable { detailsModifier: Modifier ->
-            Column(modifier = detailsModifier, verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm)) {
-                if (mod != null) {
-                    ModFacts(mod = mod, onCount = state.enabledCount, carrying = state.carrying == mod.name)
-                } else {
-                    EmptyFacts(title = emptyTitle, message = emptyMessage)
-                }
-                HeroActions(state = state, mod = mod, onIntent = onIntent, playFocus = playFocus)
+        val header = @Composable {
+            if (mod != null) {
+                ModHeader(mod = mod, onCount = state.enabledCount, carrying = state.carrying == mod.name)
+            } else {
+                EmptyFacts(title = emptyTitle, message = emptyMessage)
             }
+        }
+        val actions = @Composable {
+            HeroActions(state = state, mod = mod, onIntent = onIntent, playFocus = playFocus)
         }
         if (sideBySide) {
             Row(horizontalArrangement = Arrangement.spacedBy(FsTheme.spacing.xl), verticalAlignment = Alignment.CenterVertically) {
                 art(Modifier.weight(1f))
-                details(Modifier.weight(1f))
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm)) {
+                    header()
+                    mod?.let { ModFiles(it) }
+                    actions()
+                }
             }
         } else {
-            Column(verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.lg)) {
-                art(Modifier.fillMaxWidth())
-                details(Modifier.fillMaxWidth())
+            Column(verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(FsTheme.spacing.lg), verticalAlignment = Alignment.CenterVertically) {
+                    art(Modifier.weight(COMPACT_ART_SHARE))
+                    Box(modifier = Modifier.weight(1f - COMPACT_ART_SHARE)) { header() }
+                }
+                actions()
+                mod?.let { ModFiles(it) }
             }
         }
     }
 }
 
+/** Load order, name, author and size, and the carrying note while it is picked up. */
 @Composable
-private fun ModFacts(mod: ModItem, onCount: Int, carrying: Boolean, modifier: Modifier = Modifier) {
+private fun ModHeader(mod: ModItem, onCount: Int, carrying: Boolean, modifier: Modifier = Modifier) {
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.xs)) {
         Text(
             text = loadOrderText(mod, onCount),
@@ -107,11 +122,25 @@ private fun ModFacts(mod: ModItem, onCount: Int, carrying: Boolean, modifier: Mo
         metaLine(mod)?.let { meta ->
             Text(text = meta, style = FsTheme.typography.body, color = FsTheme.colors.textSecondary)
         }
+        if (carrying) {
+            Text(
+                text = stringResource(R.string.loadout_carrying, mod.name),
+                style = FsTheme.typography.label,
+                color = FsTheme.colors.accent,
+                modifier = Modifier.padding(top = FsTheme.spacing.sm),
+            )
+        }
+    }
+}
+
+/** The mod's Riivolution files, or a note that it has none. */
+@Composable
+private fun ModFiles(mod: ModItem, modifier: Modifier = Modifier) {
+    Column(modifier = modifier.padding(top = FsTheme.spacing.sm), verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.xs)) {
         Text(
             text = stringResource(R.string.bottom_mod_xmls),
             style = FsTheme.typography.label,
             color = FsTheme.colors.textSecondary,
-            modifier = Modifier.padding(top = FsTheme.spacing.sm),
         )
         if (mod.xmls.isEmpty()) {
             Text(
@@ -122,14 +151,6 @@ private fun ModFacts(mod: ModItem, onCount: Int, carrying: Boolean, modifier: Mo
         }
         mod.xmls.forEach { xml ->
             Text(text = xml, style = FsTheme.typography.body, color = FsTheme.colors.textPrimary)
-        }
-        if (carrying) {
-            Text(
-                text = stringResource(R.string.loadout_carrying, mod.name),
-                style = FsTheme.typography.label,
-                color = FsTheme.colors.accent,
-                modifier = Modifier.padding(top = FsTheme.spacing.sm),
-            )
         }
     }
 }
@@ -242,6 +263,33 @@ private fun ModShowcaseHeroPreview() {
                             sizeBytes = PREVIEW_SIZE,
                         ),
                         ModItem(stringResource(R.string.preview_mod_name_2), enabled = true, position = 2),
+                    ),
+                ),
+                onIntent = {},
+                playFocus = remember { FocusRequester() },
+                modifier = Modifier.padding(FsTheme.spacing.xl),
+            )
+        }
+    }
+}
+
+@FsBesideRailPreviews
+@Composable
+private fun ModShowcaseHeroCompactPreview() {
+    FsTheme {
+        NebulaBackground {
+            ModShowcaseHero(
+                state = ModsUiState(
+                    loading = false,
+                    mods = listOf(
+                        ModItem(
+                            stringResource(R.string.preview_mod_name),
+                            enabled = true,
+                            position = 1,
+                            xmls = listOf(stringResource(R.string.preview_mod_xml)),
+                            author = stringResource(R.string.preview_mod_name_2),
+                            sizeBytes = PREVIEW_SIZE,
+                        ),
                     ),
                 ),
                 onIntent = {},

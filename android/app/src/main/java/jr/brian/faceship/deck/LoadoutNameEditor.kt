@@ -24,6 +24,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,6 +47,7 @@ import jr.brian.faceship.browse.DeckKeyboard
 import jr.brian.faceship.loadouts.LoadoutName
 import jr.brian.faceship.ui.components.FsButton
 import jr.brian.faceship.ui.components.FsButtonStyle
+import jr.brian.faceship.ui.focus.LocalDeckGamepad
 import jr.brian.faceship.ui.focus.bringIntoViewOnFocus
 import jr.brian.faceship.ui.focus.focusControl
 import jr.brian.faceship.ui.focus.fsFocusIndication
@@ -59,7 +61,8 @@ private val StopEditingKeys = setOf(Key.DirectionUp, Key.DirectionDown, Key.Back
  * [onConfirm] with the cleaned name (a blank name does nothing). The text lives here, kept across
  * rotation, keyed by [editorKey] so another editor starts from its own [initial] name. The deck
  * never takes input focus, so touch types on the deck keyboard; where the window does take focus
- * (one screen), A on the field opens the system keyboard instead.
+ * (one screen), A on the field opens the system keyboard instead, and the field takes focus when
+ * the editor opens. A [notice] (such as a name already taken) shows between the field and keys.
  */
 @Composable
 fun LoadoutNameEditor(
@@ -68,8 +71,16 @@ fun LoadoutNameEditor(
     onConfirm: (String) -> Unit,
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
+    notice: String? = null,
 ) {
     var text by rememberSaveable(editorKey) { mutableStateOf(initial) }
+    val fieldFocus = remember { FocusRequester() }
+    if (LocalDeckGamepad.current) {
+        LaunchedEffect(editorKey) {
+            withFrameNanos { }
+            runCatching { fieldFocus.requestFocus() }
+        }
+    }
     val confirm = { LoadoutName.clean(text).takeIf { it.isNotEmpty() }?.let(onConfirm) }
     fun type(next: String) {
         text = next.take(LoadoutName.MAX_LENGTH)
@@ -84,6 +95,7 @@ fun LoadoutNameEditor(
                 value = text,
                 onValueChange = ::type,
                 onDone = { confirm() },
+                outer = fieldFocus,
                 modifier = Modifier.weight(1f),
             )
             FsButton(
@@ -92,6 +104,9 @@ fun LoadoutNameEditor(
                 style = FsButtonStyle.Secondary,
                 modifier = Modifier.bringIntoViewOnFocus(),
             )
+        }
+        notice?.let {
+            Text(text = it, style = FsTheme.typography.label, color = FsTheme.colors.warning)
         }
         DeckKeyboard(
             onType = { type(text + it) },
@@ -112,13 +127,13 @@ private fun LoadoutNameField(
     value: String,
     onValueChange: (String) -> Unit,
     onDone: () -> Unit,
+    outer: FocusRequester,
     modifier: Modifier = Modifier,
 ) {
     var editing by remember { mutableStateOf(false) }
     var fieldHadFocus by remember { mutableStateOf(false) }
     val source = remember { MutableInteractionSource() }
     val focused by source.collectIsFocusedAsState()
-    val outer = remember { FocusRequester() }
     val field = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val colors = FsTheme.colors

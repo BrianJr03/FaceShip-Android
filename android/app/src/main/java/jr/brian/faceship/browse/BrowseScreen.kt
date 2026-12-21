@@ -220,13 +220,16 @@ private fun SearchRow(
 /** What the grid shows, with [deckHintRes] saying where to search when the deck does it. */
 @Composable
 private fun ResultsHeader(state: BrowseUiState, @StringRes deckHintRes: Int?, modifier: Modifier = Modifier) {
+    val category = state.categories.firstOrNull { it.id == state.categoryId }?.name
     val text = when {
-        state.searchedQuery.isEmpty() -> stringResource(
-            if (state.sort == GbSort.Newest) R.string.discover_newest else R.string.browse_most_downloaded,
-        )
+        state.searchedQuery.isEmpty() -> sortTitle(state.sort, category)
         state.status == BrowseStatus.Ready -> {
             val count = state.total.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-            pluralStringResource(R.plurals.browse_results, count, count, state.searchedQuery)
+            if (category == null) {
+                pluralStringResource(R.plurals.browse_results, count, count, state.searchedQuery)
+            } else {
+                pluralStringResource(R.plurals.browse_results_in, count, count, state.searchedQuery, category)
+            }
         }
         else -> null
     }
@@ -249,6 +252,15 @@ private fun ResultsHeader(state: BrowseUiState, @StringRes deckHintRes: Int?, mo
             )
         }
     }
+}
+
+/** "Most downloaded" or "Newest" on GameBanana, in the picked [category] when there is one. */
+@Composable
+private fun sortTitle(sort: GbSort, category: String?): String = when {
+    category == null && sort == GbSort.Newest -> stringResource(R.string.discover_newest)
+    category == null -> stringResource(R.string.browse_most_downloaded)
+    sort == GbSort.Newest -> stringResource(R.string.discover_newest_in, category)
+    else -> stringResource(R.string.browse_most_downloaded_in, category)
 }
 
 private fun LazyGridScope.statusItem(state: BrowseUiState, onIntent: (BrowseIntent) -> Unit) {

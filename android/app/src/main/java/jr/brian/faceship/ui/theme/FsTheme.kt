@@ -78,6 +78,29 @@ object FsTheme {
 @Preview(name = "Dark, large font", uiMode = Configuration.UI_MODE_NIGHT_YES, fontScale = 1.5f, showBackground = true)
 annotation class FsPreviews
 
+/** The single screen on the Thor's top screen (832 x 468 dp), light and dark. */
+@Preview(name = "Light, single screen", uiMode = Configuration.UI_MODE_NIGHT_NO, widthDp = 832, heightDp = 468, showBackground = true)
+@Preview(name = "Dark, single screen", uiMode = Configuration.UI_MODE_NIGHT_YES, widthDp = 832, heightDp = 468, showBackground = true)
+annotation class FsSingleScreenPreviews
+
+/** The showcase's width beside the rail on the Thor's top screen, light and dark. */
+@Preview(name = "Light, beside the rail", uiMode = Configuration.UI_MODE_NIGHT_NO, widthDp = 511, heightDp = 468, showBackground = true)
+@Preview(name = "Dark, beside the rail", uiMode = Configuration.UI_MODE_NIGHT_YES, widthDp = 511, heightDp = 468, showBackground = true)
+@Preview(
+    name = "Dark, beside the rail, large font",
+    uiMode = Configuration.UI_MODE_NIGHT_YES,
+    widthDp = 511,
+    heightDp = 468,
+    fontScale = 1.5f,
+    showBackground = true,
+)
+annotation class FsBesideRailPreviews
+
+/** The bottom screen's deck on the Thor (538 x 468 dp), light and dark. */
+@Preview(name = "Light, deck", uiMode = Configuration.UI_MODE_NIGHT_NO, widthDp = 538, heightDp = 468, showBackground = true)
+@Preview(name = "Dark, deck", uiMode = Configuration.UI_MODE_NIGHT_YES, widthDp = 538, heightDp = 468, showBackground = true)
+annotation class FsDeckPreviews
+
 private fun FsColors.toMaterial(): ColorScheme {
     val base = if (isDark) darkColorScheme() else lightColorScheme()
     return base.copy(

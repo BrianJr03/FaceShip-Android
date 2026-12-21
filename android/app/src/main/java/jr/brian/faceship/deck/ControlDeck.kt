@@ -25,6 +25,7 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import jr.brian.faceship.R
+import jr.brian.faceship.browse.BrowseStatus
 import jr.brian.faceship.browse.BrowseUiState
 import jr.brian.faceship.browse.DiscoverDeck
 import jr.brian.faceship.browse.ModDetailsUiState
@@ -33,6 +34,7 @@ import jr.brian.faceship.home.ModItem
 import jr.brian.faceship.home.ModsIntent
 import jr.brian.faceship.home.ModsUiState
 import jr.brian.faceship.home.ModsViewModel
+import jr.brian.faceship.loadouts.LoadoutEditor
 import jr.brian.faceship.loadouts.LoadoutsEffect
 import jr.brian.faceship.loadouts.LoadoutsIntent
 import jr.brian.faceship.loadouts.LoadoutsUiState
@@ -45,6 +47,7 @@ import jr.brian.faceship.settings.SettingsUiState
 import jr.brian.faceship.settings.SettingsViewModel
 import jr.brian.faceship.ui.components.EmptyState
 import jr.brian.faceship.ui.components.NebulaBackground
+import jr.brian.faceship.ui.theme.FsDeckPreviews
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
 
@@ -92,7 +95,8 @@ fun ControlDeckRoute(
 
 /**
  * The tabs across the top, the selected tab's panel, and Import and "Play (n mods)" fixed at the
- * bottom end, the same on every tab. Touch only on the bottom screen; as the single screen's
+ * bottom end, the same on every tab. Panels scroll inside their own space above that row. While a
+ * loadout name is typed the row steps aside, so the field and the whole keyboard fit. Touch only on the bottom screen; as the single screen's
  * [rail] it is narrower and its controls also take gamepad focus.
  */
 @Composable
@@ -131,7 +135,9 @@ fun ControlDeck(
                 onLoadoutsIntent = onLoadoutsIntent,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
-            DeckActions(mods = mods, onModsIntent = onModsIntent, modifier = Modifier.fillMaxWidth())
+            if (!(tab == DeckTab.Loadout && loadouts.naming)) {
+                DeckActions(mods = mods, onModsIntent = onModsIntent, modifier = Modifier.fillMaxWidth())
+            }
         }
     }
 }
@@ -274,5 +280,43 @@ private fun ControlDeckRailPreview() {
 private fun ControlDeckSettingsPreview() {
     FsTheme {
         ControlDeck(tab = DeckTab.Settings, mods = previewMods(), onSelectTab = {}, onModsIntent = {}, discover = {})
+    }
+}
+
+@FsDeckPreviews
+@Composable
+private fun ControlDeckNamingPreview() {
+    FsTheme {
+        ControlDeck(
+            tab = DeckTab.Loadout,
+            mods = previewMods(),
+            onSelectTab = {},
+            onModsIntent = {},
+            discover = {},
+            loadouts = LoadoutsUiState(loading = false, editor = LoadoutEditor.New),
+        )
+    }
+}
+
+@FsDeckPreviews
+@Composable
+private fun ControlDeckDiscoverReadyPreview() {
+    FsTheme {
+        ControlDeck(
+            tab = DeckTab.Discover,
+            mods = previewMods(),
+            onSelectTab = {},
+            onModsIntent = {},
+            discover = { modifier ->
+                DiscoverDeck(
+                    browse = BrowseUiState(status = BrowseStatus.Ready),
+                    details = ModDetailsUiState(),
+                    onBrowseIntent = {},
+                    onDetailsIntent = {},
+                    onReady = {},
+                    modifier = modifier,
+                )
+            },
+        )
     }
 }

@@ -3,9 +3,14 @@
     <string name="browse_search">Search</string>
     <string name="browse_clear_search">Clear search</string>
     <string name="browse_most_downloaded">Most downloaded on GameBanana</string>
+    <string name="browse_most_downloaded_in">Most downloaded in %1$s on GameBanana</string>
     <plurals name="browse_results">
         <item quantity="one">%1$d mod for \"%2$s\"</item>
         <item quantity="other">%1$d mods for \"%2$s\"</item>
+    </plurals>
+    <plurals name="browse_results_in">
+        <item quantity="one">%1$d mod for \"%2$s\" in %3$s</item>
+        <item quantity="other">%1$d mods for \"%2$s\" in %3$s</item>
     </plurals>
     <string name="browse_loading">Loading mods…</string>
     <string name="browse_loading_more">Loading more…</string>

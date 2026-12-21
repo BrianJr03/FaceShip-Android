@@ -48,6 +48,7 @@ import jr.brian.faceship.safemode.SafeModeUiState
 import jr.brian.faceship.safemode.SafeModeViewModel
 import jr.brian.faceship.safemode.crashSuggestion
 import jr.brian.faceship.ui.components.NebulaBackground
+import jr.brian.faceship.ui.theme.FsBesideRailPreviews
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
 
@@ -191,7 +192,8 @@ fun LoadoutShowcase(
 @Composable
 private fun LoadoutFocusEffects(state: ModsUiState, primary: FocusRequester, listState: LazyListState) {
     val reducedMotion = FsTheme.motion.reduced
-    LaunchedEffect(state.gameFilesPresent) {
+    // Keyed on loading too: with no game files, Check again only appears once the first load ends.
+    LaunchedEffect(state.loading, state.gameFilesPresent) {
         // Play is a list item, composed at the first layout after this effect starts.
         withFrameNanos { }
         runCatching { primary.requestFocus() }
@@ -245,6 +247,14 @@ private fun previewLoadout(carrying: Boolean = false): ModsUiState {
 private fun LoadoutShowcasePreview() {
     FsTheme {
         LoadoutShowcase(state = previewLoadout(), onIntent = {}, deckShowing = true)
+    }
+}
+
+@FsBesideRailPreviews
+@Composable
+private fun LoadoutShowcaseBesideRailPreview() {
+    FsTheme {
+        LoadoutShowcase(state = previewLoadout(), onIntent = {}, deckShowing = false)
     }
 }
 

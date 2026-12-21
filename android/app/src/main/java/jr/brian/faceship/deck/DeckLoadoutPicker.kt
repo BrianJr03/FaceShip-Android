@@ -2,19 +2,25 @@ package jr.brian.faceship.deck
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -47,14 +53,16 @@ private const val EXPANDED_DEGREES = 180f
 
 /**
  * The saved loadouts as rows above the deck's mod list: the picker (the matching loadout's name,
- * or Unsaved changes) with Save as new, the name editor, and while open, each saved loadout to
- * switch to, rename or delete. Then any notice, and the mods a switch skipped.
+ * or Unsaved changes) with Save as new, and while open, each saved loadout to switch to, rename or
+ * delete. Then any notice, and the mods a switch skipped. The name editor takes the whole panel
+ * instead ([LoadoutNaming]). [pickerFocus] is where focus goes back to when it closes.
  */
 fun LazyListScope.loadoutPicker(
     loadouts: LoadoutsUiState,
     mods: ModsUiState,
     onIntent: (LoadoutsIntent) -> Unit,
     onModsIntent: (ModsIntent) -> Unit,
+    pickerFocus: FocusRequester? = null,
 ) {
     val enabled = mods.mods.filter { it.enabled }.map { it.name }
     val current = loadouts.current(enabled, mods.mods.map { it.name })
@@ -66,17 +74,8 @@ fun LazyListScope.loadoutPicker(
             expanded = loadouts.expanded,
             onToggle = { onIntent(if (loadouts.loadouts.isEmpty()) LoadoutsIntent.StartNew else LoadoutsIntent.ToggleList) },
             onSaveNew = { onIntent(LoadoutsIntent.StartNew) },
+            pickerModifier = pickerFocus?.let { Modifier.focusRequester(it) } ?: Modifier,
         )
-    }
-    if (editor == LoadoutEditor.New) {
-        item(key = KEY_NEW) {
-            LoadoutNameEditor(
-                editorKey = KEY_NEW,
-                initial = "",
-                onConfirm = { onIntent(LoadoutsIntent.Create(it, enabled)) },
-                onCancel = { onIntent(LoadoutsIntent.CancelEdit) },
-            )
-        }
     }
     loadouts.notice?.let { notice ->
         item(key = KEY_NOTICE) {
@@ -91,12 +90,6 @@ fun LazyListScope.loadoutPicker(
     if (loadouts.expanded) {
         items(loadouts.loadouts, key = { KEY_LOADOUT + it.id }) { loadout ->
             when {
-                editor is LoadoutEditor.Rename && editor.id == loadout.id -> LoadoutNameEditor(
-                    editorKey = KEY_LOADOUT + loadout.id,
-                    initial = loadout.name,
-                    onConfirm = { onIntent(LoadoutsIntent.Rename(loadout.id, it)) },
-                    onCancel = { onIntent(LoadoutsIntent.CancelEdit) },
-                )
                 editor is LoadoutEditor.ConfirmDelete && editor.id == loadout.id -> LoadoutDeleteRow(
                     name = loadout.name,
                     onDelete = { onIntent(LoadoutsIntent.Delete(loadout.id)) },
@@ -114,13 +107,53 @@ fun LazyListScope.loadoutPicker(
     }
 }
 
+/**
+ * The name editor for a new loadout or a rename, alone in the panel: the field on top, then any
+ * notice (such as a name already taken), then the keyboard with Save. It scrolls only when a large
+ * font makes it taller than the panel.
+ */
+@Composable
+fun LoadoutNaming(
+    loadouts: LoadoutsUiState,
+    mods: ModsUiState,
+    onIntent: (LoadoutsIntent) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val enabled = mods.mods.filter { it.enabled }.map { it.name }
+    val notice = loadouts.notice?.let { noticeText(it) }
+    val onCancel = { onIntent(LoadoutsIntent.CancelEdit) }
+    val scrolling = modifier.verticalScroll(rememberScrollState())
+    when (val editor = loadouts.editor) {
+        LoadoutEditor.New -> LoadoutNameEditor(
+            editorKey = KEY_NEW,
+            initial = "",
+            onConfirm = { onIntent(LoadoutsIntent.Create(it, enabled)) },
+            onCancel = onCancel,
+            notice = notice,
+            modifier = scrolling,
+        )
+        is LoadoutEditor.Rename -> LoadoutNameEditor(
+            editorKey = KEY_LOADOUT + editor.id,
+            initial = editor.name,
+            onConfirm = { onIntent(LoadoutsIntent.Rename(editor.id, it)) },
+            onCancel = onCancel,
+            notice = notice,
+            modifier = scrolling,
+        )
+        is LoadoutEditor.ConfirmDelete, null -> Unit
+    }
+}
+
 @Composable
 private fun noticeText(notice: LoadoutNotice): String = when (notice) {
     is LoadoutNotice.NameTaken -> stringResource(R.string.loadout_name_taken, notice.name)
     LoadoutNotice.SaveFailed -> stringResource(R.string.loadout_save_failed)
 }
 
-/** The current loadout's name (or Unsaved changes); a tap opens the saved ones. */
+/**
+ * The current loadout's name (or Unsaved changes) with Save as new beside it, or under it in the
+ * rail, where beside it the name would not fit.
+ */
 @Composable
 private fun LoadoutPickerRow(
     current: String?,
@@ -129,50 +162,80 @@ private fun LoadoutPickerRow(
     onToggle: () -> Unit,
     onSaveNew: () -> Unit,
     modifier: Modifier = Modifier,
+    pickerModifier: Modifier = Modifier,
 ) {
-    val colors = FsTheme.colors
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        FsFocusRow(
-            onClick = onToggle,
-            modifier = Modifier.weight(1f),
-        ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.xs)) {
-                Text(
-                    text = stringResource(R.string.loadout_picker_label),
-                    style = FsTheme.typography.label,
-                    color = colors.textSecondary,
-                )
-                Text(
-                    text = when {
-                        current != null -> current
-                        saved -> stringResource(R.string.loadout_unsaved)
-                        else -> stringResource(R.string.loadout_none_saved)
-                    },
-                    style = FsTheme.typography.title,
-                    color = if (current != null) colors.textPrimary else colors.warning.takeIf { saved } ?: colors.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val picker = @Composable { width: Modifier ->
+            LoadoutPicker(
+                current = current,
+                saved = saved,
+                expanded = expanded,
+                onToggle = onToggle,
+                modifier = width.then(pickerModifier),
+            )
+        }
+        val saveNew = @Composable {
+            FsButton(
+                text = stringResource(R.string.loadout_save_new),
+                onClick = onSaveNew,
+                style = FsButtonStyle.Secondary,
+                modifier = Modifier.bringIntoViewOnFocus(),
+            )
+        }
+        if (maxWidth < RailMinWidth) {
+            Column(verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm)) {
+                picker(Modifier.fillMaxWidth())
+                saveNew()
             }
-            if (saved) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_expand),
-                    contentDescription = null,
-                    tint = colors.textSecondary,
-                    modifier = Modifier.rotate(if (expanded) EXPANDED_DEGREES else 0f),
-                )
+        } else {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                picker(Modifier.weight(1f))
+                saveNew()
             }
         }
-        FsButton(
-            text = stringResource(R.string.loadout_save_new),
-            onClick = onSaveNew,
-            style = FsButtonStyle.Secondary,
-            modifier = Modifier.bringIntoViewOnFocus(),
-        )
+    }
+}
+
+/** The current loadout's name (or Unsaved changes); a tap opens the saved ones. */
+@Composable
+private fun LoadoutPicker(
+    current: String?,
+    saved: Boolean,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = FsTheme.colors
+    FsFocusRow(onClick = onToggle, modifier = modifier) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.xs)) {
+            Text(
+                text = stringResource(R.string.loadout_picker_label),
+                style = FsTheme.typography.label,
+                color = colors.textSecondary,
+            )
+            Text(
+                text = when {
+                    current != null -> current
+                    saved -> stringResource(R.string.loadout_unsaved)
+                    else -> stringResource(R.string.loadout_none_saved)
+                },
+                style = FsTheme.typography.title,
+                color = if (current != null) colors.textPrimary else colors.warning.takeIf { saved } ?: colors.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (saved) {
+            Icon(
+                painter = painterResource(R.drawable.ic_expand),
+                contentDescription = null,
+                tint = colors.textSecondary,
+                modifier = Modifier.rotate(if (expanded) EXPANDED_DEGREES else 0f),
+            )
+        }
     }
 }
 
@@ -292,7 +355,7 @@ private const val PREVIEW_ID = "a"
 private const val PREVIEW_ID_2 = "b"
 
 @Composable
-private fun PickerPreview(loadouts: LoadoutsUiState) {
+private fun PickerPreview(loadouts: LoadoutsUiState, modifier: Modifier = Modifier) {
     val first = stringResource(R.string.preview_mod_name)
     val mods = ModsUiState(
         loading = false,
@@ -303,7 +366,7 @@ private fun PickerPreview(loadouts: LoadoutsUiState) {
     )
     LazyColumn(
         verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.xs),
-        modifier = Modifier.background(FsTheme.colors.background).padding(FsTheme.spacing.xl),
+        modifier = modifier.background(FsTheme.colors.background).padding(FsTheme.spacing.xl),
     ) {
         loadoutPicker(loadouts = loadouts, mods = mods, onIntent = {}, onModsIntent = {})
     }
@@ -339,6 +402,31 @@ private fun LoadoutPickerUnsavedPreview() {
                 loadouts = listOf(Loadout(PREVIEW_ID, stringResource(R.string.preview_loadout_name), emptyList())),
                 notice = LoadoutNotice.NameTaken(stringResource(R.string.preview_loadout_name)),
             ),
+        )
+    }
+}
+
+@FsPreviews
+@Composable
+private fun LoadoutPickerRailPreview() {
+    FsTheme {
+        PickerPreview(LoadoutsUiState(loading = false), modifier = Modifier.width(RailMinWidth))
+    }
+}
+
+@FsPreviews
+@Composable
+private fun LoadoutNamingPreview() {
+    FsTheme {
+        LoadoutNaming(
+            loadouts = LoadoutsUiState(
+                loading = false,
+                editor = LoadoutEditor.New,
+                notice = LoadoutNotice.NameTaken(stringResource(R.string.preview_loadout_name)),
+            ),
+            mods = ModsUiState(loading = false),
+            onIntent = {},
+            modifier = Modifier.background(FsTheme.colors.background).padding(FsTheme.spacing.xl),
         )
     }
 }

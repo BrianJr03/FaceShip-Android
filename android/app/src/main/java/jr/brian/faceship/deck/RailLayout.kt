@@ -23,12 +23,17 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import jr.brian.faceship.R
+import jr.brian.faceship.home.ModItem
 import jr.brian.faceship.home.ModsUiState
+import jr.brian.faceship.loadouts.LoadoutsUiState
 import jr.brian.faceship.settings.SettingsUiState
 import jr.brian.faceship.ui.focus.LocalDeckGamepad
 import jr.brian.faceship.ui.focus.isBackKey
 import jr.brian.faceship.ui.theme.FsPreviews
+import jr.brian.faceship.ui.theme.FsSingleScreenPreviews
 import jr.brian.faceship.ui.theme.FsTheme
 
 private const val RAIL_SHARE = 0.35f
@@ -116,6 +121,38 @@ private fun RailLayoutPreview() {
                     onSelectTab = {},
                     onModsIntent = {},
                     discover = {},
+                    rail = true,
+                )
+            },
+        )
+    }
+}
+
+@FsSingleScreenPreviews
+@Composable
+private fun RailLayoutLoadoutPreview() {
+    FsTheme {
+        val name = stringResource(R.string.preview_mod_name)
+        val mods = ModsUiState(
+            loading = false,
+            mods = listOf(
+                ModItem(name, enabled = true, position = 1, xmls = listOf(stringResource(R.string.preview_mod_xml))),
+                ModItem(stringResource(R.string.preview_mod_name_2), enabled = false),
+            ),
+            selectedMod = name,
+        )
+        RailLayout(
+            focus = RailFocusState(),
+            onFocusIntent = {},
+            showcase = { LoadoutShowcase(state = mods, onIntent = {}, deckShowing = false) },
+            rail = {
+                ControlDeck(
+                    tab = DeckTab.Loadout,
+                    mods = mods,
+                    onSelectTab = {},
+                    onModsIntent = {},
+                    discover = {},
+                    loadouts = LoadoutsUiState(loading = false),
                     rail = true,
                 )
             },

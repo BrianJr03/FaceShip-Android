@@ -71,8 +71,10 @@ fun DiscoverDeckRoute(
 
 /**
  * The search box (its keyboard opens in place of the rest), the list's order, and Install for the
- * mod in focus on the showcase, with its progress and the Turn on offer. Touch only on the bottom
- * screen; in the rail the gamepad reaches it too, and B closes the keyboard.
+ * mod in focus on the showcase, with its progress and the Turn on offer. The Install card keeps
+ * its place at the bottom of the panel and the filters above it scroll, so the card is never cut
+ * off by the deck's Import and Play row. Touch only on the bottom screen; in the rail the gamepad
+ * reaches it too, and B closes the keyboard.
  */
 @Composable
 fun DiscoverDeck(
@@ -93,7 +95,6 @@ fun DiscoverDeck(
     }
     Column(
         modifier = modifier
-            .verticalScroll(rememberScrollState())
             .onKeyEvent { event ->
                 if (!typing || !event.isBackKey()) return@onKeyEvent false
                 if (event.type == KeyEventType.KeyDown) closeKeyboard()
@@ -109,6 +110,7 @@ fun DiscoverDeck(
         )
         if (typing) {
             DeckKeyboard(
+                modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
                 onType = { onBrowseIntent(BrowseIntent.QueryChanged(browse.query + it)) },
                 onDelete = { onBrowseIntent(BrowseIntent.QueryChanged(browse.query.dropLast(1))) },
                 onClear = { onBrowseIntent(BrowseIntent.ClearSearch) },
@@ -118,15 +120,31 @@ fun DiscoverDeck(
                 },
             )
         } else {
-            SortChips(state = browse, onIntent = onBrowseIntent)
-            if (browse.showCategories) {
-                CategoryChips(
-                    categories = browse.categories,
-                    selectedId = browse.categoryId,
-                    onPick = { onBrowseIntent(BrowseIntent.PickCategory(it)) },
-                )
-            }
-            DeckInstallCard(state = details, onIntent = onDetailsIntent, onReady = onReady)
+            DeckFilters(
+                browse = browse,
+                onIntent = onBrowseIntent,
+                modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+            )
+            DeckInstallCard(
+                state = details,
+                onIntent = onDetailsIntent,
+                onReady = onReady,
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+            )
+        }
+    }
+}
+
+@Composable
+private fun DeckFilters(browse: BrowseUiState, onIntent: (BrowseIntent) -> Unit, modifier: Modifier = Modifier) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.md)) {
+        SortChips(state = browse, onIntent = onIntent)
+        if (browse.showCategories) {
+            CategoryChips(
+                categories = browse.categories,
+                selectedId = browse.categoryId,
+                onPick = { onIntent(BrowseIntent.PickCategory(it)) },
+            )
         }
     }
 }

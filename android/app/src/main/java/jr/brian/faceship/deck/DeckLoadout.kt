@@ -17,15 +17,18 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -51,6 +54,7 @@ import jr.brian.faceship.loadouts.LoadoutsIntent
 import jr.brian.faceship.loadouts.LoadoutsUiState
 import jr.brian.faceship.ui.components.FsCard
 import jr.brian.faceship.ui.components.FsSwitch
+import jr.brian.faceship.ui.focus.LocalDeckGamepad
 import jr.brian.faceship.ui.focus.deckControl
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
@@ -68,7 +72,7 @@ private const val NAME_LINES = 2
  * switch turns it on or off; dragging a handle reorders, saved when let go. After a crash,
  * [suggestedOff] shows struck through with a Suggested off tag: a preview only, its switch and
  * the saved list stay as they are until the player turns it off. The saved [loadouts] picker
- * sits above the list.
+ * sits above the list; while a loadout name is typed, its editor takes the whole card.
  */
 @Composable
 fun DeckLoadout(
@@ -86,7 +90,13 @@ fun DeckLoadout(
     val shownOn = drag?.preview(on, step) ?: on
     val selected = state.showcased?.name
     val currentOn by rememberUpdatedState(on)
+    val pickerFocus = remember { FocusRequester() }
+    NamingFocusReturn(naming = loadouts.naming, target = pickerFocus)
     FsCard(modifier = modifier) {
+        if (!state.loading && loadouts.naming) {
+            LoadoutNaming(loadouts = loadouts, mods = state, onIntent = onLoadoutsIntent, modifier = Modifier.fillMaxWidth())
+            return@FsCard
+        }
         LazyColumn(
             verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.xs),
             modifier = Modifier.fillMaxWidth(),
@@ -95,7 +105,13 @@ fun DeckLoadout(
                 item(key = KEY_NO_GAME) { DeckSetupNote(path = state.setup.gameFiles.path) }
             }
             if (!state.loading && !loadouts.loading) {
-                loadoutPicker(loadouts = loadouts, mods = state, onIntent = onLoadoutsIntent, onModsIntent = onIntent)
+                loadoutPicker(
+                    loadouts = loadouts,
+                    mods = state,
+                    onIntent = onLoadoutsIntent,
+                    onModsIntent = onIntent,
+                    pickerFocus = pickerFocus,
+                )
             }
             if (!state.loading && state.mods.isEmpty()) {
                 item(key = KEY_EMPTY) { DeckNote(stringResource(R.string.bottom_summary_none_installed)) }
@@ -145,6 +161,26 @@ fun DeckLoadout(
             }
             items(off, key = { it.name }) { mod ->
                 DeckModRow(mod = mod, position = null, selected = mod.name == selected, onIntent = onIntent)
+            }
+        }
+    }
+}
+
+/** In the rail, focus goes back to the picker once the name editor closes (its field is gone). */
+@Composable
+private fun NamingFocusReturn(naming: Boolean, target: FocusRequester) {
+    val gamepad = LocalDeckGamepad.current
+    var wasNaming by remember { mutableStateOf(false) }
+    LaunchedEffect(naming) {
+        when {
+            naming -> wasNaming = true
+            wasNaming -> {
+                wasNaming = false
+                if (gamepad) {
+                    // The list comes back in place of the editor at the next layout.
+                    withFrameNanos { }
+                    runCatching { target.requestFocus() }
+                }
             }
         }
     }

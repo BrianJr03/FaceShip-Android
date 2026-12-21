@@ -14,6 +14,10 @@ data class LoadoutsUiState(
     val editor: LoadoutEditor? = null,
     val notice: LoadoutNotice? = null,
 ) {
+    /** A name is being typed (new or rename): the deck gives the whole panel to the editor. */
+    val naming: Boolean
+        get() = editor is LoadoutEditor.New || editor is LoadoutEditor.Rename
+
     /**
      * The saved loadout the mod list matches ([enabled] in load order, against the [installed]
      * folders), or null when it differs from every one: unsaved changes.
