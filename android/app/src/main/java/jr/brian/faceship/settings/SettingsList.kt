@@ -20,6 +20,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.res.stringResource
 import jr.brian.faceship.R
 import jr.brian.faceship.drivers.ActiveDriver
+import jr.brian.faceship.drivers.DriverPackageProblem
 import jr.brian.faceship.drivers.DriverStartupCrash
 import jr.brian.faceship.drivers.DriverStoreState
 import jr.brian.faceship.drivers.StartupCrashKind
@@ -82,7 +83,7 @@ fun SettingsList(
             )
         }
         state.files?.let { files ->
-            state.drivers?.let { drivers -> DriverSection(files = files, drivers = drivers, onIntent = onIntent) }
+            state.drivers?.let { drivers -> DriverSection(files = files, drivers = drivers, driverImport = state.driverImport, onIntent = onIntent) }
             HdPackSection(pack = files.hdPack, onIntent = onIntent)
             CrashReportsSection(
                 reports = files.crashReports,
@@ -201,6 +202,7 @@ private fun SettingsListEmptyPreview() {
                 avoidCutout = false,
                 files = previewFiles(installed = false),
                 drivers = DriverStoreState(),
+                driverImport = DriverImport.Failed(DriverPackageProblem.NoMeta),
                 notice = SettingsNotice.DeleteFailed,
             ),
             onIntent = {},

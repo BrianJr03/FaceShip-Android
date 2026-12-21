@@ -11,6 +11,7 @@ Your current game library keeps working. Only the lost GPU fix below needs a new
 - **Avoid camera cutout** in Settings, on phones with a camera hole or notch. On by default: the game draws beside the camera with a black band there, and the menus keep clear of it. The AYN Thor has no cutout, so nothing changes there.
 - **If the game crashes in its first 20 seconds with a custom Vulkan driver**, the next Play asks whether to use the system driver this time or keep the custom one. Your choice in Settings stays as it is. Backing out, swiping the game away or force stopping it never counts as a crash.
 - **A warning about Qualcomm's own driver** on Adreno 7xx devices like the AYN Thor: Settings says under System driver that it loses the GPU a few seconds into the game and suggests a Turnip driver. You can still choose it, and the default is unchanged.
+- **Import driver** in Settings > Vulkan driver: choose an AdrenoTools driver zip (like a Mesa Turnip release) from the file picker instead of copying it into the app's data folder by hand. The driver is checked, kept inside the app and put in use at once, and Settings says why if a zip can't be used. The `driver` folder still works as before.
 
 ### Changed
 

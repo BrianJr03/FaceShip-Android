@@ -53,4 +53,10 @@ interface DriverStoreRepository {
 
     /** Imports the package in the external `driver/` folder (if new) and selects it. */
     suspend fun useFolderPackage(): Result<StoredDriver>
+
+    /**
+     * Imports the AdrenoTools zip at [uri] (a picked document; if new) and selects it. A zip
+     * that can't be used fails with a [DriverPackageException] saying why.
+     */
+    suspend fun useZipPackage(uri: String): Result<StoredDriver>
 }

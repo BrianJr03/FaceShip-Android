@@ -1,6 +1,8 @@
 package jr.brian.faceship.settings
 
 import jr.brian.faceship.drivers.ActiveDriver
+import jr.brian.faceship.drivers.DriverPackageException
+import jr.brian.faceship.drivers.DriverPackageProblem
 import jr.brian.faceship.drivers.DriverStartupCrash
 import jr.brian.faceship.drivers.DriverStoreState
 import jr.brian.faceship.drivers.FakeDriverStoreRepository
@@ -367,6 +369,49 @@ class SettingsViewModelTest {
 
         vm.onIntent(SettingsIntent.ScreenSwitchRefocusDone)
         assertEquals(FakeGameDataRepository.REPORT, vm.state.value.confirmDelete)
+    }
+
+    @Test
+    fun `Import driver opens the file picker`() = runTest(dispatcher) {
+        val vm = viewModel()
+
+        vm.onIntent(SettingsIntent.ImportDriver)
+
+        assertEquals(SettingsEffect.PickDriverZip, vm.effects.first())
+    }
+
+    @Test
+    fun `a picked driver zip is put in use and says so`() = runTest(dispatcher) {
+        drivers.zipPackage = Result.success(TURNIP)
+        val vm = viewModel()
+
+        vm.onIntent(SettingsIntent.DriverZipPicked("content://picked/turnip.zip"))
+
+        assertEquals(listOf("content://picked/turnip.zip"), drivers.zipUris)
+        assertEquals(DriverImport.InUse("Mesa Turnip"), vm.state.value.driverImport)
+        assertEquals(ActiveDriver.Custom(TURNIP), vm.state.value.drivers?.active)
+    }
+
+    @Test
+    fun `a refused driver zip shows why and another choice clears it`() = runTest(dispatcher) {
+        drivers.zipPackage = Result.failure(DriverPackageException(DriverPackageProblem.NoMeta, "no meta"))
+        val vm = viewModel()
+
+        vm.onIntent(SettingsIntent.DriverZipPicked("content://picked/notes.zip"))
+        assertEquals(DriverImport.Failed(DriverPackageProblem.NoMeta), vm.state.value.driverImport)
+
+        vm.onIntent(SettingsIntent.SelectDriver(SYSTEM_DRIVER))
+        assertNull(vm.state.value.driverImport)
+    }
+
+    @Test
+    fun `a canceled picker changes nothing`() = runTest(dispatcher) {
+        val vm = viewModel()
+
+        vm.onIntent(SettingsIntent.DriverZipPicked(null))
+
+        assertTrue(drivers.zipUris.isEmpty())
+        assertNull(vm.state.value.driverImport)
     }
 
     private companion object {

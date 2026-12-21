@@ -27,6 +27,18 @@ enum class DriverPackageProblem {
 
     /** The library is not a 64-bit arm64 ELF file. */
     NotArm64Library,
+
+    /** A picked file that isn't a zip, or is too damaged to read. */
+    NotAZip,
+
+    /** A zip entry with an absolute path, `..`, or a name used twice. */
+    UnsafePath,
+
+    /** Too many entries, too much to inflate, or a library over the size cap. */
+    TooLarge,
+
+    /** A zip with meta.json in more than one top-level folder and none at its root. */
+    SeveralPackages,
 }
 
 class DriverPackageException(val problem: DriverPackageProblem, message: String) : IOException(message)
@@ -59,7 +71,7 @@ object DriverPackage {
     fun read(dir: File): DriverPackageFiles {
         val metaFile = File(dir, META)
         if (!metaFile.isFile) throw DriverPackageException(DriverPackageProblem.NoMeta, "no $META in $dir")
-        val meta = parseMeta(metaFile)
+        val meta = readMeta(metaFile)
         val library = libraryIn(dir, meta.libraryName)
             ?: throw DriverPackageException(DriverPackageProblem.BadLibraryName, "not a plain library name: ${meta.libraryName}")
         if (!library.isFile) throw DriverPackageException(DriverPackageProblem.NoLibrary, "missing ${meta.libraryName}")
@@ -73,7 +85,9 @@ object DriverPackage {
         null
     }
 
-    private fun parseMeta(file: File): DriverMeta = try {
+    /** Parses a meta.json file; [DriverPackageProblem.UnreadableMeta] when it is too large or not valid. */
+    @Throws(DriverPackageException::class)
+    fun readMeta(file: File): DriverMeta = try {
         if (file.length() > DriverLibraryFiles.META_MAX_BYTES) {
             throw DriverPackageException(DriverPackageProblem.UnreadableMeta, "$META is too large")
         }

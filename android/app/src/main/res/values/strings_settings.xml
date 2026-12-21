@@ -72,9 +72,23 @@
     <string name="settings_driver_package_location">From %1$s</string>
     <string name="settings_driver_library">Library %1$s</string>
     <string name="settings_driver_crashed">%1$s Play asks which driver to use until a start with it goes well</string>
-    <string name="settings_driver_none">No driver package. Put an AdrenoTools package (meta.json and its library) in %1$s to choose it here</string>
+    <string name="settings_driver_none">No driver package. Import an AdrenoTools driver zip below, or put the package (meta.json and its library) in %1$s</string>
     <string name="settings_driver_unreadable">Driver package can\'t be read</string>
     <string name="settings_driver_unreadable_description">Check meta.json and its library in %1$s. The system driver is used meanwhile</string>
+    <string name="settings_driver_import">Import driver</string>
+    <string name="settings_driver_import_description">Choose an AdrenoTools driver zip, like a Mesa Turnip release</string>
+    <string name="settings_driver_importing">Importing the driver…</string>
+    <string name="settings_driver_imported">%1$s is in use</string>
+    <string name="settings_driver_import_cant_read">Couldn\'t read that file. Try choosing it again</string>
+    <string name="settings_driver_import_not_zip">That file isn\'t a zip, or it\'s damaged. Choose an AdrenoTools driver zip</string>
+    <string name="settings_driver_import_no_meta">No meta.json in that zip, so it isn\'t an AdrenoTools driver package</string>
+    <string name="settings_driver_import_bad_meta">The zip\'s meta.json can\'t be read</string>
+    <string name="settings_driver_import_bad_library_name">The zip\'s meta.json names a library file this app can\'t use</string>
+    <string name="settings_driver_import_no_library">The library that meta.json names isn\'t in the zip</string>
+    <string name="settings_driver_import_not_arm64">The zip\'s library isn\'t a 64-bit Arm (arm64) driver</string>
+    <string name="settings_driver_import_too_large">That zip is too large for a driver. A driver library can be up to 64 MB</string>
+    <string name="settings_driver_import_unsafe">That zip has unsafe file paths, so it wasn\'t used</string>
+    <string name="settings_driver_import_several">That zip holds more than one driver. Import one driver zip at a time</string>
 
     <string name="settings_section_hd">HD pack</string>
     <string name="settings_hd_present">HD pack installed</string>

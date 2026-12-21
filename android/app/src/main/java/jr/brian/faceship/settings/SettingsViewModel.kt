@@ -45,6 +45,8 @@ data class SettingsUiState(
     val shipSize: ShipSize = AppSettings().shipSize,
     /** The driver store and the choice in force; null until first looked at. */
     val drivers: DriverStoreState? = null,
+    /** The last driver zip picked in Settings; null when none was this session. */
+    val driverImport: DriverImport? = null,
     val useSecondScreen: Boolean = AppSettings().useSecondScreen,
     val theme: ThemeChoice = AppSettings().theme,
     /** The device has a second display right now; "Use the second screen" shows only then. */
@@ -131,6 +133,12 @@ sealed interface SettingsIntent {
     /** Imports the package in the external `driver/` folder into the store and selects it. */
     data object UseDriverFolderPackage : SettingsIntent
 
+    /** Opens the system file picker for an AdrenoTools driver zip. */
+    data object ImportDriver : SettingsIntent
+
+    /** The zip picked for Import driver, or null when the picker was canceled. */
+    data class DriverZipPicked(val uri: String?) : SettingsIntent
+
     data class SetUseSecondScreen(val on: Boolean) : SettingsIntent
 
     /** Applies the theme at once; Galaxy also builds its art when there is none yet. */
@@ -197,6 +205,9 @@ sealed interface SettingsEffect {
 
     /** Open the system Save dialog for the Starship icon's PNG; only the top screen's activity collects this. */
     data object PickStarshipPictureTarget : SettingsEffect
+
+    /** Open the system file picker for a driver zip; only the top screen's activity collects this. */
+    data object PickDriverZip : SettingsEffect
 }
 
 /** How often, and how many times, Home looks again for a crash the system hasn't recorded yet. */
@@ -215,6 +226,7 @@ private data class FilesState(
     val confirmClearArt: Long? = null,
     val themeArtReadyCount: Int = 0,
     val drivers: DriverStoreState? = null,
+    val driverImport: DriverImport? = null,
 )
 
 /**
@@ -268,6 +280,7 @@ class SettingsViewModel @Inject constructor(
             shipPosition = settings.shipPosition,
             shipSize = settings.shipSize,
             drivers = files.drivers,
+            driverImport = files.driverImport,
             useSecondScreen = settings.useSecondScreen,
             theme = settings.theme,
             hasSecondScreen = files.hasSecondScreen,
@@ -310,8 +323,18 @@ class SettingsViewModel @Inject constructor(
                 appIcon.check(resumed = false)
             }
             SettingsIntent.Resumed -> resumed()
-            is SettingsIntent.SelectDriver -> viewModelScope.launch { driverStore.select(intent.key).onSuccess { loadDrivers() } }
-            SettingsIntent.UseDriverFolderPackage -> viewModelScope.launch { driverStore.useFolderPackage().onSuccess { loadDrivers() } }
+            is SettingsIntent.SelectDriver -> {
+                clearDriverImport()
+                viewModelScope.launch { driverStore.select(intent.key).onSuccess { loadDrivers() } }
+            }
+            SettingsIntent.UseDriverFolderPackage -> {
+                clearDriverImport()
+                viewModelScope.launch { driverStore.useFolderPackage().onSuccess { loadDrivers() } }
+            }
+            SettingsIntent.ImportDriver -> if (filesState.value.driverImport != DriverImport.Importing) {
+                viewModelScope.launch { effectChannel.send(SettingsEffect.PickDriverZip) }
+            }
+            is SettingsIntent.DriverZipPicked -> intent.uri?.let { importDriver(it) }
             is SettingsIntent.SetTheme -> when {
                 !canChoose(intent.choice) -> Unit
                 intent.choice == ThemeChoice.Galaxy -> viewModelScope.launch { pickGalaxy() }
@@ -373,7 +396,7 @@ class SettingsViewModel @Inject constructor(
     private fun SettingsIntent.passive(): Boolean =
         this is SettingsIntent.SecondScreenPresent || this is SettingsIntent.CutoutPresent ||
             this == SettingsIntent.ScreenSwitchRefocusDone || this is SettingsIntent.AppIconVisible ||
-            this is SettingsIntent.StarshipPictureTarget
+            this is SettingsIntent.StarshipPictureTarget || this is SettingsIntent.DriverZipPicked
 
     /** Read from what this view model holds, so it is current inside a coroutine too. */
     private fun canChoose(theme: ThemeChoice): Boolean =
@@ -438,6 +461,24 @@ class SettingsViewModel @Inject constructor(
             onFailure = { filesState.update { it.copy(failed = true) } },
         )
         loadDrivers()
+    }
+
+    /** Another choice makes "X is in use" or the last failure out of date; an import under way stays. */
+    private fun clearDriverImport() {
+        filesState.update { if (it.driverImport == DriverImport.Importing) it else it.copy(driverImport = null) }
+    }
+
+    private fun importDriver(uri: String) {
+        if (filesState.value.driverImport == DriverImport.Importing) return
+        filesState.update { it.copy(driverImport = DriverImport.Importing) }
+        viewModelScope.launch {
+            val outcome = driverStore.useZipPackage(uri).fold(
+                onSuccess = { DriverImport.InUse(it.name) },
+                onFailure = { DriverImport.failed(it) },
+            )
+            loadDrivers()
+            filesState.update { it.copy(driverImport = outcome) }
+        }
     }
 
     /** A failed look keeps what was shown; the next refresh tries again. */

@@ -6,7 +6,11 @@ import java.io.File
 class FakeDriverStoreRepository(
     var state: DriverStoreState = DriverStoreState(),
     var folderPackage: StoredDriver? = null,
+    /** What useZipPackage answers for any uri: the driver it imports, or the failure. */
+    var zipPackage: Result<StoredDriver> = Result.failure(IllegalStateException("no zip")),
 ) : DriverStoreRepository {
+
+    val zipUris = mutableListOf<String>()
 
     val selected = mutableListOf<String>()
 
@@ -35,6 +39,13 @@ class FakeDriverStoreRepository(
     override suspend fun useFolderPackage(): Result<StoredDriver> {
         val driver = folderPackage ?: return Result.failure(IllegalStateException("no package"))
         state = state.copy(drivers = state.drivers + driver)
+        return select(driver.id).map { driver }
+    }
+
+    override suspend fun useZipPackage(uri: String): Result<StoredDriver> {
+        zipUris += uri
+        val driver = zipPackage.getOrElse { return Result.failure(it) }
+        if (state.drivers.none { it.id == driver.id }) state = state.copy(drivers = state.drivers + driver)
         return select(driver.id).map { driver }
     }
 }

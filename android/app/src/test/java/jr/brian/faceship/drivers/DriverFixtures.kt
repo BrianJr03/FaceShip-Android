@@ -1,6 +1,9 @@
 package jr.brian.faceship.drivers
 
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import jr.brian.faceship.game.syntheticElf
 
 const val TURNIP_LIBRARY = "libvulkan_freedreno.so"
@@ -23,3 +26,24 @@ fun writePackage(
     if (library != null) File(dir, fileName).writeBytes(library)
     return dir
 }
+
+/** meta.json naming [libraryName], as an AdrenoTools package carries it. */
+fun metaJson(name: String = "Mesa Turnip 25.1.0", libraryName: String = TURNIP_LIBRARY): ByteArray =
+    """{"name":"$name","libraryName":"$libraryName","driverVersion":"25.1.0","packageVersion":"1"}""".toByteArray()
+
+/** A zip of [entries] in order; a name ending in `/` is a folder. */
+fun zipOf(vararg entries: Pair<String, ByteArray>): ByteArray {
+    val bytes = ByteArrayOutputStream()
+    ZipOutputStream(bytes).use { zip ->
+        entries.forEach { (name, data) ->
+            zip.putNextEntry(ZipEntry(name))
+            zip.write(data)
+            zip.closeEntry()
+        }
+    }
+    return bytes.toByteArray()
+}
+
+/** A driver zip as the release pages publish one: meta.json and its library, at the root or in [folder]. */
+fun driverZip(folder: String = "", library: ByteArray = driverLibrary(), name: String = "Mesa Turnip 25.1.0"): ByteArray =
+    zipOf("${folder}meta.json" to metaJson(name), "$folder$TURNIP_LIBRARY" to library)

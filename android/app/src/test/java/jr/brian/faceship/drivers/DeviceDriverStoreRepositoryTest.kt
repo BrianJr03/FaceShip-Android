@@ -2,6 +2,7 @@ package jr.brian.faceship.drivers
 
 import android.app.ApplicationExitInfo
 import java.io.File
+import java.io.FileNotFoundException
 import jr.brian.faceship.settings.FakeSharedPreferences
 import jr.brian.faceship.settings.PrefsSettingsRepository
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -27,11 +28,15 @@ class DeviceDriverStoreRepositoryTest {
     private val legacy by lazy { File(temp.root, "external/driver") }
     private val exits = FakeGameExitSource()
     private var gpu = GpuProbe { null }
+    private val zipStaging by lazy { File(temp.root, "no-backup/driver-zip") }
+    private val documents = mutableMapOf<String, ByteArray>()
 
     private fun repository() = DeviceDriverStoreRepository(
         dirs = dirs,
         legacyDir = { legacy },
         oldCopy = File(temp.root, "files/driver"),
+        zipStaging = zipStaging,
+        openDocument = { uri -> documents[uri]?.inputStream() ?: throw FileNotFoundException(uri) },
         settings = PrefsSettingsRepository(lazyOf(prefs), dispatcher),
         exits = exits,
         gpu = gpu,
@@ -160,5 +165,72 @@ class DeviceDriverStoreRepositoryTest {
         val driver = repository.useFolderPackage().getOrThrow()
 
         assertEquals(driver, repository.state().getOrThrow().inUse)
+    }
+
+    @Test
+    fun `a picked driver zip is imported, selected, and its staging is cleared`() = runTest(dispatcher) {
+        documents[ZIP_URI] = driverZip(folder = "turnip/")
+        val repository = repository()
+
+        val driver = repository.useZipPackage(ZIP_URI).getOrThrow()
+
+        assertEquals("Mesa Turnip 25.1.0", driver.name)
+        assertEquals(driver, repository.state().getOrThrow().inUse)
+        assertEquals(driver.id, prefs.getString("active_driver", null))
+        assertFalse(zipStaging.exists())
+    }
+
+    @Test
+    fun `the same zip twice selects the driver already stored`() = runTest(dispatcher) {
+        documents[ZIP_URI] = driverZip()
+        documents[OTHER_URI] = driverZip(name = "Renamed copy")
+        val repository = repository()
+        val first = repository.useZipPackage(ZIP_URI).getOrThrow()
+        repository.select(SYSTEM_DRIVER)
+
+        val again = repository.useZipPackage(OTHER_URI).getOrThrow()
+
+        assertEquals(first, again)
+        val state = repository.state().getOrThrow()
+        assertEquals(listOf(first), state.drivers)
+        assertEquals(first, state.inUse)
+    }
+
+    @Test
+    fun `a refused zip says why, keeps the choice, and leaves nothing behind`() = runTest(dispatcher) {
+        documents[ZIP_URI] = zipOf("meta.json" to metaJson(), TURNIP_LIBRARY to "/system/lib64/libvulkan.so".toByteArray())
+        val repository = repository()
+
+        val error = repository.useZipPackage(ZIP_URI).exceptionOrNull()
+
+        assertEquals(DriverPackageProblem.NotArm64Library, (error as DriverPackageException).problem)
+        val state = repository.state().getOrThrow()
+        assertEquals(ActiveDriver.System, state.active)
+        assertTrue(state.drivers.isEmpty())
+        assertFalse(zipStaging.exists())
+        assertTrue(dirs.drivers.listFiles().orEmpty().isEmpty())
+    }
+
+    @Test
+    fun `a document that can't be opened fails without a package problem`() = runTest(dispatcher) {
+        val error = repository().useZipPackage("content://gone").exceptionOrNull()
+
+        assertTrue(error is FileNotFoundException)
+        assertFalse(zipStaging.exists())
+    }
+
+    @Test
+    fun `leftovers from an import that died are cleared by the next one`() = runTest(dispatcher) {
+        File(zipStaging, "dead/meta.json").apply { parentFile!!.mkdirs() }.writeText("{}")
+        documents[ZIP_URI] = driverZip()
+
+        repository().useZipPackage(ZIP_URI).getOrThrow()
+
+        assertFalse(zipStaging.exists())
+    }
+
+    private companion object {
+        const val ZIP_URI = "content://picked/turnip.zip"
+        const val OTHER_URI = "content://picked/turnip-copy.zip"
     }
 }

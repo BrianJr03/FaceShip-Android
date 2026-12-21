@@ -1,16 +1,20 @@
 package jr.brian.faceship.settings
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import jr.brian.faceship.R
 import jr.brian.faceship.drivers.ActiveDriver
+import jr.brian.faceship.drivers.DriverPackageProblem
 import jr.brian.faceship.drivers.DriverStartupCrash
 import jr.brian.faceship.drivers.DriverStoreState
 import jr.brian.faceship.drivers.SYSTEM_DRIVER
@@ -23,10 +27,15 @@ import jr.brian.faceship.ui.theme.FsTheme
 
 /**
  * The system driver and one custom driver: the active store driver (else the first one), or the
- * package in `driver/` when the store has none yet, which choosing imports.
+ * package in `driver/` when the store has none yet, which choosing imports. Import driver last.
  */
 @Composable
-internal fun DriverSection(files: GameDataStatus, drivers: DriverStoreState, onIntent: (SettingsIntent) -> Unit) {
+internal fun DriverSection(
+    files: GameDataStatus,
+    drivers: DriverStoreState,
+    driverImport: DriverImport?,
+    onIntent: (SettingsIntent) -> Unit,
+) {
     SettingsSection(title = stringResource(R.string.settings_section_driver)) {
         val stored = (drivers.active as? ActiveDriver.Custom)?.driver ?: drivers.drivers.firstOrNull()
         val folderPackage = files.driver as? DriverPackageStatus.Installed
@@ -64,7 +73,42 @@ internal fun DriverSection(files: GameDataStatus, drivers: DriverStoreState, onI
                 )
             }
         }
+        ImportDriverRow(driverImport = driverImport, onIntent = onIntent)
     }
+}
+
+/** Opens the file picker for a driver zip; how the last one went shows under it. */
+@Composable
+private fun ImportDriverRow(driverImport: DriverImport?, onIntent: (SettingsIntent) -> Unit) {
+    FsFocusRow(
+        onClick = { onIntent(SettingsIntent.ImportDriver) },
+        enabled = driverImport != DriverImport.Importing,
+        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+    ) {
+        FsRowText(
+            title = stringResource(R.string.settings_driver_import),
+            description = when (driverImport) {
+                null -> stringResource(R.string.settings_driver_import_description)
+                DriverImport.Importing -> stringResource(R.string.settings_driver_importing)
+                is DriverImport.InUse -> stringResource(R.string.settings_driver_imported, driverImport.name)
+                is DriverImport.Failed -> stringResource(importProblemText(driverImport.problem))
+            },
+        )
+    }
+}
+
+@StringRes
+private fun importProblemText(problem: DriverPackageProblem?): Int = when (problem) {
+    null -> R.string.settings_driver_import_cant_read
+    DriverPackageProblem.NotAZip -> R.string.settings_driver_import_not_zip
+    DriverPackageProblem.NoMeta -> R.string.settings_driver_import_no_meta
+    DriverPackageProblem.UnreadableMeta -> R.string.settings_driver_import_bad_meta
+    DriverPackageProblem.BadLibraryName -> R.string.settings_driver_import_bad_library_name
+    DriverPackageProblem.NoLibrary -> R.string.settings_driver_import_no_library
+    DriverPackageProblem.NotArm64Library -> R.string.settings_driver_import_not_arm64
+    DriverPackageProblem.TooLarge -> R.string.settings_driver_import_too_large
+    DriverPackageProblem.UnsafePath -> R.string.settings_driver_import_unsafe
+    DriverPackageProblem.SeveralPackages -> R.string.settings_driver_import_several
 }
 
 @Composable

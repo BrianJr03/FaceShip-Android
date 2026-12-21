@@ -7,6 +7,7 @@ import android.text.format.Formatter
 import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.CreateDocument
+import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -105,8 +106,8 @@ private fun CrashReportRow(report: CrashReportFile, confirming: Boolean, onShare
 }
 
 /**
- * Opens the share sheet for each [SettingsEffect.Share], and the system Save dialog for the
- * Starship icon's picture, whose answer goes to [onIntent]. Only the top screen's activity calls
+ * Opens the share sheet for each [SettingsEffect.Share], the system Save dialog for the
+ * Starship icon's picture and the file picker for a driver zip, whose answers go to [onIntent]. Only the top screen's activity calls
  * this, so a press on either screen opens one sheet or dialog there.
  */
 @Composable
@@ -116,6 +117,9 @@ fun SettingsEffects(effects: Flow<SettingsEffect>, onIntent: (SettingsIntent) ->
     val currentOnIntent by rememberUpdatedState(onIntent)
     val savePicture = rememberLauncherForActivityResult(CreateDocument(DeviceStarshipShortcut.PICTURE_MIME_TYPE)) { uri ->
         currentOnIntent(SettingsIntent.StarshipPictureTarget(uri?.toString()))
+    }
+    val pickDriverZip = rememberLauncherForActivityResult(OpenDocument()) { uri ->
+        currentOnIntent(SettingsIntent.DriverZipPicked(uri?.toString()))
     }
     LaunchedEffect(effects) {
         effects.collect { effect ->
@@ -139,9 +143,18 @@ fun SettingsEffects(effects: Flow<SettingsEffect>, onIntent: (SettingsIntent) ->
                     Log.w(TAG, "no save dialog", e)
                     currentOnIntent(SettingsIntent.StarshipPictureTarget(null))
                 }
+                SettingsEffect.PickDriverZip -> try {
+                    pickDriverZip.launch(DRIVER_ZIP_TYPES)
+                } catch (e: ActivityNotFoundException) {
+                    Log.w(TAG, "no file picker", e)
+                    currentOnIntent(SettingsIntent.DriverZipPicked(null))
+                }
             }
         }
     }
 }
 
 private const val TAG = "Settings"
+
+/** Samsung's picker hides a .zip under application/zip alone. */
+private val DRIVER_ZIP_TYPES = arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")
