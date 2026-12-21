@@ -18,6 +18,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -35,10 +36,11 @@ import androidx.compose.ui.util.lerp
 import jr.brian.faceship.ui.theme.FsTheme
 
 /**
- * The gamepad focus look, driven by [interactionSource] (the one passed to [focusControl]): an
- * accent ring outside [shape], a soft tinted shadow and a [scale] lift. Animates with the focus
- * motion token and snaps under reduced motion. Place it before the control's clip and background;
- * the ring draws outside the bounds, so parents need [FsFocus.ringGap] + [FsFocus.ringWidth] of room.
+ * The gamepad focus look, driven by [interactionSource] (the one passed to [focusControl]): a gold
+ * ring outside [shape], a warm glow behind it and a [scale] lift. Animates with the focus motion
+ * token and snaps under reduced motion. Place it before the control's clip and background; the
+ * ring and glow draw outside the bounds, so parents need [FsFocus.ringGap] + [FsFocus.ringWidth]
+ * of room (the glow may fade past that).
  */
 fun Modifier.fsFocusIndication(
     interactionSource: InteractionSource,
@@ -48,21 +50,20 @@ fun Modifier.fsFocusIndication(
     val focused by interactionSource.collectIsFocusedAsState()
     val colors = FsTheme.colors
     val focus = FsTheme.focus
-    val elevation = FsTheme.elevation
     val progress by animateFloatAsState(
         targetValue = if (focused) 1f else 0f,
         animationSpec = FsTheme.motion.focus(),
         label = "focusProgress",
     )
-    val shadowColor = colors.shadow.copy(alpha = elevation.shadowAlpha)
     graphicsLayer {
         val s = lerp(1f, scale, progress)
         scaleX = s
         scaleY = s
-        shadowElevation = elevation.focused.toPx() * progress
-        this.shape = shape
-        ambientShadowColor = shadowColor
-        spotShadowColor = shadowColor
+    }.dropShadow(shape) {
+        radius = focus.glowRadius.toPx()
+        spread = focus.glowSpread.toPx()
+        color = colors.focusGlow
+        alpha = focus.glowAlpha * progress
     }.drawBehind {
         if (progress <= 0f) return@drawBehind
         val stroke = focus.ringWidth.toPx()
@@ -73,12 +74,12 @@ fun Modifier.fsFocusIndication(
             this,
         )
         translate(-inset, -inset) {
-            drawOutline(ring, colors.accent.copy(alpha = progress), style = Stroke(stroke))
+            drawOutline(ring, colors.focusRing.copy(alpha = progress), style = Stroke(stroke))
         }
     }
 }
 
-/** A control's fill: [rest] normally, [focused] (the raised surface) while it has focus. */
+/** A control's fill: [rest] normally, [focusedColor] (the raised step) while it has focus. */
 @Composable
 fun animateFocusFill(focused: Boolean, rest: Color, focusedColor: Color): State<Color> =
     animateColorAsState(

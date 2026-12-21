@@ -20,7 +20,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -42,6 +41,7 @@ import jr.brian.faceship.mods.GbMod
 import jr.brian.faceship.ui.components.EmptyState
 import jr.brian.faceship.ui.components.FsButton
 import jr.brian.faceship.ui.components.FsButtonStyle
+import jr.brian.faceship.ui.components.NebulaBackground
 import jr.brian.faceship.ui.components.StatusBanner
 import jr.brian.faceship.ui.components.StatusTone
 import jr.brian.faceship.ui.focus.bringIntoViewOnFocus
@@ -84,7 +84,7 @@ fun BrowseScreen(
         runCatching { searchFocus.requestFocus() }
     }
     LoadMoreEffect(gridState = gridState, onIntent = onIntent)
-    Surface(modifier = modifier.fillMaxSize(), color = FsTheme.colors.background) {
+    NebulaBackground(modifier = modifier.fillMaxSize()) {
         LazyVerticalGrid(
             columns = GridCells.Adaptive(FsTheme.spacing.xxxl * CARD_WIDTH_STEPS),
             state = gridState,

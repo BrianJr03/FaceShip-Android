@@ -34,7 +34,7 @@ enum class StatusTone(@param:StringRes val labelRes: Int) {
 }
 
 private fun FsColors.color(tone: StatusTone): Color = when (tone) {
-    StatusTone.Info -> accent
+    StatusTone.Info -> info
     StatusTone.Warning -> warning
     StatusTone.Error -> danger
 }

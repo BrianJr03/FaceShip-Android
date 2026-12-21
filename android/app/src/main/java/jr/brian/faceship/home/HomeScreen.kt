@@ -17,7 +17,6 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -41,6 +40,7 @@ import jr.brian.faceship.safemode.SafeModeUiState
 import jr.brian.faceship.safemode.SafeModeViewModel
 import jr.brian.faceship.ui.components.EmptyState
 import jr.brian.faceship.ui.components.FsButton
+import jr.brian.faceship.ui.components.NebulaBackground
 import jr.brian.faceship.ui.components.PlayButton
 import jr.brian.faceship.ui.focus.bringIntoViewOnFocus
 import jr.brian.faceship.ui.theme.FsPreviews
@@ -130,7 +130,7 @@ fun HomeScreen(
     val listState = rememberLazyListState()
     HomeFocusEffects(state = state, primary = primary, listState = listState)
     SafeModeEffects(safeMode = safeMode, primary = primary, listState = listState, onIntent = onSafeModeIntent)
-    Surface(modifier = modifier.fillMaxSize(), color = FsTheme.colors.background) {
+    NebulaBackground(planet = true, twinkle = true, modifier = modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
             contentPadding = screenPadding(),

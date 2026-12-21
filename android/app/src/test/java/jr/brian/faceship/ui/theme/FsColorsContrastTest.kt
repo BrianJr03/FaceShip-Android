@@ -1,6 +1,7 @@
 package jr.brian.faceship.ui.theme
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -22,32 +23,56 @@ class FsColorsContrastTest {
         assertTrue("$name is $ratio:1, needs $minimum:1", ratio >= minimum)
     }
 
+    /** Opaque panels, the nebula glows at full strength, and glass over each of them. */
+    private fun grounds(c: FsColors): Map<String, Color> {
+        val skies = mapOf("background" to c.background, "nebulaPrimary" to c.nebulaPrimary, "nebulaSecondary" to c.nebulaSecondary)
+        return skies + mapOf("surface" to c.surface, "surfaceHigh" to c.surfaceHigh) +
+            skies.map { (name, sky) -> "glass on $name" to c.glass.compositeOver(sky) } +
+            skies.map { (name, sky) -> "glassHigh on $name" to c.glassHigh.compositeOver(sky) }
+    }
+
     @Test
-    fun textIsReadableOnEverySurface() = palettes.forEach { (mode, c) ->
-        listOf(c.background, c.surface, c.surfaceHigh).forEach { bg ->
-            assertContrast("$mode textPrimary", c.textPrimary, bg, BODY)
-            assertContrast("$mode textSecondary", c.textSecondary, bg, BODY)
+    fun textIsReadableOnEveryGround() = palettes.forEach { (mode, c) ->
+        grounds(c).forEach { (ground, bg) ->
+            assertContrast("$mode textPrimary on $ground", c.textPrimary, bg, BODY)
+            assertContrast("$mode textSecondary on $ground", c.textSecondary, bg, BODY)
         }
     }
 
     @Test
-    fun accentFillsKeepTheirLabelReadable() = palettes.forEach { (mode, c) ->
-        assertContrast("$mode onAccent on accent", c.onAccent, c.accent, BODY)
-        assertContrast("$mode onAccent on accentFocused", c.onAccent, c.accentFocused, BODY)
+    fun goldFillsKeepTheirLabelReadable() = palettes.forEach { (mode, c) ->
+        assertContrast("$mode onAccent on accentFill", c.onAccent, c.accentFill, BODY)
+        assertContrast("$mode onAccent on accentFillHigh", c.onAccent, c.accentFillHigh, BODY)
+        assertContrast("$mode onAccent on accentFillFocused", c.onAccent, c.accentFillFocused, BODY)
     }
 
     @Test
-    fun focusRingStandsOutFromTheBackground() = palettes.forEach { (mode, c) ->
-        assertContrast("$mode accent ring", c.accent, c.background, NON_TEXT)
-        assertContrast("$mode accent ring on surface", c.accent, c.surface, NON_TEXT)
+    fun focusRingStandsOutOnEveryGround() = palettes.forEach { (mode, c) ->
+        grounds(c).forEach { (ground, bg) ->
+            assertContrast("$mode focusRing on $ground", c.focusRing, bg, NON_TEXT)
+        }
+    }
+
+    @Test
+    fun goldReadsAsTextOnEveryGround() = palettes.forEach { (mode, c) ->
+        grounds(c).forEach { (ground, bg) ->
+            assertContrast("$mode accent on $ground", c.accent, bg, BODY)
+        }
     }
 
     @Test
     fun statusTonesAreReadableOnTheirContainers() = palettes.forEach { (mode, c) ->
-        listOf(c.accent, c.warning, c.danger, c.success).forEach { tone ->
+        listOf(c.info, c.warning, c.danger, c.success).forEach { tone ->
             val container = c.toneContainer(tone)
             assertContrast("$mode tone label", tone, container, BODY)
             assertContrast("$mode text on tone container", c.textSecondary, container, BODY)
+        }
+    }
+
+    @Test
+    fun statusTonesReadOnTheSky() = palettes.forEach { (mode, c) ->
+        listOf(c.danger, c.warning, c.success, c.info).forEach { tone ->
+            assertContrast("$mode tone on background", tone, c.background, BODY)
         }
     }
 

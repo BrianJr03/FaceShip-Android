@@ -22,6 +22,7 @@ val LocalFsShapes = staticCompositionLocalOf { FsShapes() }
 val LocalFsElevation = staticCompositionLocalOf { FsElevation() }
 val LocalFsFocus = staticCompositionLocalOf { FsFocus() }
 val LocalFsMotion = staticCompositionLocalOf { FsMotion(reduced = false) }
+val LocalFsSky = staticCompositionLocalOf { FsSky() }
 
 /**
  * The app theme. FaceShip components read [FsTheme]'s tokens; Material components (Switch, ripple,
@@ -66,6 +67,8 @@ object FsTheme {
         @Composable @ReadOnlyComposable get() = LocalFsFocus.current
     val motion: FsMotion
         @Composable @ReadOnlyComposable get() = LocalFsMotion.current
+    val sky: FsSky
+        @Composable @ReadOnlyComposable get() = LocalFsSky.current
 }
 
 /** Light, dark, and dark at a large font scale. */
@@ -77,7 +80,7 @@ annotation class FsPreviews
 private fun FsColors.toMaterial(): ColorScheme {
     val base = if (isDark) darkColorScheme() else lightColorScheme()
     return base.copy(
-        primary = accent,
+        primary = accentFill,
         onPrimary = onAccent,
         primaryContainer = surfaceHigh,
         onPrimaryContainer = textPrimary,
@@ -95,7 +98,7 @@ private fun FsColors.toMaterial(): ColorScheme {
         surfaceContainerHigh = surfaceHigh,
         surfaceContainerHighest = surfaceHigh,
         outline = border,
-        outlineVariant = border,
+        outlineVariant = glassBorder,
         error = danger,
         onError = surface,
     )

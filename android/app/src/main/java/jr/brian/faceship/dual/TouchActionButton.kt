@@ -13,12 +13,14 @@ import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import jr.brian.faceship.R
+import jr.brian.faceship.ui.components.fsFill
+import jr.brian.faceship.ui.components.glassFill
+import jr.brian.faceship.ui.components.goldFill
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
 
@@ -36,11 +38,7 @@ fun TouchActionButton(
 ) {
     val colors = FsTheme.colors
     val shape = FsTheme.shapes.large
-    val fill = when {
-        !enabled -> colors.surfaceHigh
-        primary -> colors.accent
-        else -> colors.surfaceHigh
-    }
+    val fill = if (primary && enabled) goldFill(focused = false) else glassFill(focused = false)
     val content = when {
         !enabled -> colors.textTertiary
         primary -> colors.onAccent
@@ -49,8 +47,7 @@ fun TouchActionButton(
     Box(
         modifier = modifier
             .defaultMinSize(minHeight = FsTheme.focus.minTarget * 2)
-            .clip(shape)
-            .background(fill)
+            .fsFill(fill, shape)
             .focusProperties { canFocus = false }
             .clickable(enabled = enabled, role = Role.Button, indication = ripple(), interactionSource = null, onClick = onClick)
             .padding(FsTheme.spacing.lg),

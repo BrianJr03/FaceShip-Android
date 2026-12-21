@@ -42,7 +42,7 @@ import jr.brian.faceship.ui.focus.fsFocusIndication
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
 
-/** A flat bordered container that groups rows. Not a focus target itself; its rows are. */
+/** A glass panel over the sky that groups rows. Not a focus target itself; its rows are. */
 @Composable
 fun FsCard(
     modifier: Modifier = Modifier,
@@ -53,8 +53,8 @@ fun FsCard(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(FsTheme.colors.surface)
-            .border(FsTheme.focus.borderWidth, FsTheme.colors.border, shape)
+            .background(FsTheme.colors.glass)
+            .border(FsTheme.focus.borderWidth, FsTheme.colors.glassBorder, shape)
             .padding(FsTheme.spacing.md),
         verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.xs),
         content = content,
@@ -80,8 +80,8 @@ fun FsFocusRow(
     val shape = FsTheme.shapes.medium
     val fill by animateFocusFill(
         focused = focused,
-        rest = if (selected) colors.surfaceHigh else Color.Transparent,
-        focusedColor = colors.surfaceHigh,
+        rest = if (selected) colors.glassHigh else Color.Transparent,
+        focusedColor = colors.glassHigh,
     )
     Row(
         modifier = modifier
@@ -146,12 +146,12 @@ private fun FsSwitch(checked: Boolean, modifier: Modifier = Modifier) {
         onCheckedChange = null,
         modifier = modifier,
         colors = SwitchDefaults.colors(
-            checkedTrackColor = colors.accent,
+            checkedTrackColor = colors.accentFill,
             checkedThumbColor = colors.onAccent,
-            checkedBorderColor = colors.accent,
-            uncheckedTrackColor = colors.surfaceHigh,
+            checkedBorderColor = colors.accentFill,
+            uncheckedTrackColor = colors.glassHigh,
             uncheckedThumbColor = colors.textTertiary,
-            uncheckedBorderColor = colors.border,
+            uncheckedBorderColor = colors.glassBorder,
         ),
     )
 }

@@ -37,8 +37,8 @@ data class FsElevation(
 )
 
 /**
- * Gamepad focus: an accent ring drawn [ringGap] outside the control (so it stays visible on an
- * accent fill), a raised surface and a slight scale. Sized for couch distance on both Thor screens.
+ * Gamepad focus: a gold ring drawn [ringGap] outside the control (so it stays visible on a gold
+ * fill), a warm glow and a slight scale. Sized for couch distance on both Thor screens.
  */
 @Immutable
 data class FsFocus(
@@ -50,4 +50,29 @@ data class FsFocus(
     /** Rows and cards, where a big scale would crowd neighbors. */
     val scaleRow: Float = 1.02f,
     val minTarget: Dp = 48.dp,
+    /** Warm [FsColors.focusGlow] behind the focused control: blur radius, spread and peak alpha. */
+    val glowRadius: Dp = 18.dp,
+    val glowSpread: Dp = 2.dp,
+    val glowAlpha: Float = 0.42f,
+)
+
+/** The Observatory sky: starfield density and look, and the planet mark's sizes. */
+@Immutable
+data class FsSky(
+    val starCount: Int = 140,
+    /** Bright four-point sparkles among the stars. */
+    val sparkleCount: Int = 6,
+    val starRadiusMin: Dp = 0.6.dp,
+    val starRadiusMax: Dp = 1.4.dp,
+    val sparkleRadius: Dp = 4.dp,
+    val starAlphaMin: Float = 0.25f,
+    val starAlphaMax: Float = 0.85f,
+    /** How far a twinkling star dims at the bottom of its cycle (0 = never, 1 = fully). */
+    val twinkleDepth: Float = 0.6f,
+    /** Share of the stars that twinkle. */
+    val twinkleShare: Float = 0.4f,
+    /** Nebula glow radius as a share of the screen's longer side. */
+    val nebulaReach: Float = 0.7f,
+    val planetLarge: Dp = 240.dp,
+    val planetSmall: Dp = 72.dp,
 )

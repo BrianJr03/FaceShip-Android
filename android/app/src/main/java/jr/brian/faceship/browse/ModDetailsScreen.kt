@@ -18,7 +18,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -44,6 +43,7 @@ import jr.brian.faceship.mods.GbFileBlocker
 import jr.brian.faceship.mods.GbModDetails
 import jr.brian.faceship.mods.GbScreenshot
 import jr.brian.faceship.ui.components.FsButton
+import jr.brian.faceship.ui.components.NebulaBackground
 import jr.brian.faceship.ui.components.StatusBanner
 import jr.brian.faceship.ui.components.StatusTone
 import jr.brian.faceship.ui.focus.bringIntoViewOnFocus
@@ -87,7 +87,7 @@ fun ModDetailsScreen(
         withFrameNanos { }
         runCatching { firstInstall.requestFocus() }
     }
-    Surface(modifier = modifier.fillMaxSize(), color = FsTheme.colors.background) {
+    NebulaBackground(modifier = modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
             contentPadding = screenPadding(),

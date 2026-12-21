@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -28,6 +27,7 @@ import jr.brian.faceship.home.ModsIntent
 import jr.brian.faceship.home.ModsUiState
 import jr.brian.faceship.home.ModsViewModel
 import jr.brian.faceship.ui.components.FsCard
+import jr.brian.faceship.ui.components.NebulaBackground
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
 
@@ -51,7 +51,7 @@ fun BottomScreen(
     modifier: Modifier = Modifier,
     onBrowse: () -> Unit = {},
 ) {
-    Surface(modifier = modifier.fillMaxSize(), color = FsTheme.colors.background) {
+    NebulaBackground(modifier = modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
                 .windowInsetsPadding(WindowInsets.safeDrawing)
