@@ -726,6 +726,9 @@ pub(crate) enum NativeWindow {
     /// A Wayland surface (`wl_surface*`) on its connection (`wl_display*`).
     #[cfg(not(any(windows, target_os = "macos")))]
     Wayland { display: usize, surface: usize },
+    /// An Android window (`ANativeWindow*`).
+    #[cfg(target_os = "android")]
+    Android { window: usize },
 }
 
 // The layer is only handed to Vulkan, which may make a surface from it on any thread. The window
@@ -745,6 +748,8 @@ impl NativeWindow {
             NativeWindow::Xlib { .. } => ash::khr::xlib_surface::NAME,
             #[cfg(not(any(windows, target_os = "macos")))]
             NativeWindow::Wayland { .. } => ash::khr::wayland_surface::NAME,
+            #[cfg(target_os = "android")]
+            NativeWindow::Android { .. } => ash::khr::android_surface::NAME,
         }
     }
 
@@ -770,6 +775,11 @@ impl NativeWindow {
             NativeWindow::Wayland { display, surface } => {
                 let info = vk::WaylandSurfaceCreateInfoKHR::default().display(display as *mut vk::wl_display).surface(surface as *mut vk::wl_surface);
                 unsafe { ash::khr::wayland_surface::Instance::new(entry, instance).create_wayland_surface(&info, None) }
+            }
+            #[cfg(target_os = "android")]
+            NativeWindow::Android { window } => {
+                let info = vk::AndroidSurfaceCreateInfoKHR::default().window(window as *mut vk::ANativeWindow);
+                unsafe { ash::khr::android_surface::Instance::new(entry, instance).create_android_surface(&info, None) }
             }
         };
         made.map_err(vk_err("create window surface"))
@@ -1043,6 +1053,12 @@ pub struct Gpu {
     pub memory_budget: bool,
     /// The GPU samples BC7-compressed textures (the HD texture pack's format).
     pub bc7: bool,
+    /// Each pipeline needs a shader module with only its own entry points (Adreno: see
+    /// `crate::entry_split`).
+    pub one_entry_modules: bool,
+    /// A pixel shader may write the sample mask beside dual-source colours. Adreno's driver
+    /// fails such a pipeline, so its alpha-tested edges are not smoothed by the samples.
+    pub mask_with_dual_source: bool,
     /// Pixel shaders can write to storage buffers (`fragmentStoresAndAtomics`): how HDR keeps
     /// the interface's coverage of each pixel.
     pub fragment_atomics: bool,
@@ -1242,7 +1258,8 @@ impl KitNeeds for crate::kits::dlss::Dlss {
     }
 
     fn device_proc_addr(&self) -> Option<vk::PFN_vkGetDeviceProcAddr> {
-        Some(self.device_proc_addr())
+        // (Streamline's on Windows; none on Linux, where the swapchain stays the game's own.)
+        self.device_proc_addr().into()
     }
 
     fn instance_proc_addr(&self) -> Option<vk::PFN_vkGetInstanceProcAddr> {
@@ -1426,16 +1443,18 @@ impl Gpu {
             }
         }
         let validation_layer = c"VK_LAYER_KHRONOS_validation";
+        // The layers installed, said once: the loader puts those that other programs installed
+        // as implicit (an overlay's, a recorder's) into the game's Vulkan without being asked,
+        // where a crash inside one of them looks like the driver's.
+        let installed = unsafe { entry.enumerate_instance_layer_properties() }.unwrap_or_default();
+        let names: Vec<String> = installed.iter().map(|l| unsafe { CStr::from_ptr(l.layer_name.as_ptr()) }.to_string_lossy().into_owned()).collect();
+        if !names.is_empty() {
+            eprintln!("[render] Vulkan layers installed: {}", names.join(", "));
+        }
         // On macOS the layer comes with the Vulkan SDK, which Homebrew's loader does without: a
         // run asked to validate goes on without it.
         let mut validation = validation;
-        if cfg!(target_os = "macos")
-            && validation
-            && !unsafe { entry.enumerate_instance_layer_properties() }
-            .unwrap_or_default()
-            .iter()
-            .any(|l| unsafe { CStr::from_ptr(l.layer_name.as_ptr()) } == validation_layer)
-        {
+        if cfg!(target_os = "macos") && validation && !installed.iter().any(|l| unsafe { CStr::from_ptr(l.layer_name.as_ptr()) } == validation_layer) {
             eprintln!("[render] the Khronos validation layer is not installed: going on without it");
             validation = false;
         }
@@ -1630,7 +1649,8 @@ impl Gpu {
         // Blending that is a logic operation: not on every GPU (not Apple's).
         let logic_op = supported.logic_op == vk::TRUE;
         let storage_extended_formats = supported.shader_storage_image_extended_formats == vk::TRUE;
-        let (driver, static_depth_test) = static_depth_test(&instance, physical, props.driver_version);
+        let (driver, driver_id, static_depth_test) = static_depth_test(&instance, physical, props.driver_version);
+        let adreno = adreno_workarounds(props.vendor_id, driver_id);
         // The card and its driver, at every start: a crash report has the log's last lines, and
         // a crash in a driver (as RADV's of Mesa 26.3.0 and 26.3.1) is known by this one.
         eprintln!("{}", driver_line(&device_name, &driver.0, &driver.1));
@@ -1831,7 +1851,11 @@ impl Gpu {
                 kit_features.p_next = &mut kit_accel as *mut _ as *mut c_void;
             }
             let mut chain = &mut kit_features as *mut _ as *mut c_void;
-            match needs.device(&instance, physical, &mut chain) {
+            let asked = needs.device(&instance, physical, &mut chain);
+            // (Each step of the kit's own start is said: a crash report ends with the log's last
+            // lines, and one in the middle of them was known only to come after the card's.)
+            sb4_perf::milestone("the upscaler kit's needs of the device read");
+            match asked {
                 Ok(names) if !lacking(&names, &exts).is_empty() => {
                     eprintln!("[render] the upscaler needs {}'s {}: drawn without it", device_name, lacking(&names, &exts).join(", "));
                 }
@@ -1848,6 +1872,9 @@ impl Gpu {
             Some(host) => host.create_device(&entry, &instance, physical, &info)?,
             None => unsafe { instance.create_device(physical, &info, None) }.map_err(vk_err("create Vulkan device"))?,
         };
+        if kit_ready {
+            sb4_perf::milestone("Vulkan device created by the driver");
+        }
         std::mem::forget(unmade);
         let queue = unsafe { device.get_device_queue(queue_family, 0) };
         let fg_queues = fg_picked.map(|[present, acquire]| {
@@ -1856,7 +1883,9 @@ impl Gpu {
         });
         let mut swapchain_through = None;
         if let Some(needs) = kit.filter(|_| kit_ready) {
-            match needs.device_made(instance.handle(), physical, device.handle(), queue_family, kit_places.as_ref()) {
+            let told = needs.device_made(instance.handle(), physical, device.handle(), queue_family, kit_places.as_ref());
+            sb4_perf::milestone("the upscaler kit told of the device");
+            match told {
                 Ok(()) => swapchain_through = needs.device_proc_addr(),
                 Err(e) => {
                     eprintln!("[render] {e}: drawn without it");
@@ -1957,6 +1986,8 @@ impl Gpu {
             timestamp_bits,
             memory_budget,
             bc7,
+            one_entry_modules: adreno,
+            mask_with_dual_source: !adreno,
             fragment_atomics,
             exclusive_control,
             hdr_metadata,
@@ -2178,7 +2209,12 @@ impl Gpu {
             .image_usage(vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::COLOR_ATTACHMENT | read)
             .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
             .pre_transform(caps.current_transform)
-            .composite_alpha(vk::CompositeAlphaFlagsKHR::OPAQUE)
+            // Android's surfaces offer only INHERIT.
+            .composite_alpha(if caps.supported_composite_alpha.contains(vk::CompositeAlphaFlagsKHR::OPAQUE) {
+                vk::CompositeAlphaFlagsKHR::OPAQUE
+            } else {
+                vk::CompositeAlphaFlagsKHR::INHERIT
+            })
             .present_mode(mode)
             .clipped(true)
             .old_swapchain(old_handle);
@@ -2601,9 +2637,9 @@ impl Drop for Gpu {
 /// depth"). Tried on a Radeon 660M: 26.3.1 crashed within 3 seconds of the title screen in every
 /// run, and with the depth test kept in the pipelines played on.
 /// `SB4_STATIC_DEPTH_TEST=1` or `0` forces it either way.
-/// It is returned with the driver's name and what the driver says of itself (its version), which
-/// come from the same question to the card.
-fn static_depth_test(instance: &ash::Instance, physical: vk::PhysicalDevice, driver_version: u32) -> ((String, String), bool) {
+/// It is returned with the driver's name and what the driver says of itself (its version), and
+/// which driver it is, which come from the same question to the card.
+fn static_depth_test(instance: &ash::Instance, physical: vk::PhysicalDevice, driver_version: u32) -> ((String, String), vk::DriverId, bool) {
     let forced = std::env::var("SB4_STATIC_DEPTH_TEST").ok();
     let mut v12 = vk::PhysicalDeviceVulkan12Properties::default();
     unsafe { instance.get_physical_device_properties2(physical, &mut vk::PhysicalDeviceProperties2::default().push_next(&mut v12)) };
@@ -2625,7 +2661,35 @@ fn static_depth_test(instance: &ash::Instance, physical: vk::PhysicalDevice, dri
     } else if affected {
         eprintln!("[render] RADV from Mesa 26.3.0 or 26.3.1 with SB4_STATIC_DEPTH_TEST off: the game may crash at the title");
     }
-    (driver, on)
+    (driver, v12.driver_id, on)
+}
+
+/// Whether the pipelines are made as Qualcomm's own Adreno driver needs them
+/// (`Gpu::one_entry_modules`, and no sample mask beside dual-source colours): on a Qualcomm card
+/// with Qualcomm's driver, also one that does not say which it is; not with Mesa's (Turnip),
+/// which does not have the faults. `SB4_ONE_ENTRY_MODULES=1` or `0` forces it either way.
+fn adreno_workarounds(vendor: u32, driver: vk::DriverId) -> bool {
+    let affected = qualcomm_driver(vendor, driver);
+    let on = match std::env::var("SB4_ONE_ENTRY_MODULES").ok().map(|v| v.to_ascii_lowercase()).as_deref() {
+        Some("0" | "off" | "false" | "no") => false,
+        Some("1" | "on" | "true" | "yes") => true,
+        Some(other) => {
+            eprintln!("[render] SB4_ONE_ENTRY_MODULES={other} is neither 1 nor 0: left out of account");
+            affected
+        }
+        None => affected,
+    };
+    if on {
+        let why = if affected { "Qualcomm's Adreno driver" } else { "SB4_ONE_ENTRY_MODULES is set" };
+        eprintln!("[render] each pipeline gets a shader module with only its entry points, and alpha-tested edges are not smoothed by the samples: {why}");
+    }
+    on
+}
+
+/// A Qualcomm card (`entry_split::QUALCOMM`) whose driver is Qualcomm's own, or says nothing of
+/// itself (a driver older than Vulkan 1.2 gives no driver ID).
+fn qualcomm_driver(vendor: u32, driver: vk::DriverId) -> bool {
+    vendor == crate::entry_split::QUALCOMM && (driver == vk::DriverId::QUALCOMM_PROPRIETARY || driver.as_raw() == 0)
 }
 
 /// The graphics card and its driver, as the log's line says them. A driver gives its name
@@ -2847,5 +2911,17 @@ mod tests {
         a.free(60, 30);
         // Everything freed is one range again.
         assert_eq!(a.free, vec![(0, 100)]);
+    }
+
+    /// The Adreno workarounds are for Qualcomm's own driver: not Mesa's Turnip on the same card,
+    /// nor another vendor's card.
+    #[test]
+    fn the_adreno_workarounds_are_for_qualcomms_driver() {
+        use crate::entry_split::QUALCOMM;
+        assert!(qualcomm_driver(QUALCOMM, vk::DriverId::QUALCOMM_PROPRIETARY));
+        assert!(qualcomm_driver(QUALCOMM, vk::DriverId::from_raw(0)));
+        assert!(!qualcomm_driver(QUALCOMM, vk::DriverId::MESA_TURNIP));
+        assert!(!qualcomm_driver(0x10DE, vk::DriverId::NVIDIA_PROPRIETARY));
+        assert!(!qualcomm_driver(0x1002, vk::DriverId::QUALCOMM_PROPRIETARY));
     }
 }

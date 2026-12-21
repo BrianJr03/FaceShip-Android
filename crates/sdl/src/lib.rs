@@ -5,7 +5,9 @@
 //!
 //! The library is the system's (`libSDL3.so.0`, as the distribution's SDL 3 package puts it),
 //! unless one lies beside the program, which is taken first: a player whose system has no
-//! SDL 3 yet can put a build of their own there.
+//! SDL 3 yet can put a build of their own there. One beside the program that cannot be loaded
+//! (the build's copy of Debian's SDL needs libraries, such as libsndio, that other distributions
+//! do not install) gives way to the system's.
 //!
 //! On Windows the game loads `SDL3.dll` for its gamepads in its own way (`sb4_input`), and
 //! nothing here is used.
@@ -33,10 +35,20 @@ mod unix {
     fn load() -> Result<Loaded, String> {
         let beside = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join(LIBRARY))).filter(|path| path.is_file());
         // SAFETY: SDL's constructors do nothing that could not be done at any time.
+        let (beside, refused) = match beside.map(|path| (unsafe { libloading::Library::new(&path) }, path)) {
+            Some((Ok(library), _)) => (Some(library), None),
+            Some((Err(e), path)) => {
+                eprintln!("[sdl] {}: {e}; the system's SDL 3 is used instead", path.display());
+                (None, Some(format!("{}: {e}", path.display())))
+            }
+            None => (None, None),
+        };
         let library = match beside {
-            Some(path) => unsafe { libloading::Library::new(&path) }.map_err(|e| format!("{}: {e}", path.display()))?,
-            None => unsafe { libloading::Library::new(LIBRARY) }
-                .map_err(|e| format!("SDL 3 is not installed ({LIBRARY}: {e}); install your distribution's SDL 3 package (libsdl3, SDL3)"))?,
+            Some(library) => library,
+            None => unsafe { libloading::Library::new(LIBRARY) }.map_err(|e| match &refused {
+                Some(refused) => format!("the SDL 3 beside the program cannot be loaded ({refused}), and the system has none ({LIBRARY}: {e}); install your distribution's SDL 3 package (libsdl3, SDL3)"),
+                None => format!("SDL 3 is not installed ({LIBRARY}: {e}); install your distribution's SDL 3 package (libsdl3, SDL3)"),
+            })?,
         };
         // SAFETY: both are declared as SDL's headers declare them.
         let get_version = unsafe { library.get::<unsafe extern "C" fn() -> c_int>(b"SDL_GetVersion\0") }.map_err(|e| format!("{LIBRARY} is not SDL 3: {e}"))?;

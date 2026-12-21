@@ -26,8 +26,9 @@ mod weights;
 unsafe extern "C" {}
 
 use burn::tensor::{Device, DeviceKind, Tensor, TensorData};
+use std::io::{BufRead, Write};
 use std::path::Path;
-use std::process::ExitCode;
+use std::process::{Command, ExitCode, Stdio};
 use std::time::Instant;
 
 const USAGE: &str = "\
@@ -123,7 +124,144 @@ USAGE:
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match run(&args) {
+    // A build is made by a process of its own, started again where the graphics driver reset
+    // under it (see `supervise`).
+    if args.first().is_some_and(|a| a == "build") && std::env::var_os(WORKER).is_none() {
+        return supervise(&args);
+    }
+    outcome(run(&args))
+}
+
+/// Set in the process that makes the pack, which the first one starts and watches.
+const WORKER: &str = "SB4_HD_WORKER";
+/// The largest side of a tile the networks are run on, before its border (`SB4_HD_TILE`).
+const TILE: &str = "SB4_HD_TILE";
+/// The largest piece of GPU work, in multiply-adds (see `nets::dispatch`).
+const DISPATCH: &str = "SB4_HD_DISPATCH_MACS";
+
+/// The ways a build is made, each after the one before lost the graphics device: tiles of this
+/// side, pieces of GPU work this many times shorter, and whether in full precision. A driver
+/// resets a card whose work runs past its limit (AMD's on Windows: "the driver timed out", two
+/// seconds), and the device is gone for the process; another may have half-precision kernels
+/// that fail. What was made stays: each build goes on where the one before stopped.
+const WAYS: [(u32, usize, bool); 3] = [(256, 1, false), (128, 4, false), (64, 16, true)];
+/// How many more times the last way is tried while each try gets on (see [`next_try`]).
+const MORE_TRIES: usize = 20;
+/// How long a try works (from when its models are ready) to count as getting on, whatever its
+/// last report said: textures are said done only every five seconds.
+const WORKED: std::time::Duration = std::time::Duration::from_secs(30);
+/// How long the driver is given to finish its reset before the next try.
+const AFTER_RESET: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Whether a line the build wrote says its graphics device was lost.
+fn device_lost(line: &str) -> bool {
+    let line = line.to_ascii_lowercase();
+    ["device is lost", "device lost", "devicelost", "device_lost", "device is poisoned"].iter().any(|said| line.contains(said))
+}
+
+/// The textures done, as a line of the build's says it (`[hd-pack] 120/3300 textures, ...`).
+fn textures_done(line: &str) -> Option<usize> {
+    let rest = line.strip_prefix("[hd-pack] ")?;
+    let (done, rest) = rest.split_once('/')?;
+    rest.split_once(' ').filter(|(of, words)| of.parse::<usize>().is_ok() && words.starts_with("textures"))?;
+    done.parse().ok()
+}
+
+/// Makes the pack in a process of this program's own and watches it: where its graphics device
+/// is lost (the driver reset), it is started again the next way of [`WAYS`], and the last way
+/// again while each try makes more textures. Anything else it ends with ends this too, its exit
+/// code passed on. Its input is this one's (`--watch-stdin`), and what it says is said as it is.
+fn supervise(args: &[String]) -> ExitCode {
+    let Ok(me) = std::env::current_exe() else { return outcome(run(args)) };
+    let dispatch = std::env::var(DISPATCH).ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(nets::DISPATCH_MACS);
+    let (mut way, mut more, mut best) = (0, 0, None::<usize>);
+    loop {
+        let (tile, shorter, full) = WAYS[way];
+        let mut command = Command::new(&me);
+        command.args(args).env(WORKER, "1").env(TILE, tile.to_string()).stdin(Stdio::inherit()).stdout(Stdio::inherit()).stderr(Stdio::piped());
+        if shorter > 1 && dispatch > 0 {
+            command.env(DISPATCH, (dispatch / shorter).max(1).to_string());
+        }
+        if full && !args.iter().any(|a| a == "--full-precision") {
+            command.arg("--full-precision");
+        }
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(e) => {
+                eprintln!("error: the build could not be started: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let (mut lost, mut done, mut ready) = (false, None::<usize>, None::<Instant>);
+        if let Some(pipe) = child.stderr.take() {
+            let mut reader = std::io::BufReader::new(pipe);
+            let mut bytes = Vec::new();
+            while reader.read_until(b'\n', &mut bytes).is_ok_and(|n| n > 0) {
+                let line = String::from_utf8_lossy(&bytes);
+                lost |= device_lost(&line);
+                if line.starts_with("[hd-pack] models ready") {
+                    ready = Some(Instant::now());
+                }
+                if let Some(n) = textures_done(line.trim_end()) {
+                    done = Some(done.map_or(n, |d| d.max(n)));
+                }
+                let mut err = std::io::stderr().lock();
+                let _ = err.write_all(&bytes);
+                let _ = err.flush();
+                bytes.clear();
+            }
+        }
+        let status = match child.wait() {
+            Ok(status) => status,
+            Err(e) => {
+                eprintln!("error: the build could not be waited for: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        if status.success() {
+            return ExitCode::SUCCESS;
+        }
+        if !lost {
+            return ExitCode::from(status.code().and_then(|c| u8::try_from(c).ok()).filter(|&c| c != 0).unwrap_or(1));
+        }
+        let worked = ready.is_some_and(|at| at.elapsed() >= WORKED);
+        let next = next_try(way, more, best, done, worked);
+        best = best.max(done);
+        if let Some((next_way, next_more)) = next {
+            (way, more) = (next_way, next_more);
+        } else {
+            eprintln!(
+                "error: the graphics driver reset again (the device was lost), with the smallest pieces of work; \
+                 the textures made are kept: update the graphics driver, then build again"
+            );
+            return ExitCode::FAILURE;
+        }
+        let (tile, _, full) = WAYS[way];
+        eprintln!(
+            "[hd-pack] the graphics driver reset as textures were made (the device was lost): going on where the build stopped, \
+             with tiles of {tile} texels and shorter pieces of work{}",
+            if full { ", in full precision" } else { "" }
+        );
+        std::thread::sleep(AFTER_RESET);
+    }
+}
+
+/// After a try made the way `way` (the `more`th time again at the last) lost the device, having
+/// got to `done` textures where the best before got to `best`, or having `worked` [`WORKED`] or
+/// longer: the way of the next try and how many times the last way has been tried again, or none.
+fn next_try(way: usize, more: usize, best: Option<usize>, done: Option<usize>, worked: bool) -> Option<(usize, usize)> {
+    let made_more = worked || done.is_some_and(|d| best.is_none_or(|b| d > b));
+    if way + 1 < WAYS.len() {
+        Some((way + 1, more))
+    } else if made_more && more < MORE_TRIES {
+        Some((way, more + 1))
+    } else {
+        None
+    }
+}
+
+fn outcome(result: Result<(), String>) -> ExitCode {
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("error: {e}");
@@ -132,7 +270,9 @@ fn main() -> ExitCode {
     }
 }
 
-/// The GPU the networks run on: the default Vulkan device, or Metal's on macOS.
+/// The GPU the networks run on: the default Vulkan device, or on macOS wgpu's (Metal), whose
+/// kernels are WGSL: Burn's Metal device, with its own MSL, failed on the first kernel on an M4
+/// (issue 21; not yet run on a Mac).
 #[cfg(not(target_os = "macos"))]
 fn gpu() -> Device {
     Device::vulkan(DeviceKind::DefaultDevice)
@@ -140,7 +280,7 @@ fn gpu() -> Device {
 
 #[cfg(target_os = "macos")]
 fn gpu() -> Device {
-    Device::metal(DeviceKind::DefaultDevice)
+    Device::wgpu(DeviceKind::DefaultDevice)
 }
 
 fn load_net(path: &str, device: &Device) -> Result<nets::Net, String> {
@@ -641,7 +781,9 @@ fn build(args: &[String]) -> Result<(), String> {
     }
     // (The same model given twice is one network.)
     let agreeing = if set.agreeing.id == set.drawn.id || set.agreeing.id == set.surface.id { Vec::new() } else { vec![&agreeing_net] };
-    let up = upscale::Upscaler { net: &net, drawn_net: &drawn_net, alpha_net: &alpha_net, device: &device, pad: 16, tile: 256, treatment: upscale::TREATMENT, agreeing };
+    // (Smaller where an earlier try lost the graphics device: see `supervise`.)
+    let tile = std::env::var(TILE).ok().and_then(|v| v.parse().ok()).filter(|t| (32..=1024).contains(t)).unwrap_or(256);
+    let up = upscale::Upscaler { net: &net, drawn_net: &drawn_net, alpha_net: &alpha_net, device: &device, pad: 16, tile, treatment: upscale::TREATMENT, agreeing };
     let started = Instant::now();
     // A pack built another way than the finished one is made beside it (`<pack>.next`), which
     // stays in use until the new one is done.
@@ -779,4 +921,50 @@ fn missing(args: &[String]) -> Result<(), String> {
     let (count, texels) = pack::lacking(&found, Path::new(&pack_dir), &|f| needs_file(f));
     println!("missing {count} of {} textures, {:.2} M texels, {}", found.len(), texels as f64 / 1e6, scan::game_id(&root).unwrap_or_else(|| "unknown".to_string()));
     Ok(())
+}
+
+#[cfg(test)]
+mod supervise_tests {
+    use super::*;
+
+    #[test]
+    fn a_lost_device_is_known_by_what_the_build_said() {
+        let said = r#"f32 output: StorageAccess(Read("The device is poisoned\nCaused by:\nUnknown: Device is lost\nBacktrace:\nNo backtrace available"))"#;
+        assert!(device_lost(said));
+        assert!(device_lost("error: ... ERROR_DEVICE_LOST ..."));
+        assert!(!device_lost("[hd-pack] 12/3300 textures, 1.0/900.0 M texels, 1 min so far, about 2 h left"));
+        assert!(!device_lost("error: no game files (sys/main.dol and files/) in x"));
+    }
+
+    #[test]
+    fn the_textures_done_are_read_from_the_builds_lines() {
+        assert_eq!(textures_done("[hd-pack] 120/3300 textures, 1.0/900.0 M texels, 1 min so far, about 2 h left"), Some(120));
+        assert_eq!(textures_done("[hd-pack] models ready in 3 s"), None);
+        assert_eq!(textures_done("[hd-pack] 1/2 things"), None);
+        assert_eq!(textures_done("120/3300 textures"), None);
+    }
+
+    #[test]
+    fn a_lost_device_is_tried_again_smaller_and_then_while_more_is_made() {
+        // Each smaller way in turn, whatever was made.
+        assert_eq!(next_try(0, 0, None, None, false), Some((1, 0)));
+        assert_eq!(next_try(1, 0, Some(10), Some(10), false), Some((2, 0)));
+        let last = WAYS.len() - 1;
+        // The last way again while each try gets further, up to MORE_TRIES times.
+        assert_eq!(next_try(last, 0, Some(10), Some(40), false), Some((last, 1)));
+        assert_eq!(next_try(last, 1, Some(40), Some(40), false), None);
+        assert_eq!(next_try(last, 1, Some(40), None, false), None);
+        // A try that worked a while got on, whether a report said so before the reset or not.
+        assert_eq!(next_try(last, 1, Some(40), Some(40), true), Some((last, 2)));
+        assert_eq!(next_try(last, MORE_TRIES, Some(40), Some(50), true), None);
+    }
+
+    #[test]
+    fn each_way_is_smaller_than_the_one_before() {
+        for pair in WAYS.windows(2) {
+            assert!(pair[1].0 < pair[0].0 && pair[1].1 > pair[0].1, "{pair:?}");
+        }
+        // The smallest tile still has room inside the networks' smallest input with its border.
+        assert!(WAYS.iter().all(|w| w.0 >= 32));
+    }
 }

@@ -162,6 +162,21 @@ pub const WORDS: &[(&str, &str, &str)] = &[
         "Con DLSS, el actualizador de NVIDIA se ejecuta en cada inicio y contacta con NVIDIA.",
     ),
     (
+        "While DLSS is on, NVIDIA's driver updater runs at each start; it contacts NVIDIA where the system's NGX configuration allows it.",
+        "Avec DLSS, l'outil de mise à jour de NVIDIA s'exécute à chaque démarrage ; il contacte NVIDIA là où la configuration NGX du système le permet.",
+        "Con DLSS, el actualizador de NVIDIA se ejecuta en cada inicio; contacta con NVIDIA donde la configuración NGX del sistema lo permite.",
+    ),
+    (
+        "Needs NVIDIA's kit (`sb4 build --dlss` fetches it) and an NVIDIA RTX card: drawn without it.",
+        "Nécessite le kit de NVIDIA (`sb4 build --dlss` le télécharge) et une carte NVIDIA RTX : dessiné sans.",
+        "Necesita el kit de NVIDIA (`sb4 build --dlss` lo descarga) y una tarjeta NVIDIA RTX: se dibuja sin él.",
+    ),
+    (
+        "XeSS's kit is a Windows program: here the game is drawn without it.",
+        "Le kit de XeSS est un programme Windows : ici, le jeu est rendu sans.",
+        "El kit de XeSS es un programa de Windows: aquí el juego se dibuja sin él.",
+    ),
+    (
         "Needs NVIDIA's kit (`sb4 build --dlss` fetches it) and an NVIDIA RTX card: shown without it.",
         "Nécessite le kit de NVIDIA (`sb4 build --dlss` le télécharge) et une carte NVIDIA RTX : affiché sans.",
         "Necesita el kit de NVIDIA (`sb4 build --dlss` lo descarga) y una tarjeta NVIDIA RTX: se muestra sin él.",

@@ -308,6 +308,14 @@ fn title_environment(paths: &Paths) -> std::io::Result<ios::Environment> {
 /// when the mod asks for that and the folder has no save yet (the whole save, or none of it).
 fn mod_save_folder(player: &std::path::Path, save: &riivolution::SaveFolder) -> std::io::Result<()> {
     std::fs::create_dir_all(&save.dir)?;
+    // A mod's folder unpacked from an archive made on Windows can have its files and folders
+    // read-only (as the archive kept them, which a Linux unpacker honours): the game could make
+    // no save there. It is the mod's folder, not the player's own save, so it is made writable.
+    for path in std::iter::once(save.dir.clone()).chain(std::fs::read_dir(&save.dir)?.flatten().map(|e| e.path())) {
+        if make_writable(&path)? {
+            eprintln!("[mods] {} was read-only, as the mod's archive had it: made writable for the mod's save", path.display());
+        }
+    }
     // What a crash in the middle of a write left there, as in the console's own folders.
     ios::fs::remove_unfinished_writes(&save.dir);
     let unfinished = |e: &std::fs::DirEntry| e.file_type().is_ok_and(|t| t.is_file()) && e.file_name().to_string_lossy().ends_with(ios::fs::WRITING_SUFFIX);
@@ -351,6 +359,27 @@ fn mod_save_folder(player: &std::path::Path, save: &riivolution::SaveFolder) -> 
         eprintln!("[mods] your save was copied into {} for the mod to start from", save.dir.display());
     }
     Ok(())
+}
+
+/// Makes the file or folder at `path` writable by its owner (a link is left as it is): whether it
+/// was not.
+fn make_writable(path: &std::path::Path) -> std::io::Result<bool> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.permissions().readonly() {
+        return Ok(false);
+    }
+    let mut permissions = meta.permissions();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // The owner's write (and a folder's way in), nothing for anyone else.
+        permissions.set_mode(permissions.mode() | if meta.is_dir() { 0o700 } else { 0o200 });
+    }
+    #[cfg(not(unix))]
+    #[allow(clippy::permissions_set_readonly_false)]
+    permissions.set_readonly(false);
+    std::fs::set_permissions(path, permissions)?;
+    Ok(true)
 }
 
 /// How the program is ended with an exit code, when not simply by the thread that wants to.
@@ -611,6 +640,25 @@ mod tests {
         let fresh = riivolution::SaveFolder { dir: dir.join("other/GameSave"), clone: true, from: "test".into() };
         mod_save_folder(&dir.join("no-save"), &fresh).unwrap();
         assert!(as_it_is(&fresh.dir).is_empty());
+
+        // A mod's save folder and files that its archive left read-only are made writable.
+        let shipped = riivolution::SaveFolder { dir: dir.join("shipped/SaveGame"), clone: false, from: "test".into() };
+        std::fs::create_dir_all(&shipped.dir).unwrap();
+        let file = shipped.dir.join("GameData.bin");
+        std::fs::write(&file, b"mod's start").unwrap();
+        let read_only = |path: &std::path::Path| {
+            let mut p = std::fs::metadata(path).unwrap().permissions();
+            p.set_readonly(true);
+            std::fs::set_permissions(path, p).unwrap();
+        };
+        read_only(&file);
+        #[cfg(unix)]
+        read_only(&shipped.dir);
+        mod_save_folder(&dir.join("no-save"), &shipped).unwrap();
+        assert!(!std::fs::metadata(&file).unwrap().permissions().readonly());
+        assert!(!std::fs::metadata(&shipped.dir).unwrap().permissions().readonly());
+        std::fs::write(shipped.dir.join("new.bin"), b"made").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"mod's start");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

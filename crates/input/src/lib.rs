@@ -651,6 +651,9 @@ struct Host {
     /// Buttons held by [`hold`] until it says otherwise.
     held: u32,
     focused: bool,
+    /// The player is in a running headset session that has the headset's focus ([`headset`]):
+    /// the gamepads count then whatever window is in front (the keyboard and mouse do not).
+    headset: bool,
     /// The picture's width over its height (see [`picture_shape`]).
     aspect: f32,
     /// Only scripted presses count (a scripted run that should not depend on the mouse).
@@ -719,6 +722,7 @@ impl Host {
             tapped_shake: false,
             held: 0,
             focused: true,
+            headset: false,
             aspect: POINTER_ASPECT,
             scripted_only: false,
             scripted_pointer: None,
@@ -1018,7 +1022,7 @@ impl Host {
             self.feel.forget();
             return Remote::default();
         }
-        if !self.focused || self.scripted_only {
+        if !self.pads_count() || self.scripted_only {
             self.feel.forget();
             // Scripted presses and pointing still count; the player's input goes to another window.
             let scripted = Remote {
@@ -1029,6 +1033,11 @@ impl Host {
                 ..Remote::default()
             };
             return vr.map_or(scripted, |vr| join(scripted, vr));
+        }
+        if !self.focused {
+            // In the headset with another window in front: the gamepads play, and the mouse,
+            // which may yet pass over the window, does not point.
+            self.desk.cursor = None;
         }
         let pad = self.read_pad(true);
         let felt = self.feel.read(self.motion.as_ref(), dt);
@@ -1170,11 +1179,11 @@ impl Host {
         if self.scripted_only {
             return None;
         }
-        let quiet = self.menu_open || !self.focused;
+        let quiet = self.menu_open || !self.pads_count();
         match self.settings.co_star {
             CoStar::Off => None,
             CoStar::Mouse => {
-                let remote = if quiet { Remote::default() } else { mouse_remote(&self.desk) };
+                let remote = if quiet || !self.focused { Remote::default() } else { mouse_remote(&self.desk) };
                 self.desk.tapped_mouse = [false; 5];
                 Some(remote)
             }
@@ -1237,7 +1246,14 @@ impl Host {
     }
 
     fn level_for(&self, rumbling: bool) -> f32 {
-        if rumbling && self.settings.rumble && self.focused && !self.menu_open { self.settings.rumble_strength } else { 0.0 }
+        if rumbling && self.settings.rumble && self.pads_count() && !self.menu_open { self.settings.rumble_strength } else { 0.0 }
+    }
+
+    /// Whether the gamepads (and the real remotes) are the player's to play with now: while the
+    /// window is in front, or while the player is in the headset (whose runtime's window, or
+    /// another, may be in front: issue 57).
+    fn pads_count(&self) -> bool {
+        self.focused || self.headset
     }
 
     /// Brings the gamepads' motors to [`Host::rumble_level`], and the second player's gamepad's
@@ -1265,7 +1281,7 @@ impl Host {
     }
 
     fn nav(&mut self) -> Nav {
-        if !self.focused || self.scripted_only {
+        if !self.pads_count() || self.scripted_only {
             return Nav::default();
         }
         let key = |k: Key| self.desk.key(k);
@@ -1515,6 +1531,18 @@ pub fn focus(focused: bool) {
             h.desk.release_all();
         }
         h.update_rumble();
+    });
+}
+
+/// Whether the player is in a running headset session with the headset's focus (not in the
+/// runtime's own menu, the headset not taken off): the gamepads count then whatever window is
+/// in front, as the headset's controllers do. The keyboard and mouse still go by [`focus`].
+pub fn headset(active: bool) {
+    with_host(|h| {
+        if h.headset != active {
+            h.headset = active;
+            h.update_rumble();
+        }
     });
 }
 
@@ -1912,7 +1940,7 @@ pub fn held() -> Vec<InputBind> {
 /// The gamepads as they are now (all of them combined), for such a menu: `None` with none
 /// connected, or while the window is not in front.
 pub fn pad() -> Option<Pad> {
-    with_host(|h| if h.focused && !h.scripted_only { h.read_pad(false) } else { None })
+    with_host(|h| if h.pads_count() && !h.scripted_only { h.read_pad(false) } else { None })
 }
 
 /// The game has started to hold still or goes on again: see [`Host::hold_changed`].
@@ -2410,6 +2438,33 @@ mod tests {
         h.second.scripted_pointer = Some([0.25, -0.5]);
         h.second.held = button::A;
         assert_eq!(h.sample_second(), Some(Remote { buttons: button::A, pointer: Some([0.25, -0.5]), ..Remote::default() }));
+    }
+
+    /// Issue 57: in the headset, a gamepad plays though another window (the runtime's) is in
+    /// front; the mouse does not point then, and out of the headset nothing counts but scripts.
+    #[test]
+    fn a_gamepad_plays_in_the_headset_whatever_window_is_in_front() {
+        let mut h = Host::new();
+        let mut pad = Pad::default();
+        pad.set_button(PadButton::South, true);
+        h.test_pads = vec![plugged(PadKind::Xbox, pad)];
+        h.focused = false;
+        h.desk.cursor = Some([0.5, 0.5]);
+        assert_eq!(h.sample().buttons & button::A, 0, "another window in front, no headset");
+        h.headset = true;
+        let remote = h.sample();
+        assert_eq!(remote.buttons & button::A, button::A, "in the headset the pad plays");
+        assert_ne!(remote.pointer, Some([0.5, 0.5]), "the mouse does not point");
+        assert!(h.nav().accept, "and works the menus");
+        // The window in front again, out of the headset: as ever.
+        h.headset = false;
+        h.focused = true;
+        assert_eq!(h.sample().buttons & button::A, button::A);
+        // A menu of the port's still takes the pad from the game.
+        h.headset = true;
+        h.focused = false;
+        h.menu_open = true;
+        assert_eq!(h.sample(), Remote::default());
     }
 
     #[test]

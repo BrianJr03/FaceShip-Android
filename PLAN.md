@@ -269,6 +269,33 @@ port widens the game by changing that one number rather than every projection:
 
 ## Uncapped framerate
 
+- **No unseen redraw where the next frame paints over the last** (20 December 2026). A game frame
+  drawn only blended is drawn again as the game made it before the next, unless nothing it leaves
+  can be read (`exact::needed`). Super Mario Galaxy 2's display copy clears nothing, so every
+  frame was drawn again: 180 pictures a second for 120 shown at 120 Hz. It starts each frame with a
+  flat, unblended picture over the whole screen, writing depth whatever is there: the next frame
+  painting all of it over before anything reads it now counts as a clear (`painted_over_first`).
+  On the Ally X at 120 Hz: 120 pictures a second for 120 shown, the card's time 461 to 421 ms a
+  second with FSR, 768 to 516 at 1080p with 4x MSAA. The storybook, which reads its copies across
+  frames, is still drawn again, as it must be. A picture held against depth, also this frame's
+  own, paints nothing where it fails its test, and does not count as painting it over (a review
+  on Windows found it counted once any depth was written; no place in the game was found that
+  does so). Nor does one that culls both faces, and the draws must cover the picture shown where
+  it is, with all of the usual 640 by 456 beside it. One that culls one face is taken to show its
+  front, as the game's flat picture does.
+- **Frames between tried again on Linux too** (`Pace::probes`, as on a Mac): the 890M's clock is
+  low as the game starts, and nearly every run gave frames between up in its first seconds and
+  never took them up again. Now at 120 Hz with FSR, or 4x MSAA at 1080p: 120 shown a second
+  throughout; with HDR at 1080p, which does not fit, tried and left again as on a Mac.
+- **Capped at the monitor's refresh rate by default on Linux** (20 December 2026; uncapped is
+  still a choice in the menu; on Windows and a Mac the default stays uncapped, as nothing was
+  measured there to ask for another, and on a desktop card the pictures past the screen's rate
+  cost no clock). On the Ally X (Radeon 890M, FSR Performance from 961x541 to 1080p, 120 Hz,
+  vsync off), uncapped drew 320 pictures a second, of which some 120 could show: the card was busy
+  all the time and its clock fell to about 1690 MHz under the chip's power limit. Capped: 180
+  pictures a second (120 shown, the rest each game frame drawn as the game made it), the card half
+  busy at about 2065 MHz, the game at 60 and the picture as smooth. A settings file that says
+  `uncapped` keeps it.
 - The game's frame loop still waits for a 60 Hz retrace, driven by a host timer, so game speed and
   physics are unchanged.
 - Each game frame is recorded as a list of draws with their register blocks, each draw tagged
@@ -2264,6 +2291,135 @@ and it left out everyone who installs the usual way.
   `SB4_NO_ADMIN` run by the launcher (there is none published before this release: the rule
   has a test of its own in the setup tool).
 
+### Eighteenth pass (20 December 2026, evening): the game's own FSR on a Linux graphics card
+
+On the user's Xbox Ally X (Radeon 890M, RDNA 3.5, Linux), for a Linux speed pass and FSR's
+pictures there, which the user found badly wrong. The game itself could not be run in the session
+(no extracted disc or install where it ran), so the own FSR passes were run outside it: a harness
+(kept out of the repository) compiles `fsr3.rs` and `fsr.spv` as they are, over stand-ins for
+`Gpu` and `Image`, on Mesa 26.2.4's RADV, and gives them a scene drawn on the processor with the
+renderer's jitter, depth (0 near to 1 far) and motion vectors (a panning background, a nearer
+object crossing it, a thin pole and wire fixed to the screen, a light that flashes), against the
+same scene drawn at the output's size with 16 samples a pixel.
+
+- **The shading change pass read only level 0 of its pyramid.** `fsr3.rs` made the passes'
+  sampler with Vulkan's default `maxLod` of 0, so `textureSampleLevel` at levels 1 and 2 in
+  `shading_change` read level 0 three times; AMD's backend makes its samplers with
+  `VK_LOD_CLAMP_NONE`. A change of light was then found only in the pixels it was in, not the 8
+  to 16 round them, and the history there was kept: a rim of the old light round a flash or a
+  light that moves. Now `sampler_info` (with a test). In the flashing scene 1.4% of the
+  picture's channels change, at the lit region's edge; the rest is as it was.
+- **Checked and as AMD's** (a second reading of every pass against the SDK's shaders, and the
+  host code's formats and options): the history's taps clamped to one in from the edge and its
+  fraction taken before the clamp, luma instability at the unjittered position, the locks, the
+  formats. RADV runs the passes as written: still, the picture is 28.2 dB from the truth against
+  23.4 stretched; panning, 25.5 against 23.7. A thin object fixed to the screen over a panning
+  background is lost into a pale band some five pixels drawn wide (the nearest depth's motion
+  taken by its neighbours), as FSR 3.1 does by its design.
+- **Speed on the 890M** (the card kept busy, so at its clock; 1920x1080 shown): 2.03 ms a picture
+  from 1280x720, 1.6 ms from 960x540. Of the 2.03: accumulate 0.81, luma instability 0.41,
+  prepare inputs with its clears 0.39, reactivity 0.23, the shading pyramid 0.14, the rest 0.05.
+  The passes are held by memory (luma instability moves some 37 MB a picture, at about 90 GB/s
+  of the card's 128), and their images are the formats AMD's are. RADV takes them as wave64;
+  wave32 (`RADV_PERFTEST=cswave32`) was 13% slower. The history's Lanczos weights are now one sine
+  and one cosine a tap row instead of eight sines (the same weights within rounding: pictures
+  within a level of 255 in 0.007% of channels): 7% of accumulate at the card's lower clock
+  (946 MHz), within the noise at its full one.
+- **Looked at and left** for Linux: precise sleeps, Anti-Lag, compile threads at `SCHED_BATCH`,
+  large pages, the host memory types (cached for reading back, the card's own for vertices) and
+  the present modes are as they should be. Not measured in the game, nor the FSR pictures the
+  user saw: what they show is still to be found.
+
+**Then on the Ally X itself: the stripes were the renderer's, not FSR's.** Run on the machine, in
+the game (Mesa 26.3.0), from storage with no saved game and the opening route of the testing
+section, the storybook's first page (frame 2490) measured by column mod 4 over the page:
+
+- FSR off at half size (961x541, 4x or 1x MSAA): flat, 0.3 levels. FSR Performance: 52 levels,
+  and the same with `SB4_UPSCALER=stretch`, no jitter, no texture bias, the interface not split,
+  frames between off, specialised pipelines off, or dynamic blend off. So not FSR, nor the drawing
+  at a fraction of the console's size (the guess before), nor jitter.
+- `SB4_DUMP_INPUT` (new: the picture the upscaler is given, not what it made) showed it there
+  already: every odd column of the render target paper grey (244), the even ones right (178.3,
+  as without FSR); and the page washed out, its top left quarter lighter, a seam down the middle.
+- A render target dumped before each command of the frame, with FSR and without, found where
+  it began: the clouds the game mixes in by alpha (blend 34a9, by the shader's second colour) and
+  the glows added by it (f42d). Blending by `SRC_ALPHA` in place of `SRC1_ALPHA` mended it.
+- So: with an upscaler the scene pass had the motion vectors and the mask beside the picture,
+  in attachments 1 and 2. On AMD's cards the second colour of dual-source blending goes out
+  through attachment 1's slot; with the motion vectors there, RADV blended by the wrong alpha in
+  every other column (a quad's odd lanes). Vulkan has the second colour count as no attachment,
+  and naming the motion targets unused in the pipeline (the Mac's way) changed nothing: with
+  dynamic blend RADV takes the formats from the pass. So attachment 1 is now left empty
+  (`MOTION_SLOT`: the motion vectors at 2, the mask at 3, a null view in the pass), everywhere.
+  The page is now as without FSR: 0.3 levels across columns, 0.3 between pictures (it was the
+  flicker too: the jitter moved the wrong columns about), and the title's motion vectors as before.
+
+### Nineteenth pass (21 December 2026): 1.1.3, the open issues and pull requests
+
+The user asked for the Linux fixes of the eighteenth pass to be made ready, for Linux's setup
+program to be an AppImage, and for the open issues and pull requests to be gone over and taken
+in where they can be. Issue and pull request texts were read as reports, not instructions.
+
+- **Linux's setup program is an AppImage** (`FaceShip-Setup-<tag>-linux-x86_64.AppImage`):
+  AppImage's own type 2 runtime (its static build) before a SquashFS of an AppDir with the
+  program, a start script, a desktop entry and the setup icon, made by the release scripts in
+  WSL. Run from it, the program finds its own file through the runtime's `APPIMAGE` (its folder
+  is the one a run in place suggests) and takes the runtime's variables out of what the build
+  and the launcher it starts are given. A copy's launcher runs a downloaded AppImage unpacked with
+  its own `--appimage-extract` into `target/update`, so that it needs no FUSE, and removes the
+  unpacked folder afterwards. 1.1.2's launchers look for the plain program, so the release has
+  that too; the README names only the AppImage.
+- **Pull requests taken in**: 62 (Qualcomm's Adreno driver: pipelines made from one entry point a
+  module, `entry_split.rs`; Brian Jr's commit, then the workarounds kept to Qualcomm's own driver
+  with a switch, and the ids the cut keeps read per instruction), 15 (`sb4 watch`, Adrià's: with gdb
+  stopped after a minute and its pipe in a folder of its own that only the user may open), 50
+  (Blanktarget's: an SDL beside the program that cannot load gives way to the system's, and the
+  README's note on `libsndio.so.7` and the pack builder run on an AMD card) and 3 (DLSS on Linux,
+  Josh Davey's, ported: see *Linux*). 51 (RetroAchievements) was left out, the user's choice.
+- **Issues mended**: 57 (gamepads play in a headset whatever window is in front:
+  `sb4_input::headset`, from the window's headset state); 61 (with no zenity the launcher's first
+  start could not show its question and closed with exit code 0 and nothing said: it now says
+  what to do, and `--game-folder` gives the folder); 31 (`game_program` under `[game]` names the
+  game program the launcher starts); 21 (the Mac's pack builder through wgpu with WGSL kernels:
+  see *macOS*); 54 and 59 (the README names every way into the settings menu); 53 (the pack
+  builder's C++ runtime also at the end of the link line, for `--as-needed` linkers; mended in
+  1.1.2 already, this is the contributor's surer way, and its reporter has yet to say).
+- **Already mended, or waiting on their reporters**: 60 (as 25), 25, 52, 38, 32, 23, 28, 2 and
+  24 were mended in earlier releases. 56, 13, 58, 16, 33, 6 and 20
+  need more from their reporters; 34, 22, 5, 45 and 55 are larger, or the user's to decide.
+  Nothing was posted on GitHub: replies and closing are the user's.
+- **The Discord reports** (the user asked for the recent bugs in the project's Discord to be
+  mended; its channels and tickets were read as reports):
+  - A mod on Linux could make no save. The cause was not proven; one found is an archive made on
+    Windows unpacked with its files read-only. The launcher makes what it unpacks owner-writable,
+    the game a mod's save folder and its files before it starts, and a save file or folder that
+    cannot be made is said with the system's error (and kept for a crash report).
+  - The HD pack builder on an AMD card stopped with "the device is lost" (the driver reset under
+    it). `sb4-hd-pack build` now makes the pack in a process of its own and, where that loses its
+    device, starts it again where it stopped with tiles of 128 and then 64 texels, pieces of GPU
+    work four and sixteen times shorter, and last in full precision (`SB4_HD_TILE`,
+    `SB4_HD_DISPATCH_MACS`), again while each try gets on; the launcher says to update the driver
+    when even that fails.
+  - The launcher's pointer lagged: its frames come a little faster than the screen's refreshes,
+    so the queue of frames waiting to be shown stayed full. It now holds one (Fifo, frame latency 1).
+  - An undeletable old "Starship" icon on the desktop after a 1.0 copy was updated: the setup
+    program removes an old-named shortcut whose launcher is gone (not one on a drive that is not
+    there) and tells the shell of each shortcut it makes or removes (`SHChangeNotify`).
+  - A crash with DLSS on an RTX 4090 that does not happen on the RTX 5090 here, with the same
+    driver and settings: a crash report now names the program file the fault is in (the
+    mappings' names: no lock the failing thread could hold), the log lists the Vulkan layers
+    installed, and start milestones mark each step of the upscaler kit's with the device.
+  - A DualSense the launcher said was not there, and a picture blurrier than before, were from
+    1.0.1 (the launcher reads gamepads through SDL since 1.1.0) and from an HD pack not built yet.
+- **Not tried**: DLSS on Linux (no NVIDIA card on Linux here; its contributor ran it), the
+  Mac's pack builder (type-checked for macOS only), gamepads in a headset (no headset session
+  was run), the launcher without zenity (its check has a test; run in WSL, which has no
+  desktop), and the AppImage on a desktop (unpacked and run in WSL, which has no FUSE). A setup
+  program that honours `SB4_NO_ADMIN` run by a copy's launcher is first tried by 1.1.2's copies
+  updating to this release. The pack builder's new start after a lost device (no device was lost
+  here: its smallest way was run by hand, and its choices have tests), and the mods' read-only
+  files on a real Linux desktop (tested in WSL).
+
 ## Graphics API
 
 The PC build renders with **Vulkan only**: no Direct3D, OpenGL or Metal path, and no API choice
@@ -2328,6 +2484,20 @@ in the settings. This applies to the game and the launcher.
   that lacks any is drawn without the upscaler; nothing changes with no upscaler. With DLSS the
   swapchain's functions are taken through Streamline's `vkGetDeviceProcAddr` (its present hook);
   the rest of Vulkan is the game's own, through `vulkan-1.dll`.
+- **Qualcomm's Adreno driver** (vendor ID `0x5143`; seen with driver 0676.53 on an Adreno 740,
+  Android 13): it fails every graphics pipeline made from a SPIR-V module that holds more than
+  one fragment entry point (`VK_ERROR_UNKNOWN` at `vkCreateGraphicsPipelines`: the other entries'
+  input and output variables trip it, though they are not in the pipeline's interface), and
+  every pixel shader that writes the sample mask beside dual-source colors. On a Qualcomm card
+  with Qualcomm's own driver (or one that gives no driver ID; not Mesa's Turnip, which does not
+  have these faults; `SB4_ONE_ENTRY_MODULES=1` or `0` forces it either way:
+  `Gpu::one_entry_modules`) each pipeline gets a module cut to its own entry points
+  (`crate::entry_split`: the entries asked for, the functions they reach, the input and output
+  variables their interfaces list, and the names and decorations of what is kept; `spirv-val`
+  passes all 94 vertex and pixel pairs of the uber shaders and the copy shader), and alpha-tested
+  edges keep the console's hard cut instead of the samples' (`Gpu::mask_with_dual_source`). Every
+  other GPU builds as before. The swapchain also takes `INHERIT` composite alpha where `OPAQUE`
+  is not offered (Android's surfaces offer only that).
 
 ## HDR
 
@@ -2919,7 +3089,9 @@ With no upscaler the default picture is drawn as before.
   - The DLSS SDK itself (rather than Streamline): its functions come from a static library
     (`nvsdk_ngx_s.lib`) linked into the program, which the user's choice of a separate,
     optional file rules out (and its licence, 4e, forbids making it subject to an open-source
-    licence). Streamline's programs are NVIDIA-signed and loaded at run time.
+    licence). Streamline's programs are NVIDIA-signed and loaded at run time. (On Linux, where
+    Streamline has no release, the game calls NGX's own core in NVIDIA's driver, with no static
+    library: see *Linux*.)
   - Intel's frame generation (XeSS-FG) and XeLL: XeSS 3.0.2 (July 2026, the latest) still has
     them for DirectX 12 only; Intel's release notes say frame generation is not on Vulkan.
 - **Frame generation** (`[graphics] frame_generation`: `off`, `fsr`, `dlss`; the Graphics page's
@@ -4311,6 +4483,11 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   setup tool's `SB4_NO_ADMIN` (the seventeenth pass): the first release whose own later
   releases reach such copies without their players' doing. Built the same way
   (`C:\dev\sb4-test\release\v1.1.2`).
+  1.1.3 (21 December) has the Linux fixes of the eighteenth pass and those found in their
+  review, Linux's setup program as an AppImage, and the issues and pull requests of the
+  nineteenth pass. Built the same way (`C:\dev\sb4-test\release\v1.1.3`), with Linux's setup
+  program twice: the AppImage, and the plain program as before, for 1.1.2's launchers, which
+  look for that name.
   What an update builds is chosen on the same screen (*HD Texture Pack*, *NVIDIA DLSS*) and kept in
   the checkout's `hd/choices.txt`, not in the settings (see "Build choices and build speed").
   Tried end to end on 15 Dec with a copy one commit behind a local copy of the repository
@@ -5013,7 +5190,24 @@ a PNG, as `--dump-frames` writes one, with no dump folder needed), `press <frame
 [<held>]` (that many frames from now, the buttons, as `A` or `A+B`, pressed once, or held for
 that many frames; a hold that ends lets go only of its own buttons, not of what a `--hold`
 still holds) and `exit` (ends the game as closing its window does). The commands go by the
-window's frames, so `--headless` reads none.
+window's frames, so `--headless` reads none. The channel's first line says the game's process
+(`ctl: reading commands from <path> (process <n>)`), and on Linux `SB4_PTRACER=<pid>` lets that
+process and its children read the game's stacks where Yama's `ptrace_scope` is 1 (most
+distributions), which otherwise lets only the game's parents in.
+
+**Watching a run.** `sb4 watch [--log <file>] [--match <text>]... -- <game> [<its options>]`
+runs the game with everything it prints in the log (`watch.log` by default) and says on the
+terminal only what changes what to do next, for a person or an agent who cannot sit and look
+at it (`tools/sb4/src/watch.rs`, after mkw-recomp's `tools/runner/watch.py`): the log's lines of
+a failure (a crash report, a panic, a lost graphics device) and of each `--match` text;
+`STALLED` when the frame has not moved on for 60 s while the game is not paused, with every
+thread's stack written beside the log by `gdb` on Linux; `BLACK` when the picture has stayed
+black for 2 minutes while frames come; and a last line with how the game ended. It asks through
+`SB4_CTL` (a pipe of its own, unless one is given, which is left where it is, in a folder of the
+watch's own that only the user may open and that is removed at the end; gdb is stopped after a
+minute, and the game when the watch itself fails), `frame` every 15 s and
+`shot` every 30 s, and passes `SB4_PTRACER` so that the stacks come out even when the game runs
+inside another program such as gamescope.
 
 **Path length.** Windows' linker cannot open files whose full path passes 260 characters. This
 workspace sits in a deep folder, so crates with long names (naga's `codespan-reporting`,
@@ -5175,8 +5369,9 @@ does, the Windows code is kept as it was and Linux has a branch of its own:
 
 - **SDL 3, loaded at run time** (`crates/sdl`). The game's window, sound and gamepads, and the
   launcher's sound and screens, go through the system's `libSDL3.so.0` (3.2 or newer). It is
-  opened with `dlopen` (one beside the program first), never linked, so nothing of SDL is needed
-  to build. SDL's video is started on the thread that draws the window (SDL takes that one as its
+  opened with `dlopen` (one beside the program first; if that one does not load, say because it
+  needs a library the system lacks, the log says so and the system's is opened instead), never
+  linked, so nothing of SDL is needed to build. SDL's video is started on the thread that draws the window (SDL takes that one as its
   main thread). Its other parts (sound, gamepads) start from any thread, one at a time. Gamepad
   events are left off for the window's event loop, and the gamepad thread updates the pads
   itself.
@@ -5207,13 +5402,26 @@ does, the Windows code is kept as it was and Linux has a branch of its own:
   through SDL (motion, touchpad and vibration where the pad has them). The launcher reads pads
   through the same SDL reader (`launcher/src/pads.rs`, over `sb4_input::SdlPads`), so that building needs no libudev and no pkg-config. (Since 19 Dec Windows' launcher reads them that way too, beside XInput, and falls back to gilrs only without `SDL3.dll`; macOS' reads them through gilrs.)
 - **Upscaler kits**: DLSS, ray reconstruction and frame generation through Streamline, FSR 3 and
-  XeSS are Windows programs. `kit_program` gives none on Linux, so their rows are not shown, and a
-  settings file from Windows that names one is drawn without it, with a note saying why. The
-  exception is the FSR upscaler, which is offered everywhere and is the game's own passes (see
-  *Own FSR* under "Upscalers"); it has not been run on Linux. Path
-  tracing uses the port's own denoiser. Reflex stays wherever the driver has
-  `VK_NV_low_latency2` (NVIDIA's). NVIDIA's Linux DLSS SDK was not fetched: that needs the user's
-  yes.
+  XeSS are Windows programs. `kit_program` gives none of them on Linux, so their rows are not
+  shown, and a settings file from Windows that names one is drawn without it, with a note saying
+  why. One exception is the FSR upscaler, which is offered everywhere and is the game's own passes
+  (see *Own FSR* under "Upscalers"); its passes have been run on a Radeon 890M with RADV outside
+  the game (see the eighteenth pass), not yet in it. The other is DLSS on x86-64 (PR 3, by a
+  contributor, ported on the user's yes of 21 Dec): its kit there is DLSS's own Linux programs from
+  NVIDIA's DLSS SDK 310.9.16 (`sb4_kits::DLSS_LINUX`, 108 MB, pinned by the SDK's git blobs, on
+  the player's yes as on Windows), run through NGX, which comes with NVIDIA's Linux driver
+  (`libnvidia-ngx.so.1`, loaded at run time; `crates/render/src/kits/dlss_ngx.rs`, which stands in
+  for `dlss.rs` there with the same functions). NGX's core exports are called as the SDK's static
+  library calls them (its `Init_ProjectID_Ext` takes the SDK's version before the common info,
+  and its `Shutdown1` a count it writes), and its parameter maps through their C++ virtual table,
+  in the order the header declares their `Set` and `Get`; the SDK's `CreateFeature` defaults for
+  the preset hints are given by hand. Super resolution and Ray Reconstruction only: the SDK's
+  programs fetched here have no frame generation (the game's is Streamline's, which has no Linux
+  release), and Reflex stays the game's own. The NGX updater runs at NGX's start and, by NVIDIA's driver README, downloads only
+  where `allow_ngx_updater` is set; the notice says so. The contributor ran it on an RTX 4080 SUPER
+  (driver 620.85.02, CachyOS); nothing here has an NVIDIA card on Linux. Path tracing uses the
+  port's own denoiser, or Ray Reconstruction. Reflex stays wherever the driver has
+  `VK_NV_low_latency2` (NVIDIA's).
 - **HDR**: Vulkan's HDR10 colour space where the surface offers it (KDE Plasma 6 on Wayland, or
   gamescope), with the brightness the settings and the calibration give. Linux does not say
   whether a screen can show HDR, so the settings say that and leave HDR to the surface.
@@ -5446,7 +5654,11 @@ it does. The game draws with Vulkan through MoltenVK (the loader found where Hom
 Vulkan SDK put it, or `SB4_VULKAN_LIB`), in a winit window with a Metal layer. The launcher draws
 with Metal through wgpu, which has no Vulkan there: the one place the port is not Vulkan only.
 Sound goes through CoreAudio (cpal), gamepads through SDL 3 (`libSDL3.dylib`) or gilrs, and the
-HD pack builder through Metal. Left out: path tracing (MoltenVK has no ray tracing), the
+HD pack builder through wgpu onto Metal (WGSL kernels, translated by naga: Burn's own Metal device
+compiles its kernels to MSL itself, and on a contributor's M4 with macOS 15.8 Metal refused the
+first of them, a copy kernel, whatever the precision or fusion: issue 21. In that report the
+autotune at its default level also never finished, where `CUBECL_AUTOTUNE_LEVEL=full` went on;
+the builder cannot set it itself, as it has no `unsafe`. Not yet run on a Mac). Left out: path tracing (MoltenVK has no ray tracing), the
 upscaler kits and frame generation, Reflex and VR.
 
 **The macOS release work** (merged from `macos-release`): `sb4 build` ends by making
@@ -6501,7 +6713,11 @@ ported from Dolphin's `Zelda.cpp` (GPL-2.0-or-later).
   next one; the blocks-left register counts down in real time.
 - **Output** (`crates/audio/src/output.rs`, `wasapi.rs`): WASAPI shared mode on its own thread,
   event driven, 32-bit float stereo at the device's own rate with a 20 ms buffer. A queue of
-  about 40 ms absorbs the 17.5 ms bursts, and playback leans up to 0.5 % faster or slower to
+  about 40 ms (more where the device asks for much at once: at least what it asks for, a block
+  and 10 ms; on Linux, SDL asking for 1024 frames at 44.1 kHz, about 51 ms, which ended the
+  "arrived late" gaps every few seconds on the Ally X; a request larger than usual, as WASAPI's
+  whole buffer after its thread was held up, is forgotten over some seconds, and no more than
+  100 ms of one counts) absorbs the 17.5 ms bursts, and playback leans up to 0.5 % faster or slower to
   keep that queue level, so the console's clock and the device's never meet in a gap. Sound the
   game has made is not thrown away to keep the delay short: where the device was away (its
   thread not run for a while, the stream lost and opened again) the sound made meanwhile waits

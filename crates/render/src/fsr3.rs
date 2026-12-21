@@ -219,6 +219,23 @@ pub(crate) fn runs_here(gpu: &Gpu) -> Result<(), String> {
     supported(gpu, vk::Format::R16G16B16A16_SFLOAT)
 }
 
+/// The passes' one sampler: bilinear, clamped at the edges, with every level reachable, as AMD's
+/// Vulkan backend makes its samplers. The shading change pass reads the pyramid's levels 1 and 2
+/// through it, which a sampler's default `maxLod` of 0 clamps to level 0: the change then reached
+/// only the pixels it was found in, and the history just round a light that changed was kept.
+fn sampler_info() -> vk::SamplerCreateInfo<'static> {
+    let clamp = vk::SamplerAddressMode::CLAMP_TO_EDGE;
+    vk::SamplerCreateInfo::default()
+        .mag_filter(vk::Filter::LINEAR)
+        .min_filter(vk::Filter::LINEAR)
+        .mipmap_mode(vk::SamplerMipmapMode::NEAREST)
+        .address_mode_u(clamp)
+        .address_mode_v(clamp)
+        .address_mode_w(clamp)
+        .min_lod(0.0)
+        .max_lod(vk::LOD_CLAMP_NONE)
+}
+
 /// The least a picture is drawn at, across and down: the shading change pyramid has three levels
 /// of the half size picture, which a smaller one has no room for (an image has at most as many
 /// levels as its larger side has bits).
@@ -244,15 +261,7 @@ impl Passes {
 
     fn make(&mut self, gpu: &Gpu) -> Result<(), String> {
         let d = &gpu.device;
-        let clamp = vk::SamplerAddressMode::CLAMP_TO_EDGE;
-        let sampler = vk::SamplerCreateInfo::default()
-            .mag_filter(vk::Filter::LINEAR)
-            .min_filter(vk::Filter::LINEAR)
-            .mipmap_mode(vk::SamplerMipmapMode::NEAREST)
-            .address_mode_u(clamp)
-            .address_mode_v(clamp)
-            .address_mode_w(clamp);
-        self.sampler = unsafe { d.create_sampler(&sampler, None) }.map_err(|e| format!("create the FSR sampler: {e}"))?;
+        self.sampler = unsafe { d.create_sampler(&sampler_info(), None) }.map_err(|e| format!("create the FSR sampler: {e}"))?;
         let compute = vk::ShaderStageFlags::COMPUTE;
         for spec in &PASSES {
             let bindings: Vec<_> = spec
@@ -596,6 +605,16 @@ mod tests {
             assert!(count(vk::DescriptorType::STORAGE_BUFFER) <= 4, "{name}: storage buffers");
             assert!(spec.bindings.len() <= 32, "{name}: push descriptors");
         }
+    }
+
+    /// The shading change pass samples the pyramid's levels 0 to 2 (`textureSampleLevel` in
+    /// `shading_change`), so the sampler must not clamp the level below 2.
+    #[test]
+    fn the_sampler_reaches_every_level_of_the_shading_pyramid() {
+        let info = sampler_info();
+        let levels = IMAGE_KINDS[SPD].2;
+        assert!(info.min_lod == 0.0 && info.max_lod >= (levels - 1) as f32, "levels {} to {}", info.min_lod, info.max_lod);
+        assert_eq!(info.mipmap_mode, vk::SamplerMipmapMode::NEAREST);
     }
 
     #[test]

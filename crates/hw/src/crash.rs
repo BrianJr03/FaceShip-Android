@@ -459,6 +459,135 @@ fn describe(kind: &Kind, mem: Option<Mem>) -> String {
     }
 }
 
+/// The host code a fault happened in, where it was one.
+fn fault_address(kind: &Kind) -> Option<usize> {
+    match *kind {
+        Kind::Fault { at, .. } => Some(at),
+        #[cfg(unix)]
+        Kind::Signal { at, .. } => Some(at),
+        _ => None,
+    }
+}
+
+/// The program file that holds the host code at `at` (the game's own, a driver's, a library's),
+/// by its name alone (a full path can name the player), and how far into it the code is: on
+/// Windows from where the file was loaded, elsewhere into the file. A crash in a graphics
+/// driver, an upscaler's library or a program another one put into the game's (an overlay) is
+/// known by it: the address alone changes from run to run. Asked of the system as the report is
+/// written, on the reporting thread, by ways that take no lock the failing thread could hold.
+fn place_of(at: usize) -> Option<(String, usize)> {
+    place::of(at)
+}
+
+/// What the report says of a fault's place.
+fn place_text((file, offset): &(String, usize)) -> String {
+    // (On Linux a program file replaced while it runs, by an update, is named with " (deleted)"
+    // after it, which the mappings' names are not.)
+    let own = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.file_name().map(|n| n.to_string_lossy().trim_end_matches(" (deleted)").eq_ignore_ascii_case(file)))
+        .unwrap_or(false);
+    let whose = if own { "the game's own program" } else { "not the game's own program: a driver's, a library's or another program's" };
+    format!("in {file}, {offset:#x} into it ({whose})")
+}
+
+#[cfg(windows)]
+mod place {
+    use core::ffi::c_void;
+
+    /// `MEMORY_BASIC_INFORMATION` (x64).
+    #[repr(C)]
+    struct MemoryBasicInformation {
+        base: usize,
+        allocation_base: usize,
+        allocation_protect: u32,
+        partition_id: u16,
+        region_size: usize,
+        state: u32,
+        protect: u32,
+        kind: u32,
+    }
+
+    /// `MEM_IMAGE`: a program file's mapping.
+    const MEM_IMAGE: u32 = 0x100_0000;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn VirtualQuery(address: *const c_void, info: *mut MemoryBasicInformation, length: usize) -> usize;
+        fn GetCurrentProcess() -> *mut c_void;
+        fn K32GetMappedFileNameW(process: *mut c_void, address: *const c_void, name: *mut u16, size: u32) -> u32;
+    }
+
+    /// The mapping's own name (not the loader's list of modules, whose lock the failing thread
+    /// may hold, a fault in a library's start being one).
+    pub fn of(at: usize) -> Option<(String, usize)> {
+        // SAFETY: plain queries of this process's memory, into buffers of the sizes given.
+        let mut info: MemoryBasicInformation = unsafe { core::mem::zeroed() };
+        let got = unsafe { VirtualQuery(at as *const c_void, &mut info, core::mem::size_of::<MemoryBasicInformation>()) };
+        if got == 0 || info.kind != MEM_IMAGE || info.allocation_base == 0 || at < info.allocation_base {
+            return None;
+        }
+        let mut name = [0u16; 1024];
+        let len = unsafe { K32GetMappedFileNameW(GetCurrentProcess(), at as *const c_void, name.as_mut_ptr(), name.len() as u32) };
+        if len == 0 {
+            return None;
+        }
+        let path = String::from_utf16_lossy(&name[..(len as usize).min(name.len())]);
+        let file = path.rsplit(['\\', '/']).next().filter(|f| !f.is_empty())?;
+        Some((file.to_string(), at - info.allocation_base))
+    }
+}
+
+/// From the process's own list of its mappings (`/proc/self/maps`), which takes no lock.
+#[cfg(target_os = "linux")]
+mod place {
+    pub fn of(at: usize) -> Option<(String, usize)> {
+        // (Read as bytes: one name that is not UTF-8 does not hide the others.)
+        let maps = std::fs::read("/proc/self/maps").ok()?;
+        maps.split(|&b| b == b'\n').find_map(|line| in_line(&String::from_utf8_lossy(line), at))
+    }
+
+    /// `start-end perms offset device inode path`: the file and the place in it, where `at` is
+    /// in this mapping of a file.
+    pub(super) fn in_line(line: &str, at: usize) -> Option<(String, usize)> {
+        let mut parts = line.split_whitespace();
+        let (start, end) = parts.next()?.split_once('-')?;
+        let (start, end) = (usize::from_str_radix(start, 16).ok()?, usize::from_str_radix(end, 16).ok()?);
+        if !(start..end).contains(&at) {
+            return None;
+        }
+        let offset = usize::from_str_radix(parts.nth(1)?, 16).ok()?;
+        // The path is the rest of the line (it may have spaces), from its first slash.
+        let path = line.find('/').map(|i| &line[i..])?;
+        let path = path.strip_suffix(" (deleted)").unwrap_or(path);
+        let file = path.rsplit('/').next().filter(|f| !f.is_empty())?;
+        Some((file.to_string(), at - start + offset))
+    }
+}
+
+/// From the dynamic loader (on the reporting thread: a Mac's fault arrives as a signal, whose
+/// handler asks nothing of it).
+#[cfg(target_os = "macos")]
+mod place {
+    pub fn of(at: usize) -> Option<(String, usize)> {
+        // SAFETY: `dladdr` fills the structure given; its names live as long as the library.
+        let mut info: libc::Dl_info = unsafe { core::mem::zeroed() };
+        if unsafe { libc::dladdr(at as *const libc::c_void, &mut info) } == 0 || info.dli_fname.is_null() || info.dli_fbase.is_null() {
+            return None;
+        }
+        let path = unsafe { std::ffi::CStr::from_ptr(info.dli_fname) }.to_string_lossy();
+        let file = path.rsplit('/').next().filter(|f| !f.is_empty())?;
+        Some((file.to_string(), at.checked_sub(info.dli_fbase as usize)?))
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+mod place {
+    pub fn of(_at: usize) -> Option<(String, usize)> {
+        None
+    }
+}
+
 /// The whole report as text, with the home folder hidden in each of its forms `homes` (see
 /// [`hide_home`]).
 #[allow(clippy::too_many_arguments)]
@@ -473,6 +602,9 @@ fn compose(config: &Config, mem: Option<Mem>, crash: &Crash, when: &str, log: &[
     let _ = writeln!(out);
     let _ = writeln!(out, "What happened");
     let _ = writeln!(out, "  {}", describe(&crash.kind, mem));
+    if let Some(place) = fault_address(&crash.kind).and_then(place_of) {
+        let _ = writeln!(out, "  {}", place_text(&place));
+    }
     let _ = writeln!(out, "  on the thread \"{}\"", crash.thread);
     let _ = writeln!(out);
     if !notes.is_empty() {
@@ -1313,6 +1445,38 @@ mod tests {
         let inside = mem.bytes(0x8000_0000, 1).unwrap().as_ptr() as usize + 0x0400_0000;
         let read = Kind::Fault { code: 0xC000_0005, at: 0x10, access: Some((false, inside)) };
         assert_eq!(describe(&read, Some(mem)), "access violation (0xc0000005) in host code at 0x10, reading guest physical address 0x04000000, outside the console's memory");
+    }
+
+    #[test]
+    fn a_faults_place_is_named_by_its_program_file() {
+        // Code of this test program: found, in its own file.
+        let here = a_faults_place_is_named_by_its_program_file as fn() as usize;
+        let (file, offset) = place_of(here).expect("this program's own code has a place");
+        let exe = std::env::current_exe().unwrap();
+        assert!(exe.file_name().unwrap().to_string_lossy().eq_ignore_ascii_case(&file), "{file}");
+        assert!(offset > 0 && offset < here, "{offset:#x}");
+        assert!(place_text(&(file.clone(), offset)).contains("the game's own program"));
+        assert!(place_text(&("nvoglv64.dll".into(), 0x5080c1)).starts_with("in nvoglv64.dll, 0x5080c1 into it (not the game's own program"));
+        // Memory that holds no program file has none.
+        let heap = Box::new(0u64);
+        assert_eq!(place_of(&*heap as *const u64 as usize), None);
+        assert_eq!(place_of(0), None);
+        // A report of a fault says it.
+        let crash = Crash { kind: Kind::Fault { code: 0xC000_0005, at: here, access: Some((false, 0)) }, thread: "main".into(), cpu: None };
+        let text = compose(&config(Path::new("x")), None, &crash, "now", &[], "none", &[], &[]);
+        assert!(text.contains(&format!("  in {file}, ")), "{text}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_line_of_the_mappings_gives_the_file_and_the_place_in_it() {
+        let line = "7f12a0000000-7f12a0200000 r-xp 00011000 08:01 1234   /usr/lib/x86_64-linux-gnu/libvulkan_radeon.so";
+        assert_eq!(place::in_line(line, 0x7f12_a000_1000), Some(("libvulkan_radeon.so".into(), 0x12000)));
+        assert_eq!(place::in_line(line, 0x7f12_a020_0000), None);
+        assert_eq!(place::in_line("7f12a0000000-7f12a0200000 rw-p 00000000 00:00 0   [heap]", 0x7f12_a000_1000), None);
+        assert_eq!(place::in_line("7f12a0000000-7f12a0200000 rw-p 00000000 00:00 0", 0x7f12_a000_1000), None);
+        let spaced = "7f12a0000000-7f12a0200000 r-xp 00000000 08:01 99   /home/a b/My Games/sb4-game (deleted)";
+        assert_eq!(place::in_line(spaced, 0x7f12_a000_0010), Some(("sb4-game".into(), 0x10)));
     }
 
     #[test]

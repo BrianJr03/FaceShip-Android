@@ -428,6 +428,11 @@ pub struct GameSettings {
     /// Folder holding an already extracted disc (`sys/main.dol` and `files/`).
     #[serde(skip_serializing_if = "is_none")]
     pub extracted_dir: Option<PathBuf>,
+    /// The game program the launcher starts, where it is not where the launcher looks for it
+    /// (beside itself, or in its checkout's `game/target`): a launcher run in a sandbox that sees
+    /// its own folder elsewhere, for one (issue 31). The game's saves are kept beside it.
+    #[serde(skip_serializing_if = "is_none")]
+    pub game_program: Option<PathBuf>,
     /// The mods turned on: folders in [`Settings::mods_dir`], each laid out as an SD card for
     /// Riivolution (`riivolution/*.xml` and its files), the first winning where two replace
     /// the same file.
@@ -848,15 +853,27 @@ impl DisplaySettings {
 // Graphics
 // ---------------------------------------------------------------------------------------------
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FramerateCap {
-    #[default]
+    /// The default on Windows and on a Mac (see [`FramerateCap::default`]).
     Uncapped,
-    /// Cap at the monitor's refresh rate.
+    /// Cap at the monitor's refresh rate. The default on Linux: pictures past the screen's rate
+    /// are never seen, and drawing them kept a handheld's graphics card (Radeon 890M, FSR from
+    /// 961x541 to 1080p at 120 Hz) busy all the time, its clock held down by its power limit,
+    /// for 320 pictures a second of which 120 showed; capped, half as busy and as smooth.
     Monitor,
     /// Cap at `framerate_custom`.
     Custom,
+}
+
+impl Default for FramerateCap {
+    /// The monitor's refresh rate on Linux, where it was measured (see [`FramerateCap::Monitor`]);
+    /// uncapped elsewhere, as it has been since the first release: there the cap is the player's
+    /// to set, and nothing measured asks for another default.
+    fn default() -> Self {
+        if cfg!(target_os = "linux") { Self::Monitor } else { Self::Uncapped }
+    }
 }
 
 impl FramerateCap {
@@ -1389,7 +1406,7 @@ pub struct GraphicsSettings {
 impl Default for GraphicsSettings {
     fn default() -> Self {
         Self {
-            framerate_cap: FramerateCap::Uncapped,
+            framerate_cap: FramerateCap::default(),
             framerate_custom: 144,
             vsync: Vsync::Off,
             internal_resolution: InternalResolution::Scale,
@@ -2956,7 +2973,7 @@ mod tests {
     #[test]
     fn defaults_match_the_plan() {
         let s = Settings::default();
-        assert_eq!(s.graphics.framerate_cap, FramerateCap::Uncapped);
+        assert_eq!(s.graphics.framerate_cap, if cfg!(target_os = "linux") { FramerateCap::Monitor } else { FramerateCap::Uncapped });
         assert!(s.graphics.frame_interpolation);
         assert!(s.graphics.hd_textures, "the HD texture pack is on by default");
         assert!(!s.graphics.texture_pack && s.graphics.texture_pack_folder.is_none(), "no pack of the player's own until they choose one");
@@ -3333,7 +3350,7 @@ mod tests {
         for needle in [
             "aspect_ratio = \"auto\"",
             "hud = \"centered_16_9\"",
-            "framerate_cap = \"uncapped\"",
+            if cfg!(target_os = "linux") { "framerate_cap = \"monitor\"" } else { "framerate_cap = \"uncapped\"" },
             "performance_overlay = \"off\"",
             "window_mode = \"borderless\"",
         ] {
@@ -3597,6 +3614,7 @@ mod tests {
     #[test]
     fn helpers_compute_limits_and_aspect() {
         let mut s = Settings::default();
+        s.graphics.framerate_cap = FramerateCap::Uncapped;
         assert_eq!(s.graphics.framerate_limit(144.0), None);
         s.graphics.framerate_cap = FramerateCap::Monitor;
         assert_eq!(s.graphics.framerate_limit(144.0), Some(144.0));

@@ -13,7 +13,8 @@
 //! in it: its super resolution, Ray Reconstruction (the path tracer's denoiser), and its frame
 //! generation with the Reflex and PC latency plugins that needs. The kit is fetched on the
 //! user's yes, and kept apart from the game: a separate, optional folder, never in the
-//! repository or linked into the game.
+//! repository or linked into the game. On Linux (x86-64) DLSS's kit is instead DLSS's own Linux
+//! programs, from NVIDIA's DLSS SDK, which the NVIDIA driver's NGX runs ([`DLSS_LINUX`]).
 //!
 //! Frame generation comes with the kits: AMD's FSR 3 with FidelityFX (its program replaces the
 //! game's swapchain while it is on), NVIDIA's with Streamline (its plugin hooks the swapchain's
@@ -206,13 +207,56 @@ fn fsr_linux_kit(pins: [(u64, &'static str); 2]) -> Option<Kit> {
     })
 }
 
+/// A file of NVIDIA's DLSS SDK at its tag v310.9.16, as GitHub serves it.
+macro_rules! dlss_sdk {
+    ($path:literal) => {
+        concat!("https://raw.githubusercontent.com/NVIDIA/DLSS/v310.9.16/", $path)
+    };
+}
+
+/// NVIDIA DLSS on Linux (x86-64). Streamline has no Linux release, so the game runs DLSS through
+/// NGX, which comes with NVIDIA's Linux driver (`libnvidia-ngx.so.1`) and loads these, DLSS's own
+/// Linux programs from NVIDIA's DLSS SDK: super resolution and Ray Reconstruction. There is no
+/// frame generation (NGX on Linux has it only for a program that presents its pictures itself).
+/// The files are pinned by the SDK's git blobs, as GitHub serves them.
+pub static DLSS_LINUX: Kit = Kit {
+    id: "dlss",
+    about: "NVIDIA DLSS SDK 310.9.16 for Linux (DLSS super resolution and Ray Reconstruction, run by the NVIDIA driver's NGX, Vulkan), NVIDIA's programs under the NVIDIA RTX SDKs licence",
+    source: Source::Files(&[
+        File {
+            name: sb4_hd::DLSS_LINUX_LIBRARY,
+            url: dlss_sdk!("lib/Linux_x86_64/rel/libnvidia-ngx-dlss.so.310.9.16"),
+            size: 59481944,
+            check: Check::GitBlob("c0d8c62499ba768b125243a975dd8bc861d46dee"),
+        },
+        File {
+            name: "libnvidia-ngx-dlssd.so.310.9.16",
+            url: dlss_sdk!("lib/Linux_x86_64/rel/libnvidia-ngx-dlssd.so.310.9.16"),
+            size: 48238232,
+            check: Check::GitBlob("67670efa30ef264066013468b8ebca73bc1c44e0"),
+        },
+        File {
+            name: "LICENSE.txt",
+            url: dlss_sdk!("LICENSE.txt"),
+            size: 26620,
+            check: Check::GitBlob("80756566d773cdac55179c5ae16c4495df7f73b5"),
+        },
+    ]),
+    used: true,
+};
+
 /// The kit `id` as this system takes it: on Windows each kit's own programs; on Linux FSR's
-/// upscaler built for it ([`fsr_linux`]) and no other; elsewhere none.
+/// upscaler built for it ([`fsr_linux`]) and on x86-64 DLSS's Linux programs ([`DLSS_LINUX`]),
+/// and no other; elsewhere none.
 pub fn for_this_system(id: &str) -> Option<&'static Kit> {
     if cfg!(windows) {
         find(id)
-    } else if cfg!(target_os = "linux") && id == "fsr" {
-        fsr_linux()
+    } else if cfg!(target_os = "linux") {
+        match id {
+            "fsr" => fsr_linux(),
+            "dlss" if cfg!(target_arch = "x86_64") => Some(&DLSS_LINUX),
+            _ => None,
+        }
     } else {
         None
     }
@@ -393,12 +437,15 @@ fn download(url: &str, to: &Path) -> Result<(), String> {
 
 /// What `sb4 kits` and `sb4-hd-pack kits` take.
 pub const COMMAND_USAGE: &str = "  kits [--dir <dir>] [--all | <kit>...] [--list]
-        Fetch the upscaler kits the game has bindings for (default folder: hd/kits), or with
-        --all every kit, or those named; each file is checked against its pin and kept only if
-        it matches. --list lists the kits and what each downloads";
+        Fetch the upscaler kits the game has bindings for on this system (default folder:
+        hd/kits), or with --all every kit this system takes, or those named; each file is
+        checked against its pin and kept only if it matches. --list lists the kits and what
+        each downloads";
 
 /// The `kits` command: fetches upscaler kits into `--dir` (default `hd/kits`), those the game
-/// uses, every one with `--all`, or those named; `--list` lists them.
+/// uses on this system, every one this system takes with `--all` (as [`for_this_system`] gives
+/// them: on Linux DLSS's is its Linux programs, never Windows' kit of the same name), or those
+/// named; `--list` lists them.
 pub fn command(args: &[String]) -> Result<(), String> {
     let mut dir = PathBuf::from("hd").join("kits");
     let (mut all, mut list, mut named) = (false, false, Vec::new());
@@ -408,22 +455,37 @@ pub fn command(args: &[String]) -> Result<(), String> {
             "--dir" => dir = PathBuf::from(rest.next().ok_or("--dir needs a folder")?),
             "--all" => all = true,
             "--list" => list = true,
-            id if !id.starts_with("--") => named.push(find(id).ok_or_else(|| format!("no kit named {id}"))?),
+            // (A kit as this system takes it where it has its own, as DLSS's on Linux.)
+            id if !id.starts_with("--") => named.push(for_this_system(id).or(find(id)).ok_or_else(|| format!("no kit named {id}"))?),
             other => return Err(format!("unknown argument {other}\n\n{COMMAND_USAGE}")),
         }
     }
+    let here = this_systems_kits();
     if list {
-        for kit in KITS {
+        for kit in &here {
             let used = if kit.used { "" } else { " (the game has no bindings for it yet)" };
             println!("{:<6} {}, {} to download{used}", kit.id, kit.about, kit.download_words());
         }
+        for kit in KITS.iter().filter(|k| !here.iter().any(|h| h.id == k.id)) {
+            println!("{:<6} {}, {} to download (not for this system: fetched only when named)", kit.id, kit.about, kit.download_words());
+        }
         return Ok(());
     }
-    let wanted: Vec<&Kit> = if !named.is_empty() { named } else { KITS.iter().filter(|k| all || k.used).collect() };
+    let wanted: Vec<&Kit> = if !named.is_empty() { named } else { here.iter().copied().filter(|k| all || k.used).collect() };
     for kit in KITS.iter().filter(|k| !wanted.iter().any(|w| w.id == k.id)) {
-        eprintln!("[kits] {} not fetched{}", kit.id, if kit.used { "" } else { ": the game has no bindings for it yet" });
+        let why = match here.iter().find(|h| h.id == kit.id) {
+            None => ": not for this system",
+            Some(h) if !h.used => ": the game has no bindings for it yet",
+            Some(_) => "",
+        };
+        eprintln!("[kits] {} not fetched{why}", kit.id);
     }
     fetch(&wanted, &dir)
+}
+
+/// The kits this system takes, one for each of [`KITS`]' that it has ([`for_this_system`]).
+fn this_systems_kits() -> Vec<&'static Kit> {
+    KITS.iter().filter_map(|k| for_this_system(k.id)).collect()
 }
 
 /// Fetches each of `kits` into `dir`, whichever failed before it; fails with the names of those
@@ -502,7 +564,7 @@ mod tests {
     /// What the launcher says of the DLSS kit's size is what the table downloads.
     #[test]
     fn the_size_the_launcher_names_is_the_kits() {
-        assert_eq!(find("dlss").unwrap().download_words(), sb4_hd::choices::DLSS_DOWNLOAD);
+        assert_eq!(for_this_system("dlss").or(find("dlss")).unwrap().download_words(), sb4_hd::choices::DLSS_DOWNLOAD);
         assert_eq!(find("xess").unwrap().download_words(), "77 MB");
         assert_eq!(find("fsr").unwrap().download_words(), "73 MB");
     }
@@ -519,13 +581,28 @@ mod tests {
         assert!(files.iter().all(|f| f.url.starts_with("https://")));
         assert_eq!(kit.id, "fsr");
         if !cfg!(windows) {
-            assert!(for_this_system("xess").is_none() && for_this_system("dlss").is_none());
+            assert!(for_this_system("xess").is_none());
+            // DLSS's own Linux programs, on x86-64 Linux alone.
+            let linux = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+            assert_eq!(for_this_system("dlss").is_some_and(|k| std::ptr::eq(k, &DLSS_LINUX)), linux);
         }
+    }
+
+    /// DLSS on Linux: its two programs, the first the one the game looks for, and NVIDIA's licence,
+    /// from the SDK's tag.
+    #[test]
+    fn dlss_for_linux_is_the_sdks_two_programs_and_its_licence() {
+        let Source::Files(files) = DLSS_LINUX.source else { panic!("files") };
+        let names: Vec<&str> = files.iter().map(|f| f.name).collect();
+        assert_eq!(names, [sb4_hd::DLSS_LINUX_LIBRARY, "libnvidia-ngx-dlssd.so.310.9.16", "LICENSE.txt"]);
+        assert!(files.iter().all(|f| f.url.starts_with("https://raw.githubusercontent.com/NVIDIA/DLSS/v310.9.16/") && f.url.ends_with(f.name)));
+        assert!(files.iter().all(|f| matches!(f.check, Check::GitBlob(_))));
+        assert_eq!(DLSS_LINUX.download_words(), "108 MB");
     }
 
     #[test]
     fn every_kit_is_pinned_and_fetched_over_https() {
-        for kit in KITS {
+        for kit in KITS.iter().chain([&DLSS_LINUX]) {
             let files: Vec<&File> = match &kit.source {
                 Source::Files(files) => files.iter().collect(),
                 Source::Archive { archive, .. } => vec![archive],
@@ -693,6 +770,23 @@ mod tests {
         assert_eq!(error, "could not fetch test-gone");
         assert!(sb4_hd::kit_fetched(&kits, "test-good") && !sb4_hd::kit_fetched(&kits, "test-gone"));
         let _ = std::fs::remove_dir_all(&kits);
+    }
+
+    /// What `sb4 kits` fetches by itself and lists first is this system's: on Linux never
+    /// Windows' DLSS kit, which has the same name as DLSS's Linux programs.
+    #[test]
+    fn the_kits_command_takes_this_systems_kits() {
+        let here = this_systems_kits();
+        assert!(here.iter().all(|k| for_this_system(k.id).is_some_and(|own| std::ptr::eq(own, *k))));
+        let dlss = here.iter().find(|k| k.id == "dlss");
+        if cfg!(windows) {
+            assert_eq!(here.len(), KITS.len());
+        } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            assert!(dlss.is_some_and(|k| std::ptr::eq(*k, &DLSS_LINUX)));
+            assert!(!here.iter().any(|k| k.id == "xess"));
+        } else {
+            assert!(dlss.is_none());
+        }
     }
 
     #[test]

@@ -33,6 +33,7 @@ mod sdl;
 mod setup;
 mod steam;
 mod toolchain;
+mod watch;
 
 type AnyResult<T> = Result<T, Box<dyn Error>>;
 
@@ -129,6 +130,14 @@ USAGE:
                                                   the Vulkan loader where Homebrew has it, and the
                                                   ship from the game's files as the icon (default
                                                   folder: extracted); signed ad hoc
+  sb4 watch [--log <file>] [--match <text>]... -- <game program> [its options]
+                                                  Run the game with all it prints in the log
+                                                  (default: watch.log) and say only the log's failure
+                                                  lines and each --match text, STALLED when no new
+                                                  frame has come for 60 s outside a pause (with every
+                                                  thread's stack, by gdb, on Linux), BLACK when the
+                                                  picture has been black for 2 minutes, and how the
+                                                  game ended
   sb4 kits [--dir <dir>] [--all | <kit>...] [--list]
                                                   Fetch the upscaler kits alone (default folder:
                                                   hd/kits); --list lists them and their sizes
@@ -272,6 +281,7 @@ fn main() -> ExitCode {
     if raw.first().map(String::as_str) == Some("zig-wrap") {
         return ExitCode::from(toolchain::wrap(&raw[1..]).clamp(0, 255) as u8);
     }
+    setup::take_appimage_env();
     #[cfg(all(windows, feature = "gui"))]
     if !raw.is_empty() {
         use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_DISK, FILE_TYPE_PIPE, GetFileType};
@@ -361,6 +371,9 @@ fn run(raw: &[String]) -> AnyResult<()> {
     };
     if command == "kits" {
         return Ok(sb4_kits::command(&raw[1..])?);
+    }
+    if command == "watch" {
+        return Ok(watch::command(&raw[1..])?);
     }
     let args = parse_args(&raw[1..])?;
     let pos = |i: usize, what: &str| -> AnyResult<&str> {
