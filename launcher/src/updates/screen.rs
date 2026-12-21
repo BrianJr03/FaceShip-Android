@@ -62,19 +62,20 @@ impl State {
     fn updates_menu(&self) -> (Vec<Act>, Vec<MenuItem<'static>>) {
         let u = &self.updates;
         let can = u.can_update();
-        let mut entries: Vec<(Act, MenuItem<'static>)> = vec![(Act::Check, MenuItem::new("Check Now").enabled(can && !u.busy() && !matches!(u.status, Status::Interrupted(_) | Status::Done(_))))];
+        let broken_off = u.broken_off().is_some();
+        let mut entries: Vec<(Act, MenuItem<'static>)> = vec![(Act::Check, MenuItem::new("Check Now").enabled(can && !u.busy() && !broken_off && !matches!(u.status, Status::Done(_))))];
         entries.push(match &u.status {
             Status::Done(_) => (Act::Restart, MenuItem::new("Restart the Launcher")),
-            Status::Interrupted(_) => (Act::Install, MenuItem::new("Continue Update").enabled(can && !u.busy())),
+            _ if broken_off => (Act::Install, MenuItem::new("Continue Update").enabled(can && !u.busy())),
             _ => (Act::Install, MenuItem::new("Update Now").enabled(can && !u.busy() && u.available())),
         });
-        if matches!(u.status, Status::Interrupted(_)) {
+        if broken_off {
             entries.push((Act::Undo, MenuItem::new("Go Back").enabled(can && !u.busy())));
         }
         // The game's program is of another version than the files: the same button as the update's.
         // (Not while an update is broken off or waits for its restart: it builds the game too, and the
         // menu has a line more then already.)
-        let changing = self.version_mismatch().is_some() && !matches!(u.status, Status::Interrupted(_) | Status::Done(_));
+        let changing = self.version_mismatch().is_some() && !broken_off && !matches!(u.status, Status::Done(_));
         if changing {
             entries.push((Act::Version, MenuItem::new("Change Version").enabled(!u.busy())));
         }
@@ -83,12 +84,12 @@ impl State {
         entries.push((Act::InstallByItself, MenuItem::new("Install by Itself").value(on_off(settings.install_by_itself))));
         entries.push((Act::Follow, MenuItem::new("Follow").value(settings.follow.label())));
         // What an update builds and fetches. Not while one runs: it has begun with what was chosen.
-        let wanted = u.wanted();
+        let wanted = u.wanted_shown();
         let choosable = can && !u.updating();
         entries.push((Act::HdPack, MenuItem::new("HD Texture Pack").value(on_off(wanted.hd)).enabled(choosable)));
         // The pack itself, from a checkout and from a copy the setup program made. (Not while an
         // update is broken off, or the game's version is to be changed: the menu has a line more then.)
-        if let Some(value) = self.hd_menu_value().filter(|_| !matches!(u.status, Status::Interrupted(_)) && !changing) {
+        if let Some(value) = self.hd_menu_value().filter(|_| !broken_off && !changing) {
             entries.push((Act::Pack, MenuItem::new("HD Pack").value(value)));
         }
         entries.push((Act::Dlss, MenuItem::new("NVIDIA DLSS").value(on_off(wanted.dlss)).enabled(choosable)));
@@ -249,7 +250,7 @@ impl State {
         if u.can_update() {
             rows.space(8.0);
             rows.heading(ui, cx, "What an update builds");
-            let wanted = u.wanted();
+            let wanted = u.wanted_shown();
             pair(ui, cx, rows, "HD texture pack", on_off(wanted.hd), color::TEXT);
             let hd = if wanted.hd {
                 format!("An update makes the HD texture pack too, or finishes it: {HD_TIME}.")
@@ -529,21 +530,23 @@ impl State {
         let s = cx.s;
         // What it asked about has ended while it was up: nothing to ask about now, and the
         // launcher stays open, as it was when the question was not answered.
-        if self.updates.ask_quit && !self.updates.building() && self.extraction.is_none() {
+        if self.updates.ask_quit && !self.updates.building() && self.extraction.is_none() && !self.mods.is_installing() {
             self.updates.ask_quit = false;
             self.updates.quit_leave = false;
             self.want_quit = false;
         }
         if self.updates.ask_quit {
-            // The same question for an extraction, when no update is running.
+            // The same question for an extraction or a mod's install, when no update is running.
             let updating = self.updates.updating();
             let changing = self.updates.change.running();
             let (title, staying) = if updating {
                 ("Close during an update?", "Keep Updating")
             } else if changing {
                 ("Close while the game is built?", "Keep Building")
-            } else {
+            } else if self.extraction.is_some() {
                 ("Close during an extraction?", "Keep Extracting")
+            } else {
+                ("Close during an install?", "Keep Installing")
             };
             let lines = if updating {
                 [
@@ -561,11 +564,19 @@ impl State {
                     String::new(),
                     String::new(),
                 ]
-            } else {
+            } else if self.extraction.is_some() {
                 [
                     "The game is being extracted from your disc image.".to_string(),
                     "If you close the launcher now it stops, and what it".to_string(),
                     "extracted so far is cleared away.".to_string(),
+                    String::new(),
+                    String::new(),
+                ]
+            } else {
+                [
+                    "A mod is being installed.".to_string(),
+                    "If you close the launcher now it stops, and what was".to_string(),
+                    "downloaded so far is cleared away.".to_string(),
                     String::new(),
                     String::new(),
                 ]
@@ -600,6 +611,7 @@ impl State {
                 if let Some(job) = self.extraction.take() {
                     let _ = job.stop_and_wait(std::time::Duration::from_secs(10));
                 }
+                self.stop_install_and_wait(std::time::Duration::from_secs(5));
             }
         }
         self.draw_change_question(ctx, cx);

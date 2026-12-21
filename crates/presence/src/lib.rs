@@ -315,7 +315,9 @@ impl Worker {
                 let mut shared = self.inner.shared.lock().unwrap_or_else(|e| e.into_inner());
                 shared.changed = shared.wanted != wanted;
             } else if changed && told.as_ref() == Some(&wanted) {
-                self.inner.shared.lock().unwrap_or_else(|e| e.into_inner()).changed = false;
+                // (Unless something else was asked for since it was looked at.)
+                let mut shared = self.inner.shared.lock().unwrap_or_else(|e| e.into_inner());
+                shared.changed = shared.wanted != wanted;
             }
             // Replies, pings and a close, until nothing more is waiting.
             loop {

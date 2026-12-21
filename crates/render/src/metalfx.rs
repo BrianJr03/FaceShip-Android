@@ -251,7 +251,14 @@ impl Scaler {
 
     /// Encodes `job` into a Metal command buffer on the game's queue that waits for the shared
     /// semaphore to reach `wait`, and signals `signal` when MetalFX is done, and commits it.
+    ///
+    /// In a pool of its own: Metal hands out its command buffer (and what MetalFX makes for it)
+    /// to be let go of with the pool round it, which outside is the window system's.
     pub fn encode(&mut self, metal: &Metal, d: &ash::Device, job: &Job, wait: u64, signal: u64) -> Result<(), String> {
+        objc2::rc::autoreleasepool(|_| self.encode_job(metal, d, job, wait, signal))
+    }
+
+    fn encode_job(&mut self, metal: &Metal, d: &ash::Device, job: &Job, wait: u64, signal: u64) -> Result<(), String> {
         let images = job.images;
         let [color, depth, motion, reactive, output] =
             [images.color, images.depth, images.motion, images.reactive, images.output].map(|image| self.texture(metal, d, image));

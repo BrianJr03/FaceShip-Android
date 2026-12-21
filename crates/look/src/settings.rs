@@ -689,6 +689,17 @@ fn capture_fast_forward(
 }
 
 /// How wide a [`message_box`] is on `screen`.
+/// Whether the player misses `action` on a device it has no input on (`unbound` says which have
+/// none there): not the 1 and 2 buttons, which do nothing with one player, nor − beside a +,
+/// which pauses the game as well.
+fn needs_an_input(action: Action, unbound: &dyn Fn(Action) -> bool) -> bool {
+    match action {
+        Action::One | Action::Two => false,
+        Action::Minus => unbound(Action::Plus),
+        _ => true,
+    }
+}
+
 fn message_width(cx: &Cx, screen: Rect) -> f32 {
     (screen.width() * 0.62).clamp(420.0 * cx.s, 820.0 * cx.s)
 }
@@ -983,7 +994,7 @@ impl Pages<'_> {
     /// A drop-down list: draws the closed field, opens the list on click (or A), steps through
     /// it with Left and Right, and returns the index picked.
     #[allow(clippy::too_many_arguments)]
-    fn dropdown(
+    pub(crate) fn dropdown(
         &mut self,
         ui: &Ui,
         cx: &Cx,
@@ -1076,20 +1087,8 @@ impl Pages<'_> {
     // Display
     // -----------------------------------------------------------------------------------------
 
-    pub fn display(&mut self, ui: &Ui, cx: &Cx, rows: &mut Rows, host: &Host) {
-        let s = cx.s;
-        // The preview sits to the right of the controls when there is room.
-        let full_right = rows.right;
-        let wide = rows.width() > 900.0 * s;
-        let preview_width = (rows.width() * 0.34).min(400.0 * s);
-        if wide {
-            rows.right = full_right - preview_width - 26.0 * s;
-        }
-        rows.label_share = 0.34;
-        let fitted = rows.fitted;
-        rows.fit_width(fitted);
-        let top = rows.y;
-
+    /// The window: its mode, the monitor it is on, and its size or the monitor's mode.
+    fn window_rows(&mut self, ui: &Ui, cx: &Cx, rows: &mut Rows, host: &Host) {
         rows.heading(ui, cx, "Screen");
         let modes = &WindowMode::ALL;
         let labels: Vec<&str> = modes.iter().map(|m| m.label()).collect();
@@ -1158,6 +1157,25 @@ impl Pages<'_> {
                     rows.note(ui, cx, &format!("The window covers the whole monitor: {} x {}.", desktop.0, desktop.1), color::FAINT);
                 }
             }
+        }
+    }
+
+    pub fn display(&mut self, ui: &Ui, cx: &Cx, rows: &mut Rows, host: &Host) {
+        let s = cx.s;
+        // The preview sits to the right of the controls when there is room.
+        let full_right = rows.right;
+        let wide = rows.width() > 900.0 * s;
+        let preview_width = (rows.width() * 0.34).min(400.0 * s);
+        if wide {
+            rows.right = full_right - preview_width - 26.0 * s;
+        }
+        rows.label_share = 0.34;
+        let fitted = rows.fitted;
+        rows.fit_width(fitted);
+        let top = rows.y;
+
+        if OWN_WINDOW {
+            self.window_rows(ui, cx, rows, host);
         }
 
         rows.space(4.0);
@@ -1520,8 +1538,9 @@ impl Pages<'_> {
         let title = Rect::from_min_size(rect.min, vec2(rect.width(), 34.0 * s));
         widgets::heading(ui, cx, title, "Preview");
 
-        let screen_aspect = display.width as f32 / display.height.max(1) as f32;
-        let picture_aspect = display.aspect(display.width, display.height);
+        let (width, height) = output_size(display, host.monitors);
+        let screen_aspect = width as f32 / height.max(1) as f32;
+        let picture_aspect = display.aspect(width, height);
         let area = Rect::from_min_max(
             pos2(rect.left(), title.bottom() + 14.0 * s),
             pos2(rect.right(), rect.bottom() - 58.0 * s),
@@ -1605,7 +1624,7 @@ impl Pages<'_> {
         let lines = [
             format!(
                 "{} x {} screen, {:.2}:1 picture{space}{shape}",
-                display.width, display.height, picture_aspect
+                width, height, picture_aspect
             ),
             match display.hud {
                 HudPlacement::Centered16x9 => "HUD stays inside the centre 16:9 area".to_string(),
@@ -2304,7 +2323,7 @@ impl Pages<'_> {
         rows.note(
             ui,
             cx,
-            "PlayStation and Switch pads. The pointer follows the gamepad while it points; clicking the right stick brings it back to the middle. Tilting steers the Star Ball and Fluzzard, level as the gamepad is held when each starts. In a headset, turning the right controller steers them the same way.",
+            "PlayStation, Switch and Steam Controller pads. The pointer follows the gamepad while it points; clicking the right stick brings it back to the middle. Tilting steers the Star Ball and Fluzzard, level as the gamepad is held when each starts. In a headset, turning the right controller steers them the same way.",
             color::DIM,
         );
 
@@ -2439,12 +2458,10 @@ impl Pages<'_> {
             }
         }
 
-        // An action nothing does is said so, not left to be found out in the game. (The 1 and
-        // 2 buttons do nothing with one player, and may stay unbound.)
+        // An action nothing does is said so, not left to be found out in the game.
         let input = &self.settings.input;
-        let needed = |a: &Action| !matches!(a, Action::One | Action::Two);
         let missing = |unbound: &dyn Fn(Action) -> bool| -> Vec<&'static str> {
-            Action::ALL.iter().filter(|a| needed(a) && unbound(**a)).map(|a| a.does()).collect()
+            Action::ALL.iter().filter(|a| needs_an_input(**a, unbound) && unbound(**a)).map(|a| a.does()).collect()
         };
         for (device, names) in [
             ("keyboard and mouse", missing(&|a| input.keyboard.shown(a).is_none())),
@@ -2819,7 +2836,10 @@ fn screen_says(screen: Option<crate::hdr::Screen>) -> String {
         };
     }
     let Some(screen) = screen else {
-        return "Windows did not say what this screen can show.".into();
+        return match cfg!(windows) {
+            true => "Windows did not say what this screen can show.".into(),
+            false => "Linux does not say what this screen can show.".into(),
+        };
     };
     format!(
         "Windows says: brightest {}, over the whole screen {}, its own windows' white {}.",
@@ -2926,6 +2946,8 @@ pub fn draw_calibration(ctx: &egui::Context, cx: &Cx, below: Rect, display: &mut
                 hdr_sliders(ui, cx, &mut rows, "calibration", display, screen, true, [false, true, false, false, false]);
                 match over_the_peak(display, screen) {
                     Some(over) => rows.note(ui, cx, over, color::WARN),
+                    // (No box of the system's own white where it does not say what that is.)
+                    None if screen.and_then(|s| s.sdr_white).is_none() => rows.note(ui, cx, "How bright the HUD, menus and text are: the box. With the midpoint automatic, the world's white follows it.", color::DIM),
                     None if cfg!(target_os = "macos") => rows.note(ui, cx, "How bright the HUD, menus and text are: the left box. Automatic is as bright as macOS shows its own windows (the right box). With the midpoint automatic, the world's white follows it.", color::DIM),
                     None => rows.note(ui, cx, "How bright the HUD, menus and text are: the left box. Automatic is as bright as Windows shows its own windows (the right box). With the midpoint automatic, the world's white follows it.", color::DIM),
                 }
@@ -3109,6 +3131,14 @@ pub struct VrHost<'a> {
     pub mode_note: Option<&'a str>,
 }
 
+/// Whether the game's window is the player's to shape: not on Android, where the app fills the
+/// screen it is on.
+const OWN_WINDOW: bool = !cfg!(target_os = "android");
+
+/// Whether the game can start itself again: not on Android, where the app starts it, once in the
+/// life of its process.
+const CAN_RESTART: bool = !cfg!(target_os = "android");
+
 /// Where `tab` is in the menu of `tabs`: over the game, Resume comes before the pages.
 pub fn menu_place(tabs: &[Tab], tab: Tab, in_game: bool) -> Option<usize> {
     tabs.iter().position(|t| *t == tab).map(|at| at + usize::from(in_game))
@@ -3156,7 +3186,9 @@ pub fn settings_screen(
     }
     items.extend(tabs.iter().map(|t| MenuItem::new(t.label()).current(*t == *screen.tab)));
     if screen.in_game {
-        items.push(MenuItem::new("Restart Game"));
+        if CAN_RESTART {
+            items.push(MenuItem::new("Restart Game"));
+        }
         items.push(MenuItem::new("Quit Game"));
     } else {
         items.push(MenuItem::new("Back").back());
@@ -3207,7 +3239,7 @@ pub fn settings_screen(
                 }
             }
             None if !screen.in_game || i == 0 => return Some(Leave::Back),
-            None if i == restart => return Some(Leave::Restart),
+            None if CAN_RESTART && i == restart => return Some(Leave::Restart),
             None => return Some(Leave::Quit),
         },
         None => {}
@@ -3273,6 +3305,21 @@ pub fn settings_screen(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_minus_is_missed_only_where_nothing_pauses() {
+        let input = sb4_settings::InputSettings::default();
+        let missed = |input: &sb4_settings::InputSettings| -> Vec<Action> {
+            let unbound = |a: Action| input.gamepad.shown(a).is_none();
+            Action::ALL.iter().copied().filter(|&a| needs_an_input(a, &unbound) && unbound(a)).collect()
+        };
+        assert_eq!(missed(&input), [], "nothing is missing from the layout FaceShip comes with");
+        let mut input = input;
+        input.gamepad.set(Action::Plus, None);
+        assert_eq!(missed(&input).len(), 2, "+ and - then");
+        input.gamepad.set(Action::Minus, Some(sb4_settings::GamepadBind::Button(sb4_settings::PadButton::Select)));
+        assert_eq!(missed(&input), [Action::Plus]);
+    }
 
     /// FSR is offered wherever the card runs it, so it can only be missing for the card: its note
     /// says so, whatever the system (not that XeSS's and DLSS's kits are Windows programs).

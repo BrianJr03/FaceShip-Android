@@ -26,7 +26,13 @@ enum Value {
     Long(u64),
 }
 
-fn read_map(b: &[u8], mut i: usize) -> Result<(Vec<(String, Value)>, usize), String> {
+/// Maps within one another in a file of Steam's own: the list, an entry, its tags. One nested much
+/// deeper is not Steam's (a file of zeros, which a power loss can leave, is a map in a map all the
+/// way).
+const DEEPEST: usize = 16;
+
+/// The entries of the map that starts at `i`, `depth` maps down, and where it ends.
+fn read_map(b: &[u8], mut i: usize, depth: usize) -> Result<(Vec<(String, Value)>, usize), String> {
     let bad = || "the shortcuts file is cut short or not one Steam wrote".to_string();
     // Steam writes UTF-8; anything else is not decoded and written back changed.
     let utf8 = |s: &[u8]| std::str::from_utf8(s).map(str::to_owned).map_err(|_| "the shortcuts file has text that is not UTF-8, as Steam writes it".to_string());
@@ -41,8 +47,8 @@ fn read_map(b: &[u8], mut i: usize) -> Result<(Vec<(String, Value)>, usize), Str
         let key = utf8(&b[i..end])?;
         i = end + 1;
         let value = match kind {
-            0x00 => {
-                let (map, next) = read_map(b, i)?;
+            0x00 if depth < DEEPEST => {
+                let (map, next) = read_map(b, i, depth + 1)?;
                 i = next;
                 Value::Map(map)
             }
@@ -131,7 +137,7 @@ fn set(row: &mut Vec<(String, Value)>, key: &str, value: Value) {
 fn with_shortcut(file: &[u8], name: &str, program: &Path, start_dir: &Path, icon: &Path) -> Result<Vec<u8>, String> {
     let mut rows: Vec<Vec<(String, Value)>> = Vec::new();
     if !file.is_empty() {
-        let (root, _) = read_map(file, 0)?;
+        let (root, _) = read_map(file, 0, 0)?;
         for (key, value) in root {
             match (key.as_str(), value) {
                 ("shortcuts", Value::Map(list)) => {
@@ -232,14 +238,22 @@ pub fn found() -> bool {
     !cfg!(target_os = "macos") && !steam_dirs().is_empty()
 }
 
-/// Whether Steam is running. On Windows its registry names its process, and that process is
-/// still there (the number stays after a crash); elsewhere `~/.steam/steam.pid` names a process
-/// that is alive.
+/// Whether the process with this name and command line, as Linux tells them, is Steam or the
+/// script that starts it. One that cannot be read may be.
+#[cfg_attr(windows, allow(dead_code))] // called on the others
+fn is_steam(comm: Option<&str>, cmdline: Option<&[u8]>) -> bool {
+    let (Some(comm), Some(cmdline)) = (comm, cmdline) else { return true };
+    comm.contains("steam") || String::from_utf8_lossy(cmdline).contains("steam")
+}
+
+/// Whether Steam is running. On Windows its registry names its process, elsewhere
+/// `~/.steam/steam.pid` does: that process is still there, and is Steam's (the number stays after
+/// a crash, and another program may have it by then).
 fn running() -> bool {
     #[cfg(windows)]
     {
         use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
-        use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+        use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
         let Ok(out) = crate::build::command("reg").args(["query", r"HKCU\Software\Valve\Steam\ActiveProcess", "/v", "pid"]).output() else { return false };
         let text = String::from_utf8_lossy(&out.stdout);
         let pid = text
@@ -259,15 +273,23 @@ fn running() -> bool {
             }
             let mut code = 0u32;
             let alive = GetExitCodeProcess(process, &mut code) != 0 && code == STILL_ACTIVE as u32;
+            let mut path = [0u16; 1024];
+            let mut length = path.len() as u32;
+            let named = QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut length) != 0;
             CloseHandle(process);
-            alive
+            let path = String::from_utf16_lossy(&path[..(length as usize).min(path.len())]);
+            alive && (!named || path.rsplit('\\').next().is_some_and(|name| name.eq_ignore_ascii_case("steam.exe")))
         }
     }
     #[cfg(not(windows))]
     {
         let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else { return false };
-        std::fs::read_to_string(home.join(".steam/steam.pid"))
-            .is_ok_and(|text| text.trim().parse::<u32>().is_ok_and(|pid| Path::new("/proc").join(pid.to_string()).is_dir()))
+        let Some(pid) = std::fs::read_to_string(home.join(".steam/steam.pid")).ok().and_then(|text| text.trim().parse::<u32>().ok()) else { return false };
+        let process = Path::new("/proc").join(pid.to_string());
+        // (A thread's number opens there too: its process has another.)
+        let a_thread = std::fs::read_to_string(process.join("status"))
+            .is_ok_and(|status| status.lines().find_map(|line| line.strip_prefix("Tgid:")).is_some_and(|of| of.trim() != pid.to_string()));
+        process.is_dir() && !a_thread && is_steam(std::fs::read_to_string(process.join("comm")).ok().as_deref(), std::fs::read(process.join("cmdline")).ok().as_deref())
     }
 }
 
@@ -378,7 +400,7 @@ mod tests {
         // Again over the file: replaced, not doubled.
         let second = with_shortcut(&first, "FaceShip", program, program.parent().unwrap(), icon).unwrap();
         assert_eq!(first, second);
-        let (root, end) = read_map(&second, 0).unwrap();
+        let (root, end) = read_map(&second, 0, 0).unwrap();
         assert_eq!(end, second.len());
         let Value::Map(list) = &root[0].1 else { panic!() };
         assert_eq!(list.len(), 1);
@@ -395,7 +417,7 @@ mod tests {
         write_map(&[("shortcuts".into(), Value::Map(vec![("0".into(), Value::Map(row))]))], &mut other);
         let program = Path::new("/x/sb4-launcher");
         let added = with_shortcut(&other, "FaceShip", program, Path::new("/x"), program).unwrap();
-        let (root, _) = read_map(&added, 0).unwrap();
+        let (root, _) = read_map(&added, 0, 0).unwrap();
         let Value::Map(list) = &root[0].1 else { panic!() };
         assert_eq!(list.len(), 2);
         assert!(matches!(&list[0].1, Value::Map(r) if text(r, "AppName") == Some("Other")));
@@ -415,7 +437,7 @@ mod tests {
         ];
         write_map(&[("shortcuts".into(), Value::Map(vec![("0".into(), Value::Map(row))]))], &mut before);
         let after = with_shortcut(&before, "FaceShip", program, Path::new("/x"), program).unwrap();
-        let (root, _) = read_map(&after, 0).unwrap();
+        let (root, _) = read_map(&after, 0, 0).unwrap();
         let Value::Map(list) = &root[0].1 else { panic!() };
         assert_eq!(list.len(), 1);
         let Value::Map(row) = &list[0].1 else { panic!() };
@@ -434,5 +456,17 @@ mod tests {
     #[test]
     fn a_damaged_file_is_left_alone() {
         assert!(with_shortcut(b"\x00shortcuts\x00\x00", "FaceShip", Path::new("/x"), Path::new("/"), Path::new("/x")).is_err());
+        assert!(with_shortcut(&[0; 64 << 10], "FaceShip", Path::new("/x"), Path::new("/"), Path::new("/x")).is_err());
+    }
+
+    #[test]
+    fn a_number_left_by_a_steam_that_is_gone_is_another_programs() {
+        let is = |comm: Option<&str>, cmdline: Option<&[u8]>| is_steam(comm, cmdline);
+        assert!(is(Some("steam\n"), Some(b"/home/p/.steam/ubuntu12_32/steam\0")));
+        assert!(is(Some("bash\n"), Some(b"bash\0/home/p/.steam/steam/steam.sh\0")), "the script that starts it");
+        assert!(!is(Some("kworker/3:1\n"), Some(b"")));
+        assert!(!is(Some("firefox\n"), Some(b"/usr/lib/firefox/firefox\0")));
+        // What cannot be read may be Steam: adding to its file while it runs would be lost.
+        assert!(is(None, Some(b"/usr/lib/firefox/firefox\0")) && is(Some("firefox"), None));
     }
 }

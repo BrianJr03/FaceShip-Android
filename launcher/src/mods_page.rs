@@ -261,6 +261,12 @@ struct Pictures {
 }
 
 impl Pictures {
+    /// Lets the pictures go but those `keep` names (each is up to four megabytes on the graphics
+    /// card, beside the game's own); one wanted again is asked for again.
+    fn forget(&mut self, keep: impl Fn(&str) -> bool) {
+        self.shown.retain(|url, shown| !matches!(shown, Shown::Ready(_)) || keep(url));
+    }
+
     const THREADS: usize = 4;
     /// The longest side a picture is kept at.
     const MOST: u32 = 1280;
@@ -449,12 +455,13 @@ pub fn set_on(mods: &mut Vec<String>, name: &str, on: bool) {
 /// Whether the mod in `folder` keeps a save of its own (a Riivolution `<savegame>`), which is in
 /// its folder.
 fn keeps_own_save(folder: &Path) -> bool {
-    std::fs::read_dir(folder.join("riivolution"))
-        .into_iter()
-        .flatten()
-        .flatten()
+    let files = |dir: PathBuf| std::fs::read_dir(dir).into_iter().flatten().flatten();
+    // (The folder's name in any case, as the game finds it.)
+    files(folder.to_path_buf())
+        .filter(|e| e.file_name().eq_ignore_ascii_case("riivolution"))
+        .flat_map(|e| files(e.path()))
         .filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("xml")))
-        .any(|e| std::fs::read_to_string(e.path()).is_ok_and(|text| text.to_ascii_lowercase().contains("<savegame")))
+        .any(|e| std::fs::read(e.path()).is_ok_and(|bytes| sb4_disc::text::decode(bytes).to_ascii_lowercase().contains("<savegame")))
 }
 
 /// The room an installed mod's Uninstall button takes at its row's right end.
@@ -677,8 +684,11 @@ fn cut_end(cx: &Cx, text: &str, size: f32, width: f32) -> String {
 /// GameBanana: [`CutKind::ElidedUnknown`]).
 #[track_caller]
 fn line(ui: &Ui, cx: &Cx, rect: Rect, text: &str, size: f32, color: Color32, kind: CutKind) {
+    // (Said before it is cut: a text with its end gone is not in the table.)
+    let text = &*cx.theme.say(text);
     let fitted = cut_end(cx, text, size, rect.width());
     if fitted != text {
+        cx.theme.words().keep(&fitted);
         cx.theme.note_cut(kind, text, cx.theme.measure(Face::Body, text, size), rect.width());
     }
     cx.theme.text(ui.painter(), Face::Body, rect.left_center(), Align2::LEFT_CENTER, &fitted, size, color);
@@ -687,13 +697,30 @@ fn line(ui: &Ui, cx: &Cx, rect: Rect, text: &str, size: f32, color: Color32, kin
 /// What goes between the parts of a line.
 const DOT: &str = "  ·  ";
 
+/// What a mod's author wrote is shown as it was written, in every language: none of it is taken
+/// for one of the launcher's sentences with values in them, some of which it may be like. (A text
+/// that is one of the launcher's own word for word, such as "Credits", is still said in the
+/// language: keeping it here would leave the launcher's own in English too.)
+fn keep_as_written(cx: &Cx, one: &Listed, details: Option<&Details>) {
+    let words = cx.theme.words();
+    for text in [&one.name, &one.version] {
+        words.keep(text);
+    }
+    let Some(details) = details else { return };
+    for text in [&details.description, &details.text].into_iter().chain(details.files.iter().flat_map(|file| [&file.name, &file.description])) {
+        words.keep(text);
+    }
+}
+
 /// The parts of a line joined, as many as fit `width`: the one least needed (the lowest
 /// number; of two alike, the later) goes first, so that what shows is whole. Empty parts are
-/// left out.
+/// left out. Each is said in the look's language, which the line whole would not be.
 fn parts(cx: &Cx, parts: &[(String, u8)], size: f32, width: f32) -> String {
-    let mut kept: Vec<&(String, u8)> = parts.iter().filter(|(text, _)| !text.is_empty()).collect();
+    let said: Vec<(String, u8)> = parts.iter().filter(|(text, _)| !text.is_empty()).map(|(text, need)| (cx.theme.say(text).into_owned(), *need)).collect();
+    let mut kept: Vec<&(String, u8)> = said.iter().collect();
     loop {
         let text = kept.iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>().join(DOT);
+        cx.theme.words().keep(&text);
         if kept.len() <= 1 || cx.theme.measure(Face::Body, &text, size) <= width {
             return text;
         }
@@ -831,6 +858,21 @@ fn clear_of_marker(rows: &mut widgets::Rows) {
 }
 
 impl ModsPage {
+    /// A mod is being installed, or moved to the bin.
+    pub fn busy(&self) -> bool {
+        self.installing.is_some() || self.removing.is_some()
+    }
+
+    /// A mod is being installed.
+    pub fn is_installing(&self) -> bool {
+        self.installing.is_some()
+    }
+
+    /// Lets go of every picture of GameBanana's, for a game that starts.
+    pub fn forget_pictures(&mut self) {
+        self.pictures.forget(|_| false);
+    }
+
     /// Whether anything asked of GameBanana is still to come: the list, a page, a picture.
     pub(crate) fn loading(&self) -> bool {
         self.list.job.is_some() || self.found.as_ref().is_some_and(|f| f.job.is_some()) || !self.profile_jobs.is_empty() || self.pictures.shown.values().any(|p| matches!(p, Shown::Asked))
@@ -1199,7 +1241,14 @@ impl State {
     fn close_mod(&mut self) {
         self.mods.view = View::Browse;
         self.mods.page_column = None;
-        let back = self.mods.open.take().map_or(0, |o| o.back_row);
+        let open = self.mods.open.take();
+        if let Some(Ok(details)) = open.as_ref().and_then(|open| self.mods.profiles.get(&open.listed.id)) {
+            // Its large pictures go; the small ones, and the list's own, stay.
+            let large: Vec<&str> = details.pictures.iter().filter(|p| p.large != p.small).map(|p| p.large.as_str()).collect();
+            let listed: Vec<&str> = [Some(&self.mods.list), self.mods.found.as_ref()].into_iter().flatten().flat_map(|feed| &feed.listed).filter_map(|one| one.thumbnail.as_deref()).collect();
+            self.mods.pictures.forget(|url| !large.contains(&url) || listed.contains(&url));
+        }
+        let back = open.map_or(0, |o| o.back_row);
         self.row = back;
         self.row_moved = true;
     }
@@ -1241,6 +1290,19 @@ impl State {
         std::mem::forget(tx);
         self.mods.installing = Some(Installing { id, name: String::new(), rx, done: 35_200_000, size: 88_000_000, unpacking: false, stop: Arc::default() });
         true
+    }
+
+    /// Stops the install under way, and waits up to `patience` for it to have cleared away what it
+    /// had fetched and unpacked: for a launcher that is closed.
+    pub(crate) fn stop_install_and_wait(&mut self, patience: std::time::Duration) {
+        self.cancel_install();
+        let Some(job) = self.mods.installing.take() else { return };
+        let until = std::time::Instant::now() + patience;
+        while let Ok(progress) = job.rx.recv_timeout(until.saturating_duration_since(std::time::Instant::now())) {
+            if matches!(progress, Progress::Done(_)) {
+                break;
+            }
+        }
     }
 
     /// Cancels the install under way: it stops at its next chance, leaving nothing behind.
@@ -1530,6 +1592,7 @@ impl State {
                 let left = thumb.right() + 16.0 * s;
                 let right = side.left() - 16.0 * s;
                 let strip = |top: f32, height: f32| Rect::from_min_max(pos2(left, rect.top() + top * s), pos2(right, rect.top() + (top + height) * s));
+                keep_as_written(cx, one, None);
                 line(ui, cx, strip(4.0, 30.0), &one.name, TEXT * s, color::TEXT, CutKind::ElidedUnknown);
                 let room = right - left;
                 let kind = parts(cx, &[(format!("by {}", one.author), 3), (one.category.clone(), 2), (one.version.clone(), 1)], SMALL * s, room);
@@ -1629,6 +1692,7 @@ impl State {
             let read = profiles.get(&id);
             let details = read.and_then(|d| d.as_ref().ok());
             let one = details.map(Details::listed).unwrap_or_else(|| open.listed.clone());
+            keep_as_written(cx, &one, details);
             let busy = installing.is_some();
             let width = rows.width();
 
@@ -1712,8 +1776,13 @@ impl State {
                     }
                 }
                 let caption = pictures_of_it.get(open.picture).map(|p| p.caption.as_str()).unwrap_or("");
-                let count = format!("{} of {}", open.picture + 1, pictures_of_it.len());
-                rows.note(ui, cx, &if caption.is_empty() { count } else { format!("{count}: {caption}") }, color::FAINT);
+                let count = format!("Picture {} of {}", open.picture + 1, pictures_of_it.len());
+                // (The author's caption is put in once the rest is said.)
+                let said = if caption.is_empty() { count } else { cx.theme.say(&format!("{count}: \u{fffc}")).replace('\u{fffc}', caption) };
+                if !caption.is_empty() {
+                    cx.theme.words().keep(&said);
+                }
+                rows.note(ui, cx, &said, color::FAINT);
             }
 
             // Install, and its page on GameBanana.
@@ -1890,6 +1959,7 @@ impl State {
                 rows.heading(ui, cx, "Credits");
                 for (group, names) in &details.credits {
                     let text = if group.is_empty() { names.join(", ") } else { format!("{group}: {}", names.join(", ")) };
+                    cx.theme.words().keep(&text);
                     rows.note(ui, cx, &text, color::DIM);
                 }
             }

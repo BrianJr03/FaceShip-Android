@@ -69,6 +69,8 @@ struct Shell {
     proxy: EventLoopProxy<Wake>,
     /// The window is hidden behind others or on another space: nothing is drawn.
     occluded: Cell<bool>,
+    /// What of that the renderer was last told (see [`Shell::tell_renderer`]).
+    unseen: Cell<bool>,
     /// The system's cursor is hidden now (see [`Shell::sync_cursor`]).
     cursor_hidden: Cell<bool>,
     /// The player left fullscreen with the keyboard: the window is not put back over its monitor
@@ -101,6 +103,7 @@ impl Shell {
             layer,
             proxy,
             occluded: Cell::new(false),
+            unseen: Cell::new(false),
             cursor_hidden: Cell::new(false),
             windowed_by_player: Cell::new(false),
             drawn_at: Cell::new((0, 0)),
@@ -135,10 +138,16 @@ impl Shell {
         }
     }
 
-    /// Tells the renderer the window's size if it has changed and the app is not busy: where it
-    /// is, the size waits for the next call (the main loop makes one each pass), so that no
-    /// resize is lost.
+    /// Tells the renderer the window's size, and whether anything of it shows, where that has changed
+    /// and the app is not busy: where it is, they wait for the next call (the main loop makes one
+    /// each pass), so that neither is lost.
     fn tell_renderer(&self) {
+        // (Covered whole, no picture is asked of the layer: the system may hold a hidden one's back,
+        // and the wait would hold up the game with it.)
+        let unseen = self.occluded.get();
+        if unseen != self.unseen.get() && with_app(|app| app.see(unseen)).is_some() {
+            self.unseen.set(unseen);
+        }
         if !self.size_changed.get() {
             return;
         }

@@ -47,7 +47,7 @@ pub fn name_render_thread() {
     unsafe {
         libc::pthread_setname_np(c"render".as_ptr());
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     if let Some(id) = linux::this_thread() {
         linux::RENDER_THREAD.store(id, std::sync::atomic::Ordering::Relaxed);
     }
@@ -60,30 +60,30 @@ pub fn start_sampler() {
     windows::start();
     #[cfg(target_os = "macos")]
     mac::start();
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     linux::start();
 }
 
 /// Linux: the memory of the process that is its own and all it has resident, in bytes, and its
 /// processor time (user and system) so far; none for what the kernel does not say.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn process_usage() -> (Option<u64>, Option<u64>, Option<std::time::Duration>) {
     let (private, resident) = linux::own_memory(&mut String::new());
     (private, resident, linux::processor_time())
 }
 
 /// Linux: the memory programs can still have without the system swapping, in bytes.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn available_memory() -> Option<u64> {
     linux::memory_available()
 }
 
 /// Linux: how long ago the process was created.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) fn since_process_start() -> Option<std::time::Duration> {
     linux::since_start_of("self")
 }
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "android")))]
 pub(crate) use linux::since_start_of;
 
 /// The sampler on macOS. The system counts a process's processor time and its threads' without
@@ -361,7 +361,7 @@ mod mac {
 /// `/proc/self/fdinfo`, as `amdgpu`, `i915` and other kernel drivers count it), the busiest
 /// engine's. NVIDIA's own driver says nothing there, and Intel's `xe` counts cycles instead,
 /// which are not read.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 mod linux {
     use super::{LATEST, Snapshot};
     use std::collections::HashMap;

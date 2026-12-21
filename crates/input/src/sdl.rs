@@ -593,6 +593,11 @@ impl Hid {
 const POLL: Duration = Duration::from_millis(4);
 /// And between looks with none open (a gamepad plugged in is looked for every [`LOOK`]).
 const POLL_IDLE: Duration = Duration::from_millis(250);
+/// And while nobody has asked for them for [`SELDOM_AFTER`]: between two looks of the launcher
+/// behind the game, which come four times a second. (No longer than this, as SDL empties the pads'
+/// reports at each poll.)
+const POLL_SELDOM: Duration = Duration::from_millis(50);
+const SELDOM_AFTER: Duration = Duration::from_millis(50);
 /// How often SDL is asked which gamepads there are.
 const LOOK: Duration = Duration::from_secs(1);
 /// How long one rumble order lasts (SDL's orders always have an end), and how often a running
@@ -622,6 +627,8 @@ struct Gathered {
     touch: Option<[f32; 2]>,
     /// It has any of the three.
     senses: bool,
+    /// The touchpad points as Steam's trackpads do ([`Motion::trackball`]).
+    trackball: bool,
 }
 
 impl Gathered {
@@ -637,7 +644,7 @@ impl Gathered {
         self.last_turning = turning;
         (self.turned, self.turns) = ([0.0; 3], 0);
         let push = self.jolt.take().or(self.push);
-        let motion = self.senses.then_some(Motion { gyro: turning, accel: push, touch: self.touch });
+        let motion = self.senses.then_some(Motion { gyro: turning, accel: push, touch: self.touch, trackball: self.trackball });
         Connected { pad: self.pad, kind: self.kind, name: self.name.clone(), motion }
     }
 }
@@ -654,20 +661,44 @@ struct Shared {
     /// of its own (the second player's).
     level: f32,
     second: Option<(String, f32)>,
+    /// The gamepad the first player plays on, while that player plays on one: whose grips play
+    /// the first remote's sounds, and whose trackpad ticks.
+    first: Option<String>,
     /// How far (trackpad widths) the pointing thumb, or the pointer's glide after it, has gone
     /// since the thread last looked: ticked under the thumb on a Steam Controller.
     travel: f32,
-    /// When the input host last took the gamepads.
+    /// When the input host last took the gamepads, and when anybody last asked for them.
     taken: Instant,
+    asked: Instant,
     /// How many times the thread has given the motors their orders.
     orders: u64,
     /// SDL would not start, and why.
     failed: Option<String>,
 }
 
+/// How long the thread rests after a poll, with a gamepad `open` that it reads, and with `asked`
+/// gone by since somebody wanted them.
+fn rest(open: bool, asked: Duration) -> Duration {
+    if !open {
+        POLL_IDLE
+    } else if asked >= SELDOM_AFTER {
+        POLL_SELDOM
+    } else {
+        POLL
+    }
+}
+
 /// SDL's gamepads, read on SDL's own thread.
 pub struct Sdl {
     shared: Arc<Mutex<Shared>>,
+    /// The thread, to be woken from a long rest.
+    thread: Option<std::thread::Thread>,
+}
+
+impl Shared {
+    fn new(pads: Vec<Gathered>, taken: Instant) -> Shared {
+        Shared { pads, level: 0.0, second: None, first: None, travel: 0.0, taken, asked: taken, orders: 0, failed: None }
+    }
 }
 
 fn lock(shared: &Mutex<Shared>) -> std::sync::MutexGuard<'_, Shared> {
@@ -691,10 +722,10 @@ impl Sdl {
     }
 
     fn start(also: Option<std::path::PathBuf>) -> Result<Sdl, String> {
-        let shared = Arc::new(Mutex::new(Shared { pads: Vec::new(), level: 0.0, second: None, travel: 0.0, taken: Instant::now(), orders: 0, failed: None }));
+        let shared = Arc::new(Mutex::new(Shared::new(Vec::new(), Instant::now())));
         let (started, result) = mpsc::channel();
         let theirs = shared.clone();
-        std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("sb4-sdl-gamepads".into())
             .spawn(move || {
                 let api = match Api::load(also.as_deref()) {
@@ -712,17 +743,36 @@ impl Sdl {
                         let _ = writeln!(std::io::stderr(), "[input] SDL {}.{}.{} reads {reads}", v / 1_000_000, v / 1000 % 1000, v % 1000);
                         loop {
                             reader.poll(&theirs);
-                            // (With no gamepad open there is only one to look for, about once a
-                            // second: not 250 wakes a second for as long as the program runs.)
-                            std::thread::sleep(if reader.open.is_empty() { POLL_IDLE } else { POLL });
+                            // (With no gamepad open but those XInput reads there is only one to
+                            // look for, about once a second: not 250 wakes a second for as long as
+                            // the program runs.)
+                            let open = reader.open.iter().any(|open| !open.left_out());
+                            let asked = lock(&theirs).asked.elapsed();
+                            std::thread::park_timeout(rest(open, asked));
                         }
                     }
                     Err(why) => lock(&theirs).failed = Some(why),
                 }
             })
-            .map_err(|e| format!("SDL's thread would not start: {e}"))?;
+            .map_err(|e| format!("SDL's thread would not start: {e}"))?
+            .thread()
+            .clone();
         result.recv().map_err(|_| "SDL's thread stopped while starting".to_string())??;
-        Ok(Sdl { shared })
+        Ok(Sdl { shared, thread: Some(thread) })
+    }
+
+    /// Notes that the gamepads are asked for, and wakes the thread if it was resting long.
+    fn asked(&self, shared: &mut Shared) {
+        if shared.asked.elapsed() >= SELDOM_AFTER {
+            self.wake();
+        }
+        shared.asked = Instant::now();
+    }
+
+    fn wake(&self) {
+        if let Some(thread) = &self.thread {
+            thread.unpark();
+        }
     }
 
     /// SDL would not start, and why: its gamepads are to be read another way.
@@ -737,6 +787,7 @@ impl Sdl {
     pub fn read(&mut self, out: &mut Vec<Connected>) {
         let mut shared = lock(&self.shared);
         shared.taken = Instant::now();
+        self.asked(&mut shared);
         out.extend(shared.pads.iter_mut().map(Gathered::take));
     }
 
@@ -746,7 +797,8 @@ impl Sdl {
     /// the gamepads: while only such reads come (the game held still), nothing gathers.
     #[cfg_attr(test, allow(dead_code))]
     pub fn peek(&self, out: &mut Vec<Connected>) {
-        let shared = lock(&self.shared);
+        let mut shared = lock(&self.shared);
+        self.asked(&mut shared);
         out.extend(shared.pads.iter().map(|g| Connected { pad: g.pad, kind: g.kind, name: g.name.clone(), motion: None }));
     }
 
@@ -765,12 +817,16 @@ impl Sdl {
         shared.second = second.map(|(name, level)| (name.to_string(), level.clamp(0.0, 1.0)));
     }
 
-    /// The pointing thumb, or the pointer gliding on after it, went `travel` (trackpad widths):
-    /// a Steam Controller ticks under the thumb as it goes.
-    pub fn trackpad_travel(&self, travel: f32) {
-        if travel > 0.0 {
-            lock(&self.shared).travel += travel;
+    /// The gamepad the first player has in hand (none: the keyboard, a real Wii Remote), and how
+    /// far (trackpad widths) the pointing thumb, or the pointer gliding on after it, went on it:
+    /// a Steam Controller ticks under the thumb as it goes, and its grips play that player's
+    /// remote.
+    pub fn in_hand(&self, name: Option<&str>, travel: f32) {
+        let mut shared = lock(&self.shared);
+        if shared.first.as_deref() != name {
+            shared.first = name.map(str::to_string);
         }
+        shared.travel += travel;
     }
 
     /// Waits (a few milliseconds, at most a twentieth of a second) until the thread has given
@@ -778,10 +834,18 @@ impl Sdl {
     /// when the order to stop never comes.
     #[cfg_attr(test, allow(dead_code))]
     pub fn wait_for_orders(&self) {
-        let asked = lock(&self.shared).orders;
+        let asked = {
+            let shared = lock(&self.shared);
+            // (None to stop. One not in the list yet can only be given the level there is now.)
+            if shared.pads.is_empty() {
+                return;
+            }
+            shared.orders
+        };
         let until = Instant::now() + Duration::from_millis(50);
         // The poll under way may have read the level before it was asked for: the next one has not.
         while lock(&self.shared).orders < asked + 2 && Instant::now() < until {
+            self.wake();
             std::thread::sleep(Duration::from_millis(1));
         }
     }
@@ -811,19 +875,39 @@ struct Open {
     /// as a button of its own.
     steam: bool,
     /// A Steam Controller of 2026's HID device, opened beside SDL's to drive its haptics
-    /// ([`triton`]); whether each trackpad (left, right) is clicked in; and the ticks owed for
-    /// the way the thumb or the pointer's glide went.
+    /// ([`triton`]), and how many orders in a row it has refused; whether each trackpad (left,
+    /// right) is clicked in, and whether that is still to be felt; and the ticks owed for the way
+    /// the thumb or the pointer's glide went.
     haptics: Option<*mut HidDevice>,
+    refused: u8,
     clicks: [bool; 2],
+    clicked: [bool; 2],
     ticks: f32,
-    /// Its grips playing the Wii Remote's speaker (`crate::pad_speaker`): one controller's at a
-    /// time.
+    /// Its grips playing the Wii Remote's speaker (`crate::pad_speaker`), one controller's at a
+    /// time; and how to have them do so, while they may.
     speaker: Option<crate::pad_speaker::Player>,
+    grips: Option<Grips>,
     /// The last rumble order given, and when; and whether it has a motor SDL can run (an order
     /// it refused is not given again).
     rumble: Option<((u16, u16), Instant)>,
     motor: bool,
 }
+
+/// A controller's grips that can play sound: where the controller is, whether at the full rate,
+/// and how often starting them may still be tried, from when.
+struct Grips {
+    path: std::ffi::CString,
+    full: bool,
+    tries: u8,
+    from: Instant,
+}
+
+/// Grips that refuse what they are sent are tried again after a while (the controller may only
+/// have been out of reach), so many times in all.
+const GRIPS_TRIES: u8 = 3;
+const GRIPS_AGAIN: Duration = Duration::from_secs(5);
+/// And haptics that refuse this many orders in a row are left to SDL's own rumble.
+const HAPTICS_REFUSED: u8 = 5;
 
 impl Open {
     /// It is not read here: something else reads it.
@@ -836,8 +920,11 @@ impl Open {
         self.haptics.is_some_and(|device| unsafe { (api.hid_write)(device, report.as_ptr(), report.len()) } > 0)
     }
 
-    /// Lets go of it.
-    fn close(self, api: &Api) {
+    /// Lets go of it, waiting for its speaker's thread where SDL itself ends next.
+    fn close(mut self, api: &Api, last: bool) {
+        if let Some(speaker) = self.speaker.take().filter(|_| last) {
+            speaker.finish();
+        }
         if let Some(device) = self.haptics {
             // (Its haptics stopped, should a tone be under way.)
             self.haptic(api, &triton::command(triton::BOTH, triton::OFF, 0));
@@ -874,7 +961,7 @@ impl Drop for Reader {
     /// reader that is started by hand, as the tests do.)
     fn drop(&mut self) {
         for open in self.open.drain(..) {
-            open.close(&self.api);
+            open.close(&self.api, true);
         }
         #[cfg(any(windows, target_os = "macos"))]
         unsafe {
@@ -934,7 +1021,7 @@ impl Reader {
             if !open.xinputs {
                 let _ = writeln!(std::io::stderr(), "[input] gamepad gone: {}", open.name);
             }
-            open.close(api);
+            open.close(api, false);
         }
         let mut count: c_int = 0;
         let ids = unsafe { (api.get_gamepads)(&mut count) };
@@ -963,10 +1050,13 @@ impl Reader {
             // has one of the remote's product numbers, and is a gamepad.)
             let (vendor, product) = (u16::from_le_bytes([guid.data[4], guid.data[5]]), u16::from_le_bytes([guid.data[8], guid.data[9]]));
             let remote = vendor == crate::wiimote::protocol::VENDOR && crate::wiimote::protocol::PRODUCTS.contains(&product) && !name.contains("Pro Controller");
+            // (By its numbers too: an SDL that reads the controller of 2026, as a system's own may,
+            // need not have the kind yet.)
+            let steam = sdl_kind == kind::STEAM || vendor == triton::VALVE && triton::PRODUCTS.contains(&product);
             let kind = match sdl_kind {
+                _ if steam => PadKind::Steam,
                 kind::PS3..=kind::PS5 => PadKind::PlayStation,
                 kind::SWITCH_PRO..=kind::SWITCH_JOYCON_PAIR => PadKind::Switch,
-                kind::STEAM => PadKind::Steam,
                 _ => PadKind::detect(Some(unsafe { (api.get_gamepad_vendor)(pad) }), &name),
             };
             let sensor = |kinds: [c_int; 3]| {
@@ -974,19 +1064,12 @@ impl Reader {
                 found.filter(|&which| !xinputs && unsafe { (api.set_gamepad_sensor_enabled)(pad, which, true) })
             };
             let (gyro, accel) = (sensor(GYROS), sensor(ACCELS));
-            let steam = sdl_kind == kind::STEAM;
             let haptics = if xinputs { None } else { open_haptics(api, pad, vendor, product) };
-            let speaker = match haptics {
-                Some(_) if self.open.iter().all(|open| open.speaker.is_none()) => {
-                    let path = unsafe { (api.get_gamepad_path)(pad) };
-                    let functions = crate::pad_speaker::HidFunctions { open_path: api.hid_open_path, write: api.hid_write, close: api.hid_close };
-                    // (On its cable and through its puck it takes sound at 8000 a second, over
-                    // Bluetooth at 4000.)
-                    let full = product != triton::BLUETOOTH;
-                    (!path.is_null()).then(|| crate::pad_speaker::Player::start(unsafe { CStr::from_ptr(path) }.to_owned(), full, functions)).flatten()
-                }
-                _ => None,
-            };
+            let path = unsafe { (api.get_gamepad_path)(pad) };
+            // (On its cable and through its puck it takes sound at 8000 a second, over Bluetooth at
+            // 4000.)
+            let grips = (haptics.is_some() && !path.is_null())
+                .then(|| Grips { path: unsafe { CStr::from_ptr(path) }.to_owned(), full: product != triton::BLUETOOTH, tries: GRIPS_TRIES, from: Instant::now() });
             let touchpads = if xinputs { 0 } else { unsafe { (api.get_num_gamepad_touchpads)(pad) } };
             let touchpad = match touchpads {
                 ..=0 => None,
@@ -1009,7 +1092,27 @@ impl Reader {
                 let with = if senses.is_empty() { String::new() } else { format!(", with {}", senses.join(", ")) };
                 let _ = writeln!(std::io::stderr(), "[input] gamepad connected through SDL: {name} ({kind:?}{with})");
             }
-            self.open.push(Open { id, pad, kind, name, xinputs, remote, gyro, accel, touchpad, steam, haptics, clicks: [false; 2], ticks: 0.0, speaker, rumble: None, motor: true });
+            self.open.push(Open {
+                id,
+                pad,
+                kind,
+                name,
+                xinputs,
+                remote,
+                gyro,
+                accel,
+                touchpad,
+                steam,
+                haptics,
+                refused: 0,
+                clicks: [false; 2],
+                clicked: [false; 2],
+                ticks: 0.0,
+                speaker: None,
+                grips,
+                rumble: None,
+                motor: true,
+            });
         }
     }
 
@@ -1025,7 +1128,7 @@ impl Reader {
         }
         let api = &self.api;
         unsafe { (api.update_gamepads)() };
-        let (level, second, travel) = {
+        let (level, second, first, travel, reading) = {
             let mut shared = lock(shared);
             // While the game reads nothing (a menu open, the window behind another), nothing
             // gathers: a swing or a shake meanwhile is not the first thing it reads afterwards.
@@ -1047,6 +1150,7 @@ impl Reader {
                             push: None,
                             touch: None,
                             senses: open.gyro.is_some() || open.accel.is_some() || open.touchpad.is_some(),
+                            trackball: open.steam,
                         });
                         shared.pads.len() - 1
                     }
@@ -1059,10 +1163,45 @@ impl Reader {
             }
             let read = |level: f32| if reading { level } else { 0.0 };
             let travel = std::mem::take(&mut shared.travel);
-            (read(shared.level), shared.second.clone().map(|(name, level)| (name, read(level))), if reading { travel } else { 0.0 })
+            (read(shared.level), shared.second.clone().map(|(name, level)| (name, read(level))), shared.first.clone(), if reading { travel } else { 0.0 }, reading)
         };
-        // The ticks under the thumb, one a poll at most.
+        // One controller's grips play the remote's sounds and its motor, once the game plays on
+        // it (the launcher, which only looks at the gamepads, has no use for them).
+        let functions = crate::pad_speaker::HidFunctions { open_path: api.hid_open_path, write: api.hid_write, close: api.hid_close };
+        for open in self.open.iter_mut().filter(|open| open.speaker.as_ref().is_some_and(crate::pad_speaker::Player::failed)) {
+            open.speaker = None;
+            if let Some(grips) = &mut open.grips {
+                (grips.tries, grips.from) = (grips.tries - 1, Instant::now() + GRIPS_AGAIN);
+                if grips.tries == 0 {
+                    open.grips = None;
+                    if unsafe { (api.gamepad_connected)(open.pad) } {
+                        let _ = writeln!(std::io::stderr(), "[input] {}: its grips take no sound; its motors and the PC's speakers are used", open.name);
+                    }
+                }
+            }
+        }
+        if reading && self.open.iter().all(|open| open.speaker.is_none()) {
+            let next = self.open.iter_mut().filter(|open| !open.left_out()).find(|open| open.grips.as_ref().is_some_and(|grips| Instant::now() >= grips.from));
+            if let Some((open, grips)) = next.and_then(|open| open.grips.as_ref().map(|grips| (grips.path.clone(), grips.full)).map(|grips| (open, grips))) {
+                open.speaker = crate::pad_speaker::Player::start(grips.0, grips.1, functions);
+                if open.speaker.is_none() {
+                    open.grips = None;
+                }
+            }
+        }
+        // What is felt under the thumbs: a trackpad clicked in or let out, and the ticks, one a
+        // poll at most. (Sent here, with nothing locked: a report through the puck takes 4 ms,
+        // and the game's own thread reads the gamepads.)
         for open in self.open.iter_mut().filter(|open| !open.left_out() && open.haptics.is_some()) {
+            for (clicked, side) in std::mem::take(&mut open.clicked).into_iter().zip([triton::LEFT, triton::RIGHT]) {
+                if clicked && reading {
+                    open.haptic(api, &triton::command(side, triton::TICK, triton::CLICK_DB));
+                }
+            }
+            if first.as_ref() != Some(&open.name) {
+                open.ticks = 0.0;
+                continue;
+            }
             open.ticks = (open.ticks + travel / triton::TICK_STEP).min(triton::TICKS_OWED);
             if open.ticks >= 1.0 {
                 open.ticks -= 1.0;
@@ -1096,16 +1235,17 @@ impl Reader {
                     } else {
                         open.haptic(api, &triton::command(triton::BOTH, triton::OFF, 0))
                     };
-                    if sent {
-                        open.rumble = Some((order, Instant::now()));
-                        continue;
-                    }
-                    // Refused: its motors as SDL runs them, from now on.
-                    open.haptics = None;
-                    open.rumble = None;
-                } else {
+                    open.rumble = Some((order, Instant::now()));
+                    open.refused = if sent { 0 } else { open.refused + 1 };
+                }
+                if open.refused < HAPTICS_REFUSED {
                     continue;
                 }
+                // Refused time after time: its motors as SDL runs them, from now on.
+                if let Some(device) = open.haptics.take() {
+                    unsafe { (api.hid_close)(device) };
+                }
+                open.rumble = None;
             }
             // As on an Xbox pad: the Wii Remote's motor is a firm buzz, mostly high.
             let speed = |full: f32| (full * level) as u16;
@@ -1119,12 +1259,12 @@ impl Reader {
                 open.rumble = Some((order, Instant::now()));
             }
         }
-        // The controller whose grips play the remote's speaker plays the second player's remote
-        // if it is that player's gamepad, else the first player's.
+        // The controller whose grips play the remote's speaker plays that of the player who has it
+        // in hand: lying on the desk, it plays neither.
         let speaker = self.open.iter().find(|open| open.speaker.is_some() && !open.left_out());
-        crate::pad_speaker::set_remote(speaker.map(|open| match &second {
-            Some((name, _)) if *name == open.name => 1,
-            _ => 0,
+        crate::pad_speaker::set_remote(speaker.and_then(|open| match &second {
+            Some((name, _)) if *name == open.name => Some(1),
+            _ => (first.as_ref() == Some(&open.name)).then_some(0),
         }));
         lock(shared).orders += 1;
     }
@@ -1139,15 +1279,14 @@ fn read(api: &Api, open: &mut Open, into: &mut Gathered) {
     // A Steam Controller's trackpads click by how hard they are pressed, with the haptic's click
     // under the thumb as they go in and as they come out (see `triton`).
     if open.haptics.is_some() {
-        for (index, (button, side)) in [(PadButton::LeftPad, triton::LEFT), (PadButton::RightPad, triton::RIGHT)].into_iter().enumerate() {
+        for (index, button) in [PadButton::LeftPad, PadButton::RightPad].into_iter().enumerate() {
             let (mut down, mut pressure) = (false, 0f32);
             let (mut x, mut y) = (0f32, 0f32);
             let read = unsafe { (api.get_gamepad_touchpad_finger)(open.pad, index as c_int, 0, &mut down, &mut x, &mut y, &mut pressure) };
             let was = open.clicks[index];
             let now = read && down && triton::clicked(pressure, was);
             if now != was {
-                open.clicks[index] = now;
-                open.haptic(api, &triton::command(side, triton::TICK, triton::CLICK_DB));
+                (open.clicks[index], open.clicked[index]) = (now, true);
             }
             into.pad.set_button(button, now || into.pad.button(button));
         }
@@ -1182,6 +1321,23 @@ fn read(api: &Api, open: &mut Open, into: &mut Gathered) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_thread_reads_often_only_while_somebody_wants_a_gamepad_it_reads() {
+        assert_eq!(rest(false, Duration::ZERO), POLL_IDLE);
+        assert_eq!(rest(true, Duration::from_millis(17)), POLL);
+        assert_eq!(rest(true, Duration::from_millis(200)), POLL_SELDOM, "the launcher behind the game");
+        // The motors' orders, given again every so often, do not run out between two rests.
+        assert!(RUMBLE_AGAIN + POLL_SELDOM < Duration::from_millis(RUMBLE_MS as u64));
+    }
+
+    #[test]
+    fn with_no_gamepad_there_is_no_motors_stop_to_wait_for() {
+        let sdl = Sdl { shared: Arc::new(Mutex::new(Shared::new(Vec::new(), Instant::now()))), thread: None };
+        let since = Instant::now();
+        sdl.wait_for_orders();
+        assert!(since.elapsed() < Duration::from_millis(40));
+    }
+
     fn gathered() -> Gathered {
         Gathered {
             id: 7,
@@ -1194,7 +1350,7 @@ mod tests {
             jolt: None,
             push: None,
             touch: None,
-            senses: true,
+            senses: true, trackball: false,
         }
     }
 
@@ -1219,8 +1375,8 @@ mod tests {
         g.jolt = Some([0.0, 3.0, 0.0]);
         g.pad.set_button(PadButton::South, true);
         let taken = Instant::now() - Duration::from_secs(5);
-        let shared = Arc::new(Mutex::new(Shared { pads: vec![g], level: 0.0, second: None, travel: 0.0, taken, orders: 0, failed: None }));
-        let mut sdl = Sdl { shared: shared.clone() };
+        let shared = Arc::new(Mutex::new(Shared::new(vec![g], taken)));
+        let mut sdl = Sdl { shared: shared.clone(), thread: None };
         let mut out = Vec::new();
         sdl.peek(&mut out);
         assert_eq!(out.len(), 1);
@@ -1241,8 +1397,8 @@ mod tests {
         let mut g = gathered();
         (g.turned, g.turns, g.last_turning) = ([0.3, -0.6, 0.0], 3, Some([0.1, 0.0, 0.0]));
         (g.jolt, g.push) = (Some([0.0, 3.0, 0.0]), Some([0.0, 1.0, 0.0]));
-        let shared = Arc::new(Mutex::new(Shared { pads: vec![g], level: 0.0, second: None, travel: 0.0, taken: Instant::now(), orders: 0, failed: None }));
-        let mut sdl = Sdl { shared: shared.clone() };
+        let shared = Arc::new(Mutex::new(Shared::new(vec![g], Instant::now())));
+        let mut sdl = Sdl { shared: shared.clone(), thread: None };
         sdl.forget_motion();
         let mut out = Vec::new();
         sdl.read(&mut out);

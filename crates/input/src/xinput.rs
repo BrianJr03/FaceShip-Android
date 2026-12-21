@@ -25,6 +25,8 @@ pub struct Gamepads {
     /// (the second player's).
     level: f32,
     second: Option<(usize, f32)>,
+    /// The level each slot's motor was last given.
+    told: [f32; 4],
 }
 
 /// The Wii Remote has one small motor: a firm buzz, mostly on the high-frequency side.
@@ -49,7 +51,7 @@ impl Default for Gamepads {
 
 impl Gamepads {
     pub fn new() -> Self {
-        Self { get_state: get_state_ex().unwrap_or(XInputGetState), empty_since: [None; 4], there: [false; 4], level: 0.0, second: None }
+        Self { get_state: get_state_ex().unwrap_or(XInputGetState), empty_since: [None; 4], there: [false; 4], level: 0.0, second: None, told: [0.0; 4] }
     }
 
     /// Runs the motors of every gamepad at `level` (0 is off, 1 the full buzz), but for the
@@ -62,9 +64,15 @@ impl Gamepads {
         (self.level, self.second) = (level, second);
         for slot in 0..4 {
             if self.empty_since[slot].is_none() {
-                unsafe { XInputSetState(slot as u32, &vibration(self.level_of(slot))) };
+                self.tell(slot);
             }
         }
+    }
+
+    /// Gives the motor of the gamepad in `slot` its level.
+    fn tell(&mut self, slot: usize) {
+        self.told[slot] = self.level_of(slot);
+        unsafe { XInputSetState(slot as u32, &vibration(self.told[slot])) };
     }
 
     /// How hard the motor of the gamepad in `slot` runs.
@@ -95,9 +103,11 @@ impl Gamepads {
             if !std::mem::replace(&mut self.there[slot], true) {
                 let _ = writeln!(std::io::stderr(), "[input] gamepad connected through XInput: {NAME}{}", slot + 1);
             }
-            // A pad that has just appeared starts with the motor as the game wants it.
-            if self.level_of(slot) > 0.0 && self.empty_since[slot].is_some() {
-                unsafe { XInputSetState(slot as u32, &vibration(self.level_of(slot))) };
+            // A pad that has just appeared starts with the motor as the game wants it: stopped too,
+            // if it was running when the pad dropped out. (Not where neither is so: the launcher
+            // reads the pads behind the game, and would stop the game's rumble.)
+            if self.empty_since[slot].is_some() && (self.level_of(slot) > 0.0 || self.told[slot] > 0.0) {
+                self.tell(slot);
             }
             self.empty_since[slot] = None;
             out.push(Connected { pad: convert(&state.Gamepad), kind: PadKind::Xbox, name: format!("{NAME}{}", slot + 1), motion: None });

@@ -17,6 +17,10 @@ pub struct Motion {
     pub accel: Option<[f32; 3]>,
     /// The first finger on the touchpad: x to the right, y down, 0 to 1 across it.
     pub touch: Option<[f32; 2]>,
+    /// The touchpad is a trackpad under the thumb that points (a Steam Controller's): the pointer
+    /// glides on after a flick, as Steam has it. On a touchpad between the hands (PlayStation's)
+    /// it stops where the finger leaves it, which several short strokes need.
+    pub trackball: bool,
 }
 
 /// How far the pad turns to take the pointer across the whole picture at speed 1: about as
@@ -299,9 +303,9 @@ impl Feel {
                 self.velocity = [0.0, 0.0];
                 self.glide = None;
             }
-            // Lifted: moving fast enough, the pointer glides on.
+            // Lifted: moving fast enough, the pointer glides on, on a pad where it does.
             (None, Some(_)) => {
-                self.glide = (speed(self.velocity) > GLIDE_FROM).then_some(self.velocity);
+                self.glide = (motion.trackball && speed(self.velocity) > GLIDE_FROM).then_some(self.velocity);
                 self.velocity = [0.0, 0.0];
             }
             (None, None) => {}
@@ -330,7 +334,7 @@ mod tests {
     const FLAT: [f32; 3] = [0.0, 1.0, 0.0];
 
     fn turning(gyro: [f32; 3]) -> Motion {
-        Motion { gyro: Some(gyro), accel: Some(FLAT), touch: None }
+        Motion { gyro: Some(gyro), accel: Some(FLAT), touch: None, trackball: false }
     }
 
     /// How far one second of reads moves the pointer.
@@ -375,7 +379,7 @@ mod tests {
             self.up = turned.map(|v| v / length(turned));
             let push = [0, 1, 2].map(|i| self.up[i] + self.shove[i] + self.jostle * self.wobble());
             let gyro = [0, 1, 2].map(|i| turn[i] * self.scale + self.error[i]);
-            Motion { gyro: Some(gyro), accel: Some(push), touch: None }
+            Motion { gyro: Some(gyro), accel: Some(push), touch: None, trackball: false }
         }
     }
 
@@ -420,7 +424,7 @@ mod tests {
         // A pad with a gyro and no accelerometer learns only an error under `STILL`, as before.
         let mut feel = Feel::default();
         for _ in 0..720 {
-            feel.read(Some(&Motion { gyro: Some(error), accel: None, touch: None }), DT);
+            feel.read(Some(&Motion { gyro: Some(error), accel: None, touch: None, trackball: false }), DT);
         }
         assert_eq!(feel.error(), [0.0; 3]);
     }
@@ -528,7 +532,7 @@ mod tests {
         let mut feel = Feel::default();
         // Stood on its far edge, its face to the screen, the pad's near edge is up: turning it
         // to the side is a roll about its own z.
-        let side = |gyro| Motion { gyro: Some(gyro), accel: Some([0.0, 0.0, 1.0]), touch: None };
+        let side = |gyro| Motion { gyro: Some(gyro), accel: Some([0.0, 0.0, 1.0]), touch: None, trackball: false };
         let [x, _] = a_second_of(&mut feel, side([0.0, 0.0, -ACROSS]));
         assert!((x - 2.0).abs() < 0.01, "{x}");
     }
@@ -538,7 +542,7 @@ mod tests {
         let mut feel = Feel::default();
         feel.read(Some(&turning([0.0; 3])), DT);
         // Shaken hard to the side while turning right: up stays up, so the turn is all across.
-        let shaken = Motion { gyro: Some([0.0, -ACROSS, 0.0]), accel: Some([3.0, 1.0, 0.0]), touch: None };
+        let shaken = Motion { gyro: Some([0.0, -ACROSS, 0.0]), accel: Some([3.0, 1.0, 0.0]), touch: None, trackball: false };
         let felt = feel.read(Some(&shaken), 1.0);
         assert!((felt.turn[0] - 2.0).abs() < 1e-4 && felt.turn[1].abs() < 1e-6 && felt.shake, "{felt:?}");
         // A push short of the weight (a pad dropped, falling) is no shake.
@@ -552,12 +556,12 @@ mod tests {
         assert_eq!(feel.read(Some(&turning([0.0; 3])), DT).up, Some(FLAT));
         // Rolled left (anticlockwise, seen from the player) at a radian a second for a tenth of
         // a second, the weight not read meanwhile: up is a tenth of a radian over already.
-        let rolling = Motion { gyro: Some([0.0, 0.0, 1.0]), accel: None, touch: None };
+        let rolling = Motion { gyro: Some([0.0, 0.0, 1.0]), accel: None, touch: None, trackball: false };
         let up = feel.read(Some(&rolling), 0.1).up.unwrap();
         let [roll, tip] = lean(up);
         assert!((roll + 0.1).abs() < 0.005 && tip.abs() < 1e-4, "{roll} {tip}");
         // Held still there, the weight agrees and up stays.
-        let held = Motion { gyro: Some([0.0; 3]), accel: Some(up), touch: None };
+        let held = Motion { gyro: Some([0.0; 3]), accel: Some(up), touch: None, trackball: false };
         assert!((lean(feel.read(Some(&held), DT).up.unwrap())[0] + 0.1).abs() < 0.005);
     }
 
@@ -607,8 +611,8 @@ mod tests {
 
     #[test]
     fn a_finger_lifted_while_it_moves_leaves_the_pointer_gliding_until_it_slows_or_is_touched() {
-        let touch = |x: f32| Motion { touch: Some([x, 0.5]), ..Motion::default() };
-        let lifted = Motion::default();
+        let touch = |x: f32| Motion { touch: Some([x, 0.5]), trackball: true, ..Motion::default() };
+        let lifted = Motion { trackball: true, ..Motion::default() };
         // Drawn across at a touchpad's width a second, then lifted.
         let mut feel = Feel::default();
         for i in 0..20 {
@@ -621,6 +625,12 @@ mod tests {
         // Touched again: it stops at once, and the finger put down drags nothing.
         assert_eq!(feel.read(Some(&touch(0.9)), DT).drag, [0.0, 0.0]);
         assert_eq!(feel.read(Some(&lifted), DT).drag, [0.0, 0.0], "a finger lifted resting does not glide");
+        // On a touchpad that is no trackball the pointer stops where the finger left it.
+        let mut feel = Feel::default();
+        for i in 0..20 {
+            feel.read(Some(&Motion { trackball: false, ..touch(0.2 + i as f32 * DT) }), DT);
+        }
+        assert_eq!(feel.read(Some(&Motion::default()), DT).drag, [0.0, 0.0]);
         // In time it stops by itself.
         let mut feel = Feel::default();
         for i in 0..20 {

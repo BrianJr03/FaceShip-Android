@@ -51,16 +51,16 @@ fixes from players' issues and contributors' pull requests.
   else, and its right trackpad's click is A, where it points. Its trackpads tick and click
   under the thumb as Steam's do, the pointer glides on after a flick, and its grips play the
   vibration and the Wii Remote's speaker sounds, as the remote did in your hand. Its prompts
-  are its own: A, B, X and Y, L1 to L5 and R1 to R5. With Steam
-  running, its desktop mouse and keyboard controls are switched off while the game runs, and
-  back on when it ends. Every action
+  are its own: A, B, X and Y, L1 to L5 and R1 to R5. On
+  Windows, with Steam running, its desktop mouse and keyboard controls are switched off while the
+  game runs, and back on when it ends. Every action
   can be rebound, with button prompts for the pad in use. A second player can join on a second
   pad, the mouse or a VR headset's controllers (Co-Star Mode). A real Wii Remote paired with the
   computer can be played as on the console, with its Nunchuk, its pointer by a sensor bar, its
   own shakes and tilts and its vibration (off until switched on; written to the remote's known
   protocol and tested against a simulated remote, not yet with a real one in hand). While the game
   waits in a menu, the mouse's left button is A and its right one B.
-- **In the game.** A settings menu (F2, or both sticks held in) with every option, a real pause, fast-forward, text speed,
+- **In the game.** A settings menu (F2, a gamepad's View, or both sticks held in) with every option, a real pause, fast-forward, text speed,
   saves kept with backups, and crash reports that are kept. An optional Discord status shows the level,
   stars and lives you have (Game page; off with one switch; see PLAN.md for what it needs); it and
   the button prompts follow the game's language, in all seven of them.
@@ -493,6 +493,14 @@ generation (Windows libraries), and VR. The FSR upscaler is the game's own passe
 and Ctrl+Cmd+F switches fullscreen. The settings file is kept in
 `~/Library/Application Support/sb4-recomp`.
 
+## Android
+
+There is an Android version, for handhelds and phones with a gamepad (64-bit ARM, Android 13 or
+newer), begun by Brian Jr as [FaceShip-Android](https://github.com/BrianJr03/FaceShip-Android). It is
+an app of its own, with the mods, and `sb4 android` makes what it plays from your copy of the game,
+on any computer. It is new here and there is no ready-made app yet: see
+[android/README.md](android/README.md).
+
 ## Building on Linux
 
 To try the Linux setup on your own PC or a Steam Deck and report back, see [tools/linux-test](tools/linux-test/README.md).
@@ -604,11 +612,13 @@ the game shows. It points by a sensor bar whose lights are on (the console's own
 console on, a bar with its own power, or two candles a hand apart); say under Controls whether
 the bar is above or below the screen. Without a bar the mouse keeps pointing. The keyboard, the
 mouse and gamepads go on working beside it, its Home button held a moment opens the settings
-menu, and a second remote can be the second player's (Second player, *Second Wii Remote*). To switch a
+menu, and a second remote can be the second player's (Second player, *Wii Remote 2*). To switch a
 remote off, hold its power button. This was written to the remote's known protocol and tested
-against a simulated remote; it has not been tried with a real one yet ([PLAN.md](PLAN.md), "A
-real Wii Remote", says what is and is not checked). If you try one, the game's log (its
-`[input]` lines) says how far it got: please send it with your report. On Linux the system's own driver also talks
+against a simulated remote; a player on Windows has since played with a real remote and Nunchuk
+([issue 52](https://github.com/tangerineturtle1/Faceship/issues/52)), paired with a program of its
+own for that, WiinUSoft ([PLAN.md](PLAN.md), "A real Wii Remote", says what is and is not checked).
+If yours does not work, the game's log (its `[input]` lines) says how far it got: please send it
+with your report. On Linux the system's own driver also talks
 to a paired remote and the device needs to be readable by your user. On macOS the game finds
 and connects the remote itself over Bluetooth, as the Dolphin emulator's macOS build does: it
 need not be paired in System Settings. With the setting on, press 1 and 2 together (or the

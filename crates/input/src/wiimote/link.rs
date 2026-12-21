@@ -264,14 +264,25 @@ struct Open {
     slot: usize,
     /// It has been set up and read: the log says so once, and says when it goes.
     read: bool,
+    /// A report could not be sent to it.
+    unsent: bool,
 }
 
 impl Open {
-    /// Sends the remote one report, its number first.
-    fn send(&self, hid: Option<&Hid>, report: &[u8]) -> Result<(), Failure> {
-        match &self.line {
+    /// Sends the remote these reports, each with its number first, up to the first that fails.
+    fn send(&mut self, hid: Option<&Hid>, reports: &[impl AsRef<[u8]>]) -> Result<(), Failure> {
+        // (What an earlier round's sends came to is heard of here.)
+        #[cfg(windows)]
+        if let Line::Own(device) = &mut self.line {
+            device.send_on().map_err(windows_says).inspect_err(|_| self.unsent = true)?;
+        }
+        reports.iter().try_for_each(|report| self.send_one(hid, report.as_ref())).inspect_err(|_| self.unsent = true)
+    }
+
+    fn send_one(&mut self, hid: Option<&Hid>, report: &[u8]) -> Result<(), Failure> {
+        match &mut self.line {
             #[cfg(windows)]
-            Line::Own(device) => device.write(report).map_err(|code| Failure { why: format!("Windows error {code}"), not_there: super::own::not_there(code) }),
+            Line::Own(device) => device.write(report).map_err(windows_says),
             #[cfg(target_os = "macos")]
             Line::Bluetooth(device) => device.write(report).map_err(|why| Failure { why, not_there: false }),
             Line::Sdl(device) => match hid {
@@ -287,7 +298,7 @@ impl Open {
     fn read(&mut self, hid: Option<&Hid>, report: &mut [u8], wait: i32) -> Result<usize, Failure> {
         match &mut self.line {
             #[cfg(windows)]
-            Line::Own(device) => device.read(report, wait.max(0) as u32).map_err(|code| Failure { why: format!("Windows error {code}"), not_there: super::own::not_there(code) }),
+            Line::Own(device) => device.read(report, wait.max(0) as u32).map_err(windows_says),
             #[cfg(target_os = "macos")]
             Line::Bluetooth(device) => device.read(report, wait).map_err(|(why, not_there)| Failure { why, not_there }),
             Line::Sdl(device) => match hid {
@@ -298,13 +309,26 @@ impl Open {
     }
 
     /// Stops its motor and lets go of it. (A remote read through Bluetooth is let go of as its
-    /// device is dropped, which closes the connection, and the remote switches itself off.)
-    fn close(self, hid: Option<&Hid>) {
-        let _ = self.send(hid, &p::rumble(false));
+    /// device is dropped, which closes the connection, and the remote switches itself off. One
+    /// that could not be sent to is sent nothing more, which could only be waited for.)
+    fn close(mut self, hid: Option<&Hid>) {
+        if !self.unsent {
+            let _ = self.send(hid, &[p::rumble(false)]);
+            #[cfg(windows)]
+            if let Line::Own(device) = &mut self.line {
+                device.finish_sending(Duration::from_millis(50));
+            }
+        }
         if let (Line::Sdl(device), Some(hid)) = (self.line, hid) {
             hid.close(device);
         }
     }
+}
+
+/// What an error number of Windows' says of a remote.
+#[cfg(windows)]
+fn windows_says(code: u32) -> Failure {
+    Failure { why: format!("Windows error {code}"), not_there: super::own::not_there(code) }
 }
 
 /// What SDL says went wrong, for the log.
@@ -554,7 +578,7 @@ fn run(shared: &Mutex<Shared>) {
                 match line {
                     Ok(line) => {
                         lock(shared).sessions[slot] = Some(Session::new(slot, now));
-                        open.push(Open { path: device.path.clone(), line, way, slot, read: false });
+                        open.push(Open { path: device.path.clone(), line, way, slot, read: false, unsent: false });
                     }
                     Err(why) => device.failed(way, &why, now),
                 }
@@ -576,7 +600,7 @@ fn run(shared: &Mutex<Shared>) {
                 let config = shared.config;
                 (shared.sessions[remote.slot].as_mut().map_or_else(Vec::new, |session| session.poll(now, motor)), config)
             };
-            let mut failed = reports.iter().find_map(|report| remote.send(hid, report).err()).map(|f| Failure { why: format!("a report could not be sent to it, {}", f.why), ..f });
+            let mut failed = remote.send(hid, &reports).err().map(|f| Failure { why: format!("a report could not be sent to it, {}", f.why), ..f });
             let mut report = [0u8; 64];
             let mut wait = wait;
             for _ in 0..MOST_REPORTS {

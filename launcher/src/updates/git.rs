@@ -242,18 +242,23 @@ pub fn run_quiet(mut command: Command, limit: Duration) -> Result<Output, std::i
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     hide_window(&mut command);
     let mut child = command.spawn()?;
+    // (Told through a channel, not waited for as threads: the pipes close only when everything the
+    // program started has ended too, and an ssh that waits at a question of its own never does.)
     let read = |pipe: Option<Box<dyn std::io::Read + Send>>| {
+        let (tell, told) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
             if let Some(mut pipe) = pipe {
                 let _ = pipe.read_to_end(&mut bytes);
             }
-            String::from_utf8_lossy(&bytes).into_owned()
-        })
+            let _ = tell.send(String::from_utf8_lossy(&bytes).into_owned());
+        });
+        told
     };
     let out = read(child.stdout.take().map(|p| Box::new(p) as Box<dyn std::io::Read + Send>));
     let err = read(child.stderr.take().map(|p| Box::new(p) as Box<dyn std::io::Read + Send>));
     let started = std::time::Instant::now();
+    let too_long = || Output { code: -2, out: String::new(), err: "sb4-timeout".into() };
     let code = loop {
         if let Some(status) = child.try_wait()? {
             break status.code().unwrap_or(-1);
@@ -261,16 +266,16 @@ pub fn run_quiet(mut command: Command, limit: Duration) -> Result<Output, std::i
         if started.elapsed() > limit {
             let _ = child.kill();
             let _ = child.wait();
-            break -2;
+            return Ok(too_long());
         }
         std::thread::sleep(Duration::from_millis(15));
     };
-    let timed_out = code == -2 && started.elapsed() > limit;
-    let (out, mut err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
-    if timed_out {
-        err.push_str("\nsb4-timeout");
+    // What it wrote last is still in the pipes, a moment's reading.
+    let rest = || limit.saturating_sub(started.elapsed()).max(Duration::from_secs(5));
+    match (out.recv_timeout(rest()), err.recv_timeout(rest())) {
+        (Ok(out), Ok(err)) => Ok(Output { code, out, err }),
+        _ => Ok(too_long()),
     }
-    Ok(Output { code, out, err })
 }
 
 /// Keeps a program that is started from showing a console window.
@@ -321,8 +326,19 @@ impl Git {
         command
     }
 
+    /// Whether the player has said how git is to run ssh.
+    fn ssh_is_set(&self) -> bool {
+        ["GIT_SSH_COMMAND", "GIT_SSH"].iter().any(|name| std::env::var_os(name).is_some())
+            || run_quiet(self.command(&["config", "core.sshCommand"], false), LOCAL_LIMIT).is_ok_and(|told| !told.out.trim().is_empty())
+    }
+
     fn run_with(&self, args: &[&str], network: bool, limit: Duration) -> Result<Output, UpdateError> {
-        let output = run_quiet(self.command(args, network), limit).map_err(|e| match e.kind() {
+        let mut command = self.command(args, network);
+        if network && !self.ssh_is_set() {
+            // Nor may ssh ask (for a key's passphrase, about a host not known): it fails instead.
+            command.env("GIT_SSH_COMMAND", "ssh -oBatchMode=yes");
+        }
+        let output = run_quiet(command, limit).map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => UpdateError::GitMissing,
             _ => UpdateError::Other(format!("Could not start git: {e}")),
         })?;
@@ -637,6 +653,18 @@ pub mod testing {
 mod tests {
     use super::testing::*;
     use super::*;
+
+    #[test]
+    fn a_program_given_up_on_is_not_waited_for_through_what_it_started() {
+        // One that starts another, which has its pipes and lives on for ten seconds.
+        let (shell, args) = if cfg!(windows) { ("cmd", ["/C", "ping -n 11 127.0.0.1"]) } else { ("sh", ["-c", "sleep 10; true"]) };
+        let mut command = Command::new(shell);
+        command.args(args);
+        let started = std::time::Instant::now();
+        let told = run_quiet(command, Duration::from_millis(300)).unwrap();
+        assert!(told.err.ends_with("sb4-timeout"), "{told:?}");
+        assert!(started.elapsed() < Duration::from_secs(8), "{:?}", started.elapsed());
+    }
 
     #[test]
     fn failures_are_told_in_plain_words() {

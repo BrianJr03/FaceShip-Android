@@ -171,6 +171,12 @@ impl Awake {
     }
 }
 
+/// The rate the game makes its sound at. A stream is never opened at a lower one, whatever the
+/// device's (a Bluetooth headset in its call mode has 16 or 8 kHz): the system brings it down to
+/// the device's, with the filter that takes; stepping over samples here would fold what is above
+/// the device's band back into it.
+pub(crate) const GAME_RATE: u32 = 32_000;
+
 pub(crate) struct Feeder {
     resampler: Resampler<4>,
     /// The game's sound for the device, before it is split for the device's channels.
@@ -285,6 +291,11 @@ impl Feeder {
     /// Fades the game's sound out (the sounds played over it go on), or back in.
     pub fn set_hushed(&mut self, hushed: bool) {
         self.hushed = hushed;
+        // Nothing of the game's is heard yet (a new stream, on a device the sound has just moved
+        // to): there is nothing to fade out, and it would begin with a moment of a muted game.
+        if hushed && !self.playing {
+            self.heard = 0.0;
+        }
     }
 
     /// Changes the gain (0 to 1), smoothly, from the next frame filled.
@@ -918,6 +929,23 @@ mod tests {
         assert!(out[0][0] > 0.49 && out[0][0] < 0.5, "{:?}", out[0]);
         assert!(out.windows(2).all(|w| w[1][0] <= w[0][0] && w[0][0] - w[1][0] < 0.002));
         assert_eq!(out[600][0], 0.0);
+    }
+
+    #[test]
+    fn a_new_stream_of_a_hushed_game_begins_silent() {
+        let mut queue = Queue::default();
+        let mut feeder = Feeder::new(DEVICE, 1.0);
+        feeder.set_hushed(true);
+        for _ in 0..40 {
+            queue.push(&block(16384), RATE);
+        }
+        let mut out = vec![[1.0f32; 2]; 3 * PERIOD];
+        feeder.fill(&mut queue, &mut out);
+        assert!(feeder.playing && out.iter().all(|f| *f == [0.0, 0.0]));
+        // Back up from there as ever.
+        feeder.set_hushed(false);
+        feeder.fill(&mut queue, &mut out);
+        assert!(out[0][0].abs() < 0.001 && (out[3 * PERIOD - 1][0] - 0.5).abs() < 1e-6);
     }
 
     #[test]

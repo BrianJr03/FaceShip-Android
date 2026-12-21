@@ -170,6 +170,14 @@ pub fn boot_fast(on: bool) {
     sb4_runtime::clock::set_speed(if on { BOOT_SPEED } else { 1 } * sb4_runtime::clock::NORMAL_SPEED);
 }
 
+static TRACES_LIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Whether the light of the game's scenes is traced where the settings ask for it: not on a card
+/// that cannot, nor in a headset. (True until the renderer has drawn: the settings alone say it.)
+pub fn traces_light() -> bool {
+    TRACES_LIGHT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 static WORLD_MAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The game says whether the scene it draws is one of the world maps (every few frames, from its
@@ -209,6 +217,10 @@ pub trait MenuHost: Send + Sync {
     fn audio_status(&self) -> (bool, String);
     /// The game is about to be ended: waits for what must not be cut off (a save being written).
     fn before_exit(&self);
+    /// The app goes off the screen, where the system may end it without a word (Android): waits
+    /// for a save being written, as [`MenuHost::before_exit`] does, and draws the game's frames
+    /// with `draw` meanwhile (the game waits for whoever takes them, who is waiting here).
+    fn before_background(&self, _draw: &mut dyn FnMut()) {}
     /// Fades the game's own sound out, or back in: it is held still, or muted in the
     /// background. The menu's sounds ([`MenuHost::play_sound`]) are heard all the while.
     fn hush(&self, _hushed: bool) {}

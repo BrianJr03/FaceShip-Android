@@ -18,6 +18,7 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod android;
 mod archive;
 mod build;
 mod desktop;
@@ -86,6 +87,15 @@ USAGE:
                                                   version of the game than the one it was built for
                                                   (the launcher, the HD pack and the kits serve all);
                                                   one built before from the same sources is put back
+  sb4 android [extracted-dir] [--hd] [--out <dir>]
+                                                  The game for an Android device: recompile it, build
+                                                  it as Android's library, and pack that with the
+                                                  game's files (and, with --hd, the HD pack made by
+                                                  `sb4 hd-pack`) into the one zip that the app
+                                                  imports, faceship-game-<game ID>-c<n>.zip in --out
+                                                  (default: FaceShip-bundles in the home folder). It
+                                                  needs Android's NDK and Rust's Android libraries,
+                                                  and says how to get them where they are missing
   sb4 setup [disc-image | extracted-dir] [--out <dir>] [--common-key <file>] [--no-shortcuts]
             [--no-steam] [--no-start] [--yes] [build's options]
                                                   Everything at once, asking first: get Rust and the
@@ -406,6 +416,8 @@ fn run(raw: &[String]) -> AnyResult<()> {
             let parts = args.flags.get("parts").map(|s| s.parse::<usize>()).transpose()?.unwrap_or(96);
             let config = args.flags.get("config").map(String::as_str).unwrap_or("game/sb4.cfg");
             let region = region_map(Path::new(pos(0, "main.dol path")?), Path::new(config))?;
+            // (A build's note of what the code was made from is not this code's.)
+            build::forget_stamp(Path::new(out));
             recompile(&dol, Path::new(out), parts, Path::new(config), region)
         }
         "functions" if args.flags.contains_key("from") => {
@@ -425,6 +437,12 @@ fn run(raw: &[String]) -> AnyResult<()> {
             } else {
                 build::build(&root, &game, &build_options(&args)?)
             }
+        }
+        "android" => {
+            let root = checkout_root()?;
+            let game = root.join(args.positional.first().map(String::as_str).unwrap_or("extracted"));
+            check_game_folder(&game)?;
+            android::make(&root, &game, args.flags.contains_key("hd"), args.flags.get("out").map(String::as_str))
         }
         "setup" => setup::run(&args, false),
         "app" => {
@@ -1004,10 +1022,15 @@ mod tests {
         };
         let workspace = version_of(&read("Cargo.toml"), "[workspace.package]");
         assert_eq!(version_of(&read("game/app/Cargo.toml"), "[package]"), workspace, "game/app/Cargo.toml");
+        assert_eq!(version_of(&read("game/android/Cargo.toml"), "[package]"), workspace, "game/android/Cargo.toml");
         assert_eq!(version_of(&read("tools/hd-pack/Cargo.toml"), "[package]"), workspace, "tools/hd-pack/Cargo.toml");
         // (A lock file's entry for a program is `name = ...` and then its version.)
         let locked = |lock: &str, name: &str| version_of(&read(lock), &format!("name = \"{name}\""));
         assert_eq!(locked("game/Cargo.lock", "sb4-game"), workspace, "game/Cargo.lock");
+        assert_eq!(locked("game/Cargo.lock", "sb4-game-android"), workspace, "game/Cargo.lock");
+        // The library is the program: it needs what the program needs.
+        let needs = |rel: &str| read(rel).replace("\r\n", "\n").split_once("[dependencies]").unwrap().1.to_string();
+        assert_eq!(needs("game/android/Cargo.toml"), needs("game/app/Cargo.toml"));
         assert_eq!(locked("tools/hd-pack/Cargo.lock", "sb4-hd-pack"), workspace, "tools/hd-pack/Cargo.lock");
         assert_eq!(locked("Cargo.lock", "sb4-launcher"), workspace, "Cargo.lock");
         assert_eq!(env!("CARGO_PKG_VERSION"), workspace);

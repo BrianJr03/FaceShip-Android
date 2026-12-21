@@ -26,7 +26,9 @@
 #![cfg_attr(test, allow(dead_code))]
 
 use super::protocol::REPORT_SIZE;
+use std::collections::VecDeque;
 use std::ffi::{CStr, CString};
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_DEVICE_NOT_CONNECTED, ERROR_GEN_FAILURE, ERROR_IO_PENDING, ERROR_OPERATION_ABORTED, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
@@ -35,8 +37,12 @@ use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED
 use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows_sys::Win32::UI::Input::{GetRawInputDeviceInfoW, GetRawInputDeviceList, RAWINPUTDEVICELIST, RID_DEVICE_INFO, RIDI_DEVICEINFO, RIDI_DEVICENAME, RIM_TYPEHID};
 
-/// How long a report may take to be sent, in milliseconds (as long as Dolphin gives it).
-const SENT_WITHIN_MS: u32 = 1000;
+/// How long a report may take to be sent (as long as Dolphin gives it).
+const SENT_WITHIN: Duration = Duration::from_millis(1000);
+/// How long a send is waited for, in milliseconds: one that takes longer goes on by itself. (The
+/// thread that sends reads every other remote too: waiting the whole second for a remote with an
+/// empty battery froze the other player's, long enough for the game to pause.)
+const USUALLY_SENT_MS: u32 = 10;
 /// The longest path of a device that is believed, in characters.
 const LONGEST_PATH: u32 = 4096;
 
@@ -108,6 +114,14 @@ struct Reading {
     under_way: bool,
 }
 
+/// A report being sent, kept in one place in memory for as long as the system may read it.
+struct Sending {
+    overlapped: OVERLAPPED,
+    report: Vec<u8>,
+    /// When it began, while it is under way.
+    since: Option<Instant>,
+}
+
 /// A remote, open for reading and sending.
 pub struct Device {
     handle: HANDLE,
@@ -115,6 +129,9 @@ pub struct Device {
     sent: HANDLE,
     came: HANDLE,
     reading: Box<Reading>,
+    sending: Box<Sending>,
+    /// What is to be sent once the send under way is over.
+    to_send: VecDeque<Vec<u8>>,
 }
 
 impl Device {
@@ -141,34 +158,80 @@ impl Device {
             return Err(code);
         }
         let reading = Box::new(Reading { overlapped: unsafe { std::mem::zeroed() }, report: vec![0; report], under_way: false });
-        Ok(Device { handle, sent: events[0], came: events[1], reading })
+        let sending = Box::new(Sending { overlapped: unsafe { std::mem::zeroed() }, report: Vec::new(), since: None });
+        Ok(Device { handle, sent: events[0], came: events[1], reading, sending, to_send: VecDeque::new() })
     }
 
-    /// Sends one report, its number first, at exactly its own length; the system's error
-    /// number when it could not be sent (also when it was not sent in time).
-    pub fn write(&self, report: &[u8]) -> Result<(), u32> {
-        let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
-        overlapped.hEvent = self.sent;
-        let mut written = 0u32;
-        // (A send still under way when this returns would be written to `overlapped` after it
-        // is gone: every way out below is with the send over.)
-        if unsafe { WriteFile(self.handle, report.as_ptr(), report.len() as u32, &mut written, &mut overlapped) } != 0 {
-            return Ok(());
-        }
-        let code = unsafe { GetLastError() };
-        if code != ERROR_IO_PENDING {
-            return Err(code);
-        }
-        if unsafe { WaitForSingleObject(self.sent, SENT_WITHIN_MS) } != WAIT_OBJECT_0 {
-            // Not sent in time: it is taken back, and waited for until it is back.
-            unsafe { CancelIoEx(self.handle, &overlapped) };
-            unsafe { GetOverlappedResult(self.handle, &overlapped, &mut written, 1) };
-            return Err(WAIT_TIMEOUT);
-        }
-        if unsafe { GetOverlappedResult(self.handle, &overlapped, &mut written, 0) } == 0 {
-            return Err(unsafe { GetLastError() });
+    /// Sends one report, its number first, at exactly its own length, after those before it; the
+    /// system's error number when it, or one before it, could not be sent. One that is not sent
+    /// at once goes on by itself: [`Device::send_on`] says how it went.
+    pub fn write(&mut self, report: &[u8]) -> Result<(), u32> {
+        self.to_send.push_back(report.to_vec());
+        let waited_for = self.sending.since.is_none();
+        self.send_on()?;
+        if waited_for && self.sending.since.is_some() {
+            unsafe { WaitForSingleObject(self.sent, USUALLY_SENT_MS) };
+            self.send_on()?;
         }
         Ok(())
+    }
+
+    /// Sees how the send under way is doing, and sends what waits for it; the system's error
+    /// number when one could not be sent (also when it was not sent in time). Does not wait.
+    pub fn send_on(&mut self) -> Result<(), u32> {
+        loop {
+            let sending = &mut *self.sending;
+            if let Some(since) = sending.since {
+                if unsafe { WaitForSingleObject(self.sent, 0) } != WAIT_OBJECT_0 {
+                    if since.elapsed() < SENT_WITHIN {
+                        return Ok(());
+                    }
+                    self.take_back_sending();
+                    return Err(WAIT_TIMEOUT);
+                }
+                sending.since = None;
+                let mut written = 0u32;
+                if unsafe { GetOverlappedResult(self.handle, &sending.overlapped, &mut written, 0) } == 0 {
+                    return Err(unsafe { GetLastError() });
+                }
+            }
+            let Some(report) = self.to_send.pop_front() else { return Ok(()) };
+            sending.report = report;
+            sending.overlapped = unsafe { std::mem::zeroed() };
+            sending.overlapped.hEvent = self.sent;
+            // (`sending` stays where it is until the system is done with it: see `Drop`.)
+            if unsafe { WriteFile(self.handle, sending.report.as_ptr(), sending.report.len() as u32, std::ptr::null_mut(), &mut sending.overlapped) } == 0 {
+                let code = unsafe { GetLastError() };
+                if code != ERROR_IO_PENDING {
+                    return Err(code);
+                }
+            }
+            sending.since = Some(Instant::now());
+        }
+    }
+
+    /// Waits up to `wait` for all that is to be sent.
+    pub fn finish_sending(&mut self, wait: Duration) {
+        let until = Instant::now() + wait;
+        while self.send_on().is_ok() && self.sending.since.is_some() {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            unsafe { WaitForSingleObject(self.sent, (left.as_millis() as u32).max(1)) };
+        }
+    }
+
+    /// Takes the send under way back, and waits until it is back: the system reads the report
+    /// and writes to `overlapped` until then.
+    fn take_back_sending(&mut self) {
+        if self.sending.since.take().is_some() {
+            let mut written = 0u32;
+            unsafe {
+                CancelIoEx(self.handle, &self.sending.overlapped);
+                GetOverlappedResult(self.handle, &self.sending.overlapped, &mut written, 1);
+            }
+        }
     }
 
     /// Waits up to `wait` milliseconds for a report from the remote, which comes with its
@@ -205,6 +268,7 @@ impl Device {
 
 impl Drop for Device {
     fn drop(&mut self) {
+        self.take_back_sending();
         unsafe {
             if self.reading.under_way {
                 // The read under way is taken back and waited for: the system writes to
@@ -249,6 +313,8 @@ mod tests {
             assert!(device.read(&mut report, 50).is_err() && !device.reading.under_way);
             device.write(&[0x16, 0x04, 0xA4, 0x00, 0xF0, 0x01, 0x55]).unwrap();
             device.write(&[0x12, 0x04, 0x37]).unwrap();
+            device.finish_sending(Duration::from_secs(5));
+            assert!(device.sending.since.is_none() && device.to_send.is_empty());
             // What was sent last lies over the start of what was sent before, at its own length.
             assert_eq!(device.read(&mut report, 50), Ok(7));
             assert_eq!(report[..7], [0x12, 0x04, 0x37, 0x00, 0xF0, 0x01, 0x55]);
@@ -258,6 +324,38 @@ mod tests {
         }
         assert_eq!(std::fs::read(&file).unwrap(), [0x12, 0x04, 0x37, 0x00, 0xF0, 0x01, 0x55]);
         std::fs::remove_file(&file).unwrap();
+    }
+
+    /// A send that the other end does not take (a pipe nobody reads, already full) holds nothing up,
+    /// and what is sent after it waits its turn; it fails once a second has gone.
+    #[test]
+    fn a_send_that_does_not_end_is_not_waited_for() {
+        use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
+        use windows_sys::Win32::System::Pipes::{CreateNamedPipeW, PIPE_TYPE_BYTE};
+        let path = CString::new(format!(r"\\.\pipe\sb4-wii-remote-stuck-{}", std::process::id())).unwrap();
+        let wide: Vec<u16> = path.to_str().unwrap().encode_utf16().chain(Some(0)).collect();
+        let pipe = unsafe { CreateNamedPipeW(wide.as_ptr(), PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_TYPE_BYTE, 1, 1, 1, 0, std::ptr::null()) };
+        assert_ne!(pipe, INVALID_HANDLE_VALUE);
+        let mut device = Device::open(&path).unwrap();
+        let started = Instant::now();
+        // (Far more than a pipe takes without a reader.)
+        assert_eq!(device.write(&vec![0x11; 1 << 20]), Ok(()));
+        assert!(device.sending.since.is_some(), "it is under way");
+        for _ in 0..5 {
+            assert_eq!(device.write(&[0x12, 0x04, 0x37]), Ok(()));
+        }
+        assert_eq!(device.to_send.len(), 5);
+        assert!(started.elapsed() < SENT_WITHIN / 2, "nothing waited for it: {:?}", started.elapsed());
+        let failed = loop {
+            match device.send_on() {
+                Ok(()) => std::thread::sleep(Duration::from_millis(20)),
+                Err(code) => break code,
+            }
+        };
+        assert_eq!(failed, WAIT_TIMEOUT);
+        assert!(started.elapsed() >= SENT_WITHIN && device.sending.since.is_none());
+        drop(device);
+        unsafe { CloseHandle(pipe) };
     }
 
     /// Lists the system's HID devices (each has a path and its numbers), then opens each that

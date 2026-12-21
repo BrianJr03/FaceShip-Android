@@ -187,8 +187,8 @@ fn raise_timer_resolution() {
     }
     #[link(name = "kernel32")]
     unsafe extern "system" {
-        fn GetCurrentProcess() -> isize;
-        fn SetProcessInformation(process: isize, class: i32, information: *const PowerThrottling, size: u32) -> i32;
+        fn GetCurrentProcess() -> *mut core::ffi::c_void;
+        fn SetProcessInformation(process: *mut core::ffi::c_void, class: i32, information: *const PowerThrottling, size: u32) -> i32;
     }
     /// `PROCESS_POWER_THROTTLING_STATE`: which policies the process decides itself, and what it wants of them.
     #[repr(C)]
@@ -242,7 +242,7 @@ pub(crate) fn start_thread() {
         // SAFETY: the call only sets the scheduling class of the thread it is made on.
         unsafe { pthread_set_qos_class_self_np(USER_INTERACTIVE, 0) };
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     // SAFETY: the call only sets how exactly the calling thread's sleeps end, in nanoseconds.
     unsafe {
         libc::prctl(libc::PR_SET_TIMERSLACK, 1 as libc::c_ulong);
@@ -357,6 +357,10 @@ fn mod_save_folder(player: &std::path::Path, save: &riivolution::SaveFolder) -> 
             return Err(e);
         }
         eprintln!("[mods] your save was copied into {} for the mod to start from", save.dir.display());
+    }
+    // (A save the mod came with, or one put there by hand: as in the console's own folder.)
+    if let Err(e) = nand::stand_in_banner(&save.dir) {
+        eprintln!("[mods] no banner.bin could be put beside the save in {}: {e}", save.dir.display());
     }
     Ok(())
 }
@@ -494,6 +498,12 @@ pub fn set_vr_third_person(third: Option<([f32; 12], f32)>) {
 /// Waits until the game has finished a save it is in the middle of, a few seconds at most: ended
 /// there, it would leave half a save behind.
 pub fn finish_saving() {
+    finish_saving_while(|| {});
+}
+
+/// [`finish_saving`] on the thread that draws: `meanwhile` is called again and again, and takes the
+/// frames the game goes on to make.
+pub fn finish_saving_while(mut meanwhile: impl FnMut()) {
     if !ios::fs::saving() {
         return;
     }
@@ -501,6 +511,7 @@ pub fn finish_saving() {
     clock::set_held(false);
     let since = Instant::now();
     while ios::fs::saving() && since.elapsed() < Duration::from_secs(3) {
+        meanwhile();
         std::thread::sleep(Duration::from_millis(5));
     }
 }

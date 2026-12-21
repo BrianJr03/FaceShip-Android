@@ -50,6 +50,20 @@ sha256_of() {
     if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
 }
 
+# A new folder for temporary files that programs run from: where the system's does not let them
+# (/tmp mounted noexec), one in the home folder's cache.
+run_dir() {
+    for base in "${TMPDIR:-/tmp}" "${XDG_CACHE_HOME:-$HOME/.cache}"; do
+        mkdir -p "$base" 2>/dev/null || continue
+        made=$(mktemp -d "$base/faceship.XXXXXX" 2>/dev/null) || continue
+        printf '#!/bin/sh\nexit 0\n' > "$made/run"
+        chmod 700 "$made/run"
+        if "$made/run" 2>/dev/null; then rm -f "$made/run"; printf '%s\n' "$made"; return 0; fi
+        rm -rf "$made"
+    done
+    mktemp -d
+}
+
 install_rust() {
     case "$(uname -s)-$(uname -m)" in
         Linux-x86_64) host=x86_64-unknown-linux-gnu ;;
@@ -65,7 +79,7 @@ install_rust() {
         read -r answer || true
         case "$answer" in [Nn]*) echo "Rust is needed: install it from https://rustup.rs and run this again." >&2; exit 1 ;; esac
     fi
-    rustup_dir=$(mktemp -d) || { echo "A folder for Rust's installer could not be made (is $(dirname "$(mktemp -u)") writable?)." >&2; exit 1; }
+    rustup_dir=$(run_dir) || { echo "A folder for Rust's installer could not be made (is $(dirname "$(mktemp -u)") writable?)." >&2; exit 1; }
     from="https://static.rust-lang.org/rustup/dist/$host/rustup-init"
     fetch "$from" "$rustup_dir/rustup-init" && fetch "$from.sha256" "$rustup_dir/sum" || { rm -rf "$rustup_dir"; echo "Rust's installer could not be downloaded." >&2; exit 1; }
     if [ "$(sha256_of "$rustup_dir/rustup-init")" != "$(cut -c1-64 "$rustup_dir/sum")" ]; then
@@ -95,7 +109,7 @@ rust_ok || { echo "FaceShip needs Rust $oldest or newer (the stable one): run 'r
 
 # Whether the system's `cc` really compiles and links a program that uses the C library's headers.
 cc_works() {
-    probe=$(mktemp -d) || return 1
+    probe=$(run_dir) || return 1
     printf '#include <stdio.h>\n#include <math.h>\nint main(int c, char **v) { printf("ok %%f\\n", sqrt((double)c)); return 0; }\n' > "$probe/p.c"
     if cc "$probe/p.c" -o "$probe/p" -lm >/dev/null 2>&1 && "$probe/p" >/dev/null 2>&1; then rc=0; else rc=1; fi
     rm -rf "$probe"
@@ -177,7 +191,7 @@ bootstrap_toolchain() {
     # already set the linker of this target.
     keep=
     if [ -f .cargo/config.toml ]; then
-        keep=$(sed '/^# >>> faceship toolchain/,$d' .cargo/config.toml)
+        keep=$(sed '/^# >>> faceship toolchain/,/^# <<< faceship toolchain/d' .cargo/config.toml)
         if printf '%s\n' "$keep" | grep -q "^\[target\.$triple\]"; then
             echo ".cargo/config.toml already has settings of its own for [target.$triple]: remove them, or set that linker to a working C compiler." >&2
             exit 1
@@ -233,5 +247,7 @@ elif ! cc_works; then
 fi
 
 echo "Building the setup tools (a few minutes the first time) ..."
-cargo build --release -p sb4
+# (In this folder's own target/, whatever Cargo settings of your own say.)
+unset CARGO_BUILD_TARGET
+CARGO_TARGET_DIR="$PWD/target" cargo build --release -p sb4
 exec target/release/sb4 "$@"

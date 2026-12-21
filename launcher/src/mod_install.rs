@@ -525,7 +525,7 @@ pub fn remove_stale(dir: &Path, wanted: impl Fn(&str) -> bool, now: SystemTime) 
 
 /// Renames `from` to `to`, trying again for a moment when it fails: on Windows a virus scanner
 /// or the search indexer reads what was just unpacked, and a folder cannot be moved while they do.
-fn rename_soon(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn rename_soon(from: &Path, to: &Path) -> std::io::Result<()> {
     let mut tries = 0;
     loop {
         match std::fs::rename(from, to) {

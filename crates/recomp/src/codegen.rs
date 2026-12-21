@@ -604,8 +604,16 @@ impl FnGen<'_> {
                 self.stats.instructions += 1;
             }
             if !ended {
-                let goto = self.goto(block.end, block.end);
-                w!(body, "\n            {goto}");
+                // Running on into the next block closes no loop: nothing polls there. (Every loop
+                // has a branch back, or to itself, and that one does.)
+                let on = match self.index.get(&block.end) {
+                    Some(&bb) => {
+                        self.uses_blocks = true;
+                        format!("bb = {bb}; continue;")
+                    }
+                    None => self.goto(block.end, block.end),
+                };
+                w!(body, "\n            {on}");
             }
             arms.push(body);
         }
@@ -852,35 +860,56 @@ mod tests {
         31 << 26 | d << 21 | a << 16 | b << 11 | (oe as u32) << 10 | xo << 1 | rc as u32
     }
 
-    fn emitted(code: u32) -> (String, GenStats) {
-        // A program of one function: the instruction, then blr.
+    /// `make` with a generator for a program of one function: `code`, then `blr`.
+    fn generated(code: &[u32], make: impl FnOnce(&mut FnGen, &Analysis, u32)) -> GenStats {
         let base = 0x8000_4000u32;
         let mut d = vec![0u8; 0x100];
         let put = |d: &mut Vec<u8>, off: usize, v: u32| d[off..off + 4].copy_from_slice(&v.to_be_bytes());
         put(&mut d, 0x00, 0x100);
         put(&mut d, 0x48, base);
-        put(&mut d, 0x90, 8);
+        put(&mut d, 0x90, 4 * code.len() as u32 + 4);
         put(&mut d, 0xE0, base);
-        d.extend(code.to_be_bytes());
+        d.extend(code.iter().flat_map(|ins| ins.to_be_bytes()));
         d.extend(0x4E80_0020u32.to_be_bytes());
         let analysis = Analysis::run(&sb4_dol::Dol::parse(d).unwrap());
         let (config, region) = (Config::default(), RegionMap::default());
         let (mut hooks, mut callees, mut stats) = (BTreeSet::new(), BTreeSet::new(), GenStats::default());
+        let mut generator = FnGen {
+            analysis: &analysis,
+            config: &config,
+            region: &region,
+            hooks_used: &mut hooks,
+            index: HashMap::new(),
+            callees: &mut callees,
+            stats: &mut stats,
+            uses_blocks: false,
+        };
+        make(&mut generator, &analysis, base);
+        stats
+    }
+
+    fn emitted(code: u32) -> (String, GenStats) {
         let mut out = String::new();
-        {
-            let mut generator = FnGen {
-                analysis: &analysis,
-                config: &config,
-                region: &region,
-                hooks_used: &mut hooks,
-                index: HashMap::new(),
-                callees: &mut callees,
-                stats: &mut stats,
-                uses_blocks: false,
-            };
+        let stats = generated(&[code], |generator, _, base| {
             generator.emit(&Ins::new(code, base), &mut out);
-        }
+        });
         (out, stats)
+    }
+
+    #[test]
+    fn a_loop_polls_where_it_goes_back_and_nowhere_else() {
+        // li r3, 4; then addi r3, r3, -1; cmpwi r3, 0; bne back to the addi; and blr.
+        let mut out = String::new();
+        generated(&[0x3860_0004, 0x3863_FFFF, 0x2C03_0000, 0x4082_FFF8], |generator, analysis, _| {
+            generator.function(&analysis.functions[0], 0, &mut out);
+        });
+        assert_eq!(out.matches("bb = 1; continue;").count(), 2, "from above and from its end: {out}");
+        assert_eq!(out.matches("c.poll(); bb = 1; continue;").count(), 1, "{out}");
+        assert_eq!(out.matches("c.poll()").count(), 1, "{out}");
+        // A branch to itself waits in a loop too.
+        let mut out = String::new();
+        generated(&[0x4182_0000], |generator, analysis, _| generator.function(&analysis.functions[0], 0, &mut out));
+        assert_eq!(out.matches("c.poll()").count(), 1, "{out}");
     }
 
     #[test]

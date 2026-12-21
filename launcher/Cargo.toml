@@ -18,6 +18,8 @@ sb4-look = { path = "../crates/look" }
 sb4-settings = { path = "../crates/settings" }
 sb4-formats = { path = "../crates/formats" }
 sb4-hd = { path = "../crates/hd" }
+# The HD pack builder's crates put right where they are damaged on the drive (`src/hdpack.rs`).
+sb4-kits = { path = "../crates/kits" }
 # Extracting the game from the player's disc image (Extract Disc on the Game Files screen).
 sb4-disc = { path = "../crates/disc" }
 # Which device is in use, told the way the game tells it (`sb4_input::device`).

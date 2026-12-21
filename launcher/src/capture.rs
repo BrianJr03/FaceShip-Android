@@ -14,7 +14,7 @@ use sb4_settings::{AxisDirection, GamepadBind, PadAxis, PadButton};
 #[cfg(windows)]
 mod keys {
     use sb4_settings::{InputBind, Key, MouseButton};
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, MAPVK_VSC_TO_VK_EX, MapVirtualKeyW};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetKeyboardLayout, MAPVK_VSC_TO_VK_EX, MapVirtualKeyW};
 
     /// Virtual-key code for every bindable key and mouse button, on a US keyboard.
     const TABLE: &[(i32, InputBind)] = {
@@ -166,11 +166,28 @@ mod keys {
     /// Every bindable key and mouse button held right now, system-wide. Only call while the
     /// launcher window has focus.
     pub fn held(_ctx: &eframe::egui::Context) -> Vec<InputBind> {
-        TABLE
-            .iter()
-            .filter(|(vk, bind)| is_down(code_of(*vk, *bind)))
-            .map(|(_, bind)| *bind)
-            .collect()
+        thread_local! {
+            /// The table's codes on the keyboard layout they were looked up for.
+            static CODES: std::cell::RefCell<(usize, Vec<i32>)> = const { std::cell::RefCell::new((0, Vec::new())) };
+        }
+        // SAFETY: GetKeyboardLayout has no preconditions (0: this thread's).
+        let layout = unsafe { GetKeyboardLayout(0) } as usize;
+        let held = CODES.with_borrow_mut(|(of, codes)| {
+            if *of != layout || codes.is_empty() {
+                (*of, *codes) = (layout, TABLE.iter().map(|&(vk, bind)| code_of(vk, bind)).collect());
+            }
+            TABLE.iter().zip(codes.iter()).filter(|&(_, &code)| is_down(code)).map(|((_, bind), _)| *bind).collect()
+        });
+        without_made_up_ctrl(held)
+    }
+
+    /// Where the right Alt is AltGr (German, French, Spanish and more), Windows makes up a left
+    /// Ctrl that goes down with it. It is no key the player pressed, and the game leaves it out too.
+    pub(super) fn without_made_up_ctrl(mut held: Vec<InputBind>) -> Vec<InputBind> {
+        if held.contains(&InputBind::Key(Key::AltRight)) {
+            held.retain(|bind| *bind != InputBind::Key(Key::ControlLeft));
+        }
+        held
     }
 }
 
@@ -374,8 +391,8 @@ fn map_button(button: Button) -> Option<PadButton> {
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-fn unmap_button(button: PadButton) -> Button {
-    match button {
+fn unmap_button(button: PadButton) -> Option<Button> {
+    Some(match button {
         PadButton::South => Button::South,
         PadButton::East => Button::East,
         PadButton::North => Button::North,
@@ -394,11 +411,12 @@ fn unmap_button(button: PadButton) -> Button {
         PadButton::DPadLeft => Button::DPadLeft,
         PadButton::DPadRight => Button::DPadRight,
         // gilrs has none of these: only SDL reads them (a Steam Controller's back buttons and
-        // trackpad clicks), and without SDL they are never held.
+        // trackpad clicks), and without SDL they are never held. (Not its `Unknown`: asked
+        // whether that is pressed, it panics.)
         PadButton::LeftPaddle1 | PadButton::RightPaddle1 | PadButton::LeftPaddle2 | PadButton::RightPaddle2 | PadButton::LeftPad | PadButton::RightPad => {
-            Button::Unknown
+            return None;
         }
-    }
+    })
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -677,7 +695,7 @@ impl GilrsPads {
             return Vec::new();
         };
         let pushed = |x: Axis, y: Axis| pad.value(x).hypot(pad.value(y)) > 0.5;
-        let in_use = sb4_settings::PadButton::ALL.iter().any(|&b| pad.is_pressed(unmap_button(b)))
+        let in_use = sb4_settings::PadButton::ALL.iter().filter_map(|&b| unmap_button(b)).any(|b| pad.is_pressed(b))
             || pushed(Axis::LeftStickX, Axis::LeftStickY)
             || pushed(Axis::RightStickX, Axis::RightStickY);
         let mut state = sb4_input::Pad::default();
@@ -714,7 +732,7 @@ impl GilrsPads {
         };
         match bind {
             GamepadBind::Button(button) => {
-                let button = unmap_button(button);
+                let Some(button) = unmap_button(button) else { return false };
                 pad.is_pressed(button)
                     || pad
                         .button_data(button)
@@ -901,6 +919,14 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn altgr_is_one_key_and_not_ctrl_with_it() {
+        let [ctrl, alt, a] = [Key::ControlLeft, Key::AltRight, Key::KeyA].map(InputBind::Key);
+        assert_eq!(keys::without_made_up_ctrl(vec![a, ctrl, alt]), [a, alt]);
+        assert_eq!(keys::without_made_up_ctrl(vec![a, ctrl]), [a, ctrl]);
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn keys_are_told_by_their_place_whatever_they_type() {
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VK_TO_VSC, MapVirtualKeyW};
         let mut codes = Vec::new();
@@ -947,8 +973,11 @@ mod tests {
         for &button in PadButton::ALL {
             match unmap_button(button) {
                 // Only SDL reads it.
-                Button::Unknown => assert!(PadButton::ALL.iter().position(|&b| b == button) >= PadButton::ALL.iter().position(|&b| b == PadButton::LeftPaddle1)),
-                gilrs => assert_eq!(map_button(gilrs), Some(button)),
+                None => assert!(PadButton::ALL.iter().position(|&b| b == button) >= PadButton::ALL.iter().position(|&b| b == PadButton::LeftPaddle1)),
+                Some(gilrs) => {
+                    assert_ne!(gilrs, Button::Unknown, "gilrs panics when it is asked for this one");
+                    assert_eq!(map_button(gilrs), Some(button));
+                }
             }
         }
         for &axis in PadAxis::ALL {

@@ -50,12 +50,26 @@ struct Parts {
 
 /// A library Homebrew installed, with its links followed: `file` in the `lib` folder of
 /// `formula`. Asks `brew --prefix`, and without `brew` on the path looks where Homebrew is on a
-/// Mac with Apple silicon.
+/// Mac with Apple silicon. Not one for the other processor: a Homebrew kept from an Intel Mac has
+/// libraries the programs built here cannot load.
 pub fn homebrew_library(formula: &str, file: &str) -> Option<PathBuf> {
     let asked = Command::new("brew").args(["--prefix", formula]).output().ok().filter(|o| o.status.success());
     let prefix = asked.map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim())).filter(|p| p.is_dir());
     let prefix = prefix.unwrap_or_else(|| PathBuf::from("/opt/homebrew/opt").join(formula));
-    std::fs::canonicalize(prefix.join("lib").join(file)).ok()
+    std::fs::canonicalize(prefix.join("lib").join(file)).ok().filter(|path| fits_this_processor(path))
+}
+
+/// Whether the library `path` can be loaded by programs built here: a Mach-O file for one other
+/// processor cannot; one with several architectures says which only further in, and is taken.
+fn fits_this_processor(path: &Path) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 8];
+    if std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut head)).is_err() {
+        return true;
+    }
+    let word = |at: usize| u32::from_le_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
+    let ours = if cfg!(target_arch = "aarch64") { 0x0100_000C } else { 0x0100_0007 };
+    word(0) != 0xFEED_FACF || word(4) == ours
 }
 
 /// The lowest macOS that the Mach-O file `path` says it runs on, when it says (a file that is not
@@ -265,6 +279,20 @@ fn remove_old_app(root: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_library_for_the_other_processor_is_not_taken() {
+        let file = std::env::temp_dir().join(format!("sb4-macho-{}", std::process::id()));
+        let is_taken = |head: [u32; 2]| {
+            std::fs::write(&file, head.map(u32::to_le_bytes).concat()).unwrap();
+            fits_this_processor(&file)
+        };
+        let (arm, intel) = (0x0100_000C, 0x0100_0007);
+        assert_eq!(is_taken([0xFEED_FACF, arm]), cfg!(target_arch = "aarch64"));
+        assert_eq!(is_taken([0xFEED_FACF, intel]), !cfg!(target_arch = "aarch64"));
+        assert!(is_taken([0xBEBA_FECA, 2]), "one with several architectures");
+        let _ = std::fs::remove_file(&file);
+    }
 
     #[test]
     fn the_app_of_version_1_0_0_is_removed_where_the_build_made_it_and_nowhere_else() {

@@ -508,7 +508,14 @@ pub use sb4_hd::manage::settle;
 fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = path.with_extension("dds.tmp");
     // On a full disk, say: what was written of it would only take up more of it.
-    std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path)).inspect_err(|_| {
+    // And on the drive before it has its name: a build gone on with after a power cut takes a copy that
+    // is there for made, and would keep an empty one for good.
+    let write = || {
+        let mut file = std::fs::File::create(&tmp)?;
+        std::io::Write::write_all(&mut file, bytes)?;
+        file.sync_all()
+    };
+    write().and_then(|()| std::fs::rename(&tmp, path)).inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
     })
 }
@@ -528,7 +535,8 @@ fn prepare(pack: &Path, stamp: &str) -> Result<(), String> {
         let mut removed = 0;
         for entry in std::fs::read_dir(pack).map_err(|e| e.to_string())?.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            if name.ends_with(".dds") || name.ends_with(".dds.tmp") || name.ends_with(".original") || name == sb4_hd::MANIFEST || name == MADE {
+            // (What the player keeps in the folder stays. The note of the build under way is its own.)
+            if entry.file_type().is_ok_and(|kind| kind.is_file()) && sb4_hd::manage::is_builders(&name) && name != sb4_hd::manage::ADDING_NOTE && name != STAMP {
                 std::fs::remove_file(entry.path()).map_err(|e| format!("{name}: {e}"))?;
                 removed += 1;
             }
@@ -728,22 +736,33 @@ pub struct For<'a> {
     pub whole: bool,
 }
 
-/// The manifest for a pack that has `have` of the textures in `found`, of which `before` were
-/// there when the build began: what the manifest said before (the textures of other versions'
-/// files stay in the pack, and in its count) with the copies this build made added. Without an
-/// earlier manifest, the copies that `made.txt` and `found` account for.
-fn manifest_after(pack: &Path, models: &Set, found: &[Found], before: usize, version: For) -> sb4_hd::Manifest {
-    let have = found.iter().filter(|f| file_for(pack, f.key).is_file()).count();
+/// Whether a build that added to the pack was cut off before all it does was done.
+pub fn being_added_to(pack: &Path) -> bool {
+    pack.join(sb4_hd::manage::ADDING_NOTE).exists()
+}
+
+/// How many textures the pack holds a copy of, of this version's files or another's, counted from the
+/// folder: a copy is a texture's own when it is one of `found` or `made.txt` names it (the others are
+/// the copies for painted mip levels). A pack without that list has all its copies counted but the
+/// painted ones that `found` knows of.
+fn textures_in(pack: &Path, found: &[Found]) -> usize {
+    let own: std::collections::HashSet<u64> = found.iter().map(|f| f.key).collect();
+    let made = read_made(pack);
+    let painted: std::collections::HashSet<u64> = if made.is_empty() { found.iter().flat_map(Found::painted_keys).collect() } else { Default::default() };
+    let Ok(entries) = std::fs::read_dir(pack) else { return 0 };
+    let key_of = |name: &str| name.strip_suffix(".dds").filter(|stem| stem.len() == 16).and_then(|stem| u64::from_str_radix(stem, 16).ok());
+    entries
+        .flatten()
+        .filter_map(|entry| key_of(&entry.file_name().to_string_lossy()))
+        .filter(|key| own.contains(key) || made.contains_key(key) || (made.is_empty() && !painted.contains(key)))
+        .count()
+}
+
+/// The manifest for the pack as it is now, after a build from the textures in `found`: the
+/// versions it was made for before stay.
+fn manifest_after(pack: &Path, models: &Set, found: &[Found], version: For) -> sb4_hd::Manifest {
     let earlier = sb4_hd::Manifest::parse(&std::fs::read_to_string(pack.join(sb4_hd::MANIFEST)).unwrap_or_default());
-    let textures = match &earlier {
-        Some(earlier) => earlier.textures + have.saturating_sub(before),
-        None => {
-            // (A texture the pack has dealt with, with a copy, of this version's files or another's.)
-            let mut keys: std::collections::HashSet<u64> = found.iter().filter(|f| file_for(pack, f.key).is_file()).map(|f| f.key).collect();
-            keys.extend(read_made(pack).into_keys().filter(|key| file_for(pack, *key).is_file()));
-            keys.len()
-        }
-    };
+    let textures = textures_in(pack, found);
     let mut manifest = sb4_hd::Manifest { version: sb4_hd::PACK_VERSION, model: models.label(), textures, versions: Vec::new() };
     match (earlier, version.game_id, version.whole) {
         // A pack that did not say which versions it was made for was made for the first.
@@ -849,7 +868,9 @@ fn write_atomically_text(path: &Path, text: &str) -> Result<(), String> {
 pub fn build(found: &[Found], up: &Upscaler, pack: &Path, models: &Set, version: For) -> Result<Summary, String> {
     let stamp = stamp(models);
     // (A folder built the same way keeps its manifest while more is made in it: one broken off
-    // is shown all the same.)
+    // is shown all the same. The note says that it is not all done, whatever is there.)
+    let adding = pack.join(sb4_hd::manage::ADDING_NOTE);
+    std::fs::create_dir_all(pack).and_then(|()| std::fs::write(&adding, "A build of the HD texture pack is adding to this folder, or was cut off as it did.\n")).map_err(|e| format!("{}: {e}", adding.display()))?;
     prepare(pack, &stamp)?;
 
     // How many of the textures are in each group (see `group_of`).
@@ -866,7 +887,6 @@ pub fn build(found: &[Found], up: &Upscaler, pack: &Path, models: &Set, version:
     let mut todo = Vec::new();
     let mut painted_only = std::collections::HashSet::new();
     // (What the folder holds of other versions' textures is not touched: only `found` is looked at.)
-    let before = found.iter().filter(|f| file_for(pack, f.key).is_file()).count();
     for f in found {
         if file_for(pack, f.key).is_file() {
             if painted_missing(f, pack) {
@@ -934,6 +954,8 @@ pub fn build(found: &[Found], up: &Upscaler, pack: &Path, models: &Set, version:
     std::thread::scope(|scope| {
         for _ in 0..MAKERS {
             scope.spawn(|| {
+                // (One that ends in a panic, the graphics card gone or out of memory, stops the other.)
+                let _stop = StopOnPanic(&stop);
                 let sender = sender.clone();
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
@@ -1001,7 +1023,7 @@ pub fn build(found: &[Found], up: &Upscaler, pack: &Path, models: &Set, version:
         return Err(e);
     }
     // (Counted from the folder: making a group alike can leave one of it without a copy.)
-    let mut manifest = manifest_after(pack, models, found, before, version);
+    let mut manifest = manifest_after(pack, models, found, version);
     let (carried, versions) = carry_over_other_versions(pack, &stamp)?;
     manifest.textures += carried;
     for id in versions {
@@ -1010,7 +1032,19 @@ pub fn build(found: &[Found], up: &Upscaler, pack: &Path, models: &Set, version:
         }
     }
     write_atomically_text(&pack.join(sb4_hd::MANIFEST), &manifest.to_text())?;
+    std::fs::remove_file(&adding).map_err(|e| format!("{}: {e}", adding.display()))?;
     Ok(summary)
+}
+
+/// Sets the flag when the thread that holds this ends in a panic.
+struct StopOnPanic<'a>(&'a AtomicBool);
+
+impl Drop for StopOnPanic<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 /// Makes again, the group's gentlest way, the copies of a group (see [`group_of`]) that came out
@@ -1416,15 +1450,20 @@ mod tests {
         assert!([1u64, 2, 3].iter().all(|k| pack.join(format!("{k:016x}.dds")).is_file()), "nothing is cleared for being another version's");
         put(&pack, 7, "dds");
         put(&pack, 8, "dds");
-        // (`before` is what was there of these files when the build began: 1 of the 3.)
         let europe = For { game_id: Some("SB4P01"), whole: true };
-        let manifest = manifest_after(&pack, &models(), &found, 1, europe);
+        let manifest = manifest_after(&pack, &models(), &found, europe);
         assert_eq!(manifest.textures, 5, "the 3 it had and the 2 made: not just this version's 3");
         assert_eq!(manifest.versions, ["SB4E01", "SB4P01"], "a pack that did not say was made for the first version");
         assert!(manifest.is_made_for("SB4E01") && manifest.is_made_for("SB4P01") && !manifest.is_made_for("SB4J01"));
         // A build cut short (`--limit`) does not claim the version.
-        let limited = manifest_after(&pack, &models(), &found, 1, For { game_id: Some("SB4P01"), whole: false });
+        let limited = manifest_after(&pack, &models(), &found, For { game_id: Some("SB4P01"), whole: false });
         assert_eq!((limited.versions.is_empty(), limited.made_for()), (true, vec!["SB4E01".to_string()]), "still as it was said");
+        // With the list of how each was made, a copy neither in it nor of these files is one for painted
+        // levels; and a copy made again is still one.
+        put(&pack, 50, "dds");
+        std::fs::write(pack.join("0000000000000003.n.dds"), b"x").unwrap();
+        std::fs::write(pack.join(MADE), "0000000000000001 Network Network\n0000000000000002 Network Network\n0000000000000007 Network Network\n0000000000000007 Gentle Network\n").unwrap();
+        assert_eq!(manifest_after(&pack, &models(), &found, europe).textures, 5);
         // An up to date pack notes the version without being made again.
         record_version(&pack, europe).unwrap();
         assert_eq!(manifest_in(&pack).versions, ["SB4E01", "SB4P01"]);

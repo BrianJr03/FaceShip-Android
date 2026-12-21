@@ -256,7 +256,7 @@ const BANNER_SIZE: usize = 0x72A0;
 /// it, and the game calls such a save corrupt and offers to delete it. A plain picture file of
 /// the size the game checks stands in for the real one, which the game writes at its next save.
 /// A folder with no save in it, or a picture file already there, is left alone.
-fn stand_in_banner(data: &Path) -> io::Result<()> {
+pub(crate) fn stand_in_banner(data: &Path) -> io::Result<()> {
     let (save, banner) = (data.join("GameData.bin"), data.join("banner.bin"));
     if !save.is_file() || banner.exists() {
         return Ok(());
@@ -322,7 +322,15 @@ pub fn take(root: &Path) -> io::Result<()> {
                 std::thread::sleep(std::time::Duration::from_millis(250));
             }
             // A storage that cannot be written to says so when the game saves.
+            #[cfg(not(target_os = "android"))]
             Err(_) => break,
+            // (Said here too: a file copied in over adb belongs to another user, and the game
+            // then runs without holding the storage.)
+            #[cfg(target_os = "android")]
+            Err(e) => {
+                eprintln!("[save] {} could not be opened ({e}): the storage is not held for this game alone", root.join(".in-use").display());
+                break;
+            }
         }
     }
     Ok(())

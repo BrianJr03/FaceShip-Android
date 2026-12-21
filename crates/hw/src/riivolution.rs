@@ -43,6 +43,9 @@ pub struct Memory {
     pub align: u32,
     /// The mod and patch it is of, for the log.
     pub from: String,
+    /// Which of the mods it is of: what it says memory holds is asked of memory without the other
+    /// mods' writes, and with those of the mods before it only where it is not there otherwise.
+    pub of: usize,
 }
 
 /// A mod's save of its own: the folder the game's save is kept in while the mod is on.
@@ -325,13 +328,13 @@ const MOST_DEPTH: usize = 32;
 const MOST_FILES: usize = 200_000;
 
 /// A small text file of a mod, whole; `None` for one that is not there, is not a plain file, is
-/// larger than `MOST_XML`, or is not text.
+/// larger than `MOST_XML`, or cannot be read.
 fn small_text(path: &Path) -> Option<String> {
     let meta = std::fs::symlink_metadata(path).ok()?;
     if !meta.is_file() || meta.len() > MOST_XML {
         return None;
     }
-    std::fs::read_to_string(path).ok()
+    std::fs::read(path).ok().map(sb4_disc::text::decode)
 }
 
 /// A path the XML gives, inside the mod's folder: from the mod's root when it starts with `/`,
@@ -473,7 +476,7 @@ pub fn apply(mods: &[PathBuf], game_id: &str, disc_files: &[String]) -> Applied 
     let mut chosen_by_disc: HashMap<String, PathBuf> = HashMap::new();
     let mut added: Added = HashMap::new();
     // Later mods first, so that earlier ones overwrite what they replace.
-    for sd_root in mods.iter().rev() {
+    for (of, sd_root) in mods.iter().enumerate().rev() {
         let name = sd_root.file_name().map_or_else(|| sd_root.display().to_string(), |n| n.to_string_lossy().into_owned());
         let mut mod_save: Option<SaveFolder> = None;
         let xml_dir = on_disk(&sd_root.join("riivolution"));
@@ -494,7 +497,11 @@ pub fn apply(mods: &[PathBuf], game_id: &str, disc_files: &[String]) -> Applied 
                 applied.skipped.push(format!("{name}: {} is larger than {} MiB, which no mod's file of choices is: not read", xml.display(), MOST_XML >> 20));
                 continue;
             }
-            let Some(mut disc) = small_text(&xml).and_then(|text| parse(&text)) else {
+            let Some(text) = small_text(&xml) else {
+                applied.skipped.push(format!("{name}: {} could not be read", xml.display()));
+                continue;
+            };
+            let Some(mut disc) = parse(&text) else {
                 applied.skipped.push(format!("{name}: {} is not a Riivolution file", xml.display()));
                 continue;
             };
@@ -547,7 +554,7 @@ pub fn apply(mods: &[PathBuf], game_id: &str, disc_files: &[String]) -> Applied 
                                 applied.skipped.push(format!("{from}: a search with nothing to look for"));
                                 continue;
                             }
-                            applied.memory.push(Memory { address: memory.offset | 0x8000_0000, value, original, search: memory.search, align: memory.align.max(1), from: from.clone() });
+                            applied.memory.push(Memory { address: memory.offset | 0x8000_0000, value, original, search: memory.search, align: memory.align.max(1), from: from.clone(), of });
                         }
                         (None, _) if !memory.valuefile.is_empty() => applied.skipped.push(format!("{from}: <memory> file {} is not in the mod", memory.valuefile)),
                         _ => applied.skipped.push(format!("{from}: <memory> at {:#x} with no value it can write", memory.offset)),

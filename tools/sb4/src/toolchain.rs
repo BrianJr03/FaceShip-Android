@@ -512,10 +512,26 @@ fn remove_config(root: &Path) {
 /// headers and its math library, as the dependencies' C does.
 const PROBE: &str = "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <math.h>\nint main(int argc, char **argv) {\n    char *text = malloc(16);\n    strcpy(text, \"ok\");\n    printf(\"%s %f\\n\", text, sqrt((double)argc + 3.0));\n    free(text);\n    return 0;\n}\n";
 
+/// A folder for temporary files that programs run from: the system's own, or where that one does
+/// not let them (`/tmp` mounted `noexec`) one of the player's cache folder.
+pub fn temp_for_programs() -> PathBuf {
+    static FOLDER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    FOLDER
+        .get_or_init(|| {
+            let temp = std::env::temp_dir();
+            if cfg!(windows) || allows_programs(&temp).is_ok() {
+                return temp;
+            }
+            let cache = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).filter(|dir| dir.is_absolute()).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".cache")));
+            cache.map(|cache| cache.join("faceship-setup")).filter(|dir| allows_programs(dir).is_ok()).unwrap_or(temp)
+        })
+        .clone()
+}
+
 /// A folder for a probe, made new.
 fn probe_dir(label: &str) -> Result<PathBuf, String> {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
-    let dir = std::env::temp_dir().join(format!("faceship-probe-{label}-{}-{nanos}", std::process::id()));
+    let dir = temp_for_programs().join(format!("faceship-probe-{label}-{}-{nanos}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     Ok(dir)
 }

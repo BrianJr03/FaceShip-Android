@@ -379,6 +379,27 @@ pub fn run(options: Options) -> Result<(), String> {
     // The game is started in another folder and is given this path.
     let settings_path = std::path::absolute(&settings_path).unwrap_or(settings_path);
     let first_run = !settings_path.exists();
+    // A settings file that cannot be opened is not written over with the defaults: what holds it is
+    // given time, or the player is asked.
+    while let Some(why) = Settings::held(&settings_path) {
+        let problem = format!("The settings file can't be opened: {why}\n\n{}", settings_path.display());
+        if options.screenshot.is_some() || !message_boxes_shown() {
+            return Err(problem);
+        }
+        let answer = rfd::MessageDialog::new()
+            .set_title(WINDOW_TITLE)
+            .set_level(rfd::MessageLevel::Warning)
+            .set_description(format!("{problem}\n\nAnother program may be using it (a backup, a sync or a virus scanner). OK tries again; Cancel closes the launcher, and your settings stay as they are."))
+            .set_buttons(rfd::MessageButtons::OkCancel)
+            .show();
+        if !matches!(answer, rfd::MessageDialogResult::Ok) {
+            return Ok(());
+        }
+    }
+    // Steam's controls, should a game started without the launcher have left them changed.
+    if let Some(folder) = settings_path.parent() {
+        sb4_input::steam::keep_note_in(folder, false);
+    }
     let mut state = State::new(settings_path);
     if options.screenshot.is_none()
         && let Ok(checkout) = &state.updates.checkout
@@ -474,6 +495,7 @@ pub struct LauncherApp {
     pads: Pads,
     /// Which device is in use, for the hints' buttons.
     device: sb4_input::device::Tracker,
+    echo: Echo,
     options: Options,
     last_hovered: Option<Id>,
     /// A replacement look being decoded on a worker thread.
@@ -689,6 +711,7 @@ impl LauncherApp {
             audio,
             pads,
             device: sb4_input::device::Tracker::default(),
+            echo: Echo::default(),
             options,
             last_hovered: None,
             look_job: None,
@@ -903,6 +926,10 @@ impl LauncherApp {
                         return;
                     }
                 }
+                // Steam's controls, should the game have ended without giving them back.
+                if let Some(folder) = self.state.settings_path.parent() {
+                    sb4_input::steam::keep_note_in(folder, false);
+                }
                 self.state.screen_changed = now;
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                 ctx.send_viewport_cmd(ViewportCommand::Focus);
@@ -986,6 +1013,7 @@ impl LauncherApp {
                 self.child = Some(child);
                 self.game_started = std::time::SystemTime::now();
                 self.state.game_running = true;
+                self.state.mods.forget_pictures();
                 self.state.screen_changed = now;
             }
             Err(e) => self.state.show_modal(
@@ -1006,14 +1034,17 @@ impl LauncherApp {
             self.state.show_toast("The game is being extracted: restart the launcher when it is done.", now);
             return;
         }
+        if self.state.mods.busy() {
+            self.state.show_toast("A mod is being installed: restart the launcher when it is done.", now);
+            return;
+        }
         // What is being changed is kept for the next one.
-        let _ = self.state.save();
+        let saved = self.state.save().is_ok();
         let exe = self.state.updates.exe.clone();
-        // In the same working folder, which a path among the arguments may start from.
-        let mut command = Command::new(&exe);
-        command.args(whole_paths(std::env::args_os().skip(1)));
-        if let Some(dir) = exe.parent() {
-            command.current_dir(dir);
+        let mut command = again(&exe);
+        // The game's folder is in the settings, where they could be written.
+        if let (false, Some(dir)) = (saved, &self.state.settings.game.extracted_dir) {
+            command.arg(GAME_FOLDER).arg(dir);
         }
         match command.spawn() {
             Ok(_) => {
@@ -1569,6 +1600,14 @@ fn compositor_period(window: Option<isize>) -> Option<f64> {
     (20.0..=1000.0).contains(&rate).then(|| 1.0 / rate)
 }
 
+/// The rate of a screen Windows calls `told` Hz. It cuts the fraction off: 59 is 59.94, and one
+/// paced at 59 falls behind the screen by a refresh every few seconds, a hitch each time.
+/// (Above these the fraction is less than the pace runs ahead by, see `AHEAD_OF_REFRESH`.)
+#[cfg(windows)]
+fn real_rate(told: u32) -> f64 {
+    f64::from(told + u32::from(matches!(told, 23 | 29 | 47 | 59 | 71 | 74 | 89)))
+}
+
 /// The refresh rate of the display mode of the screen most of the window is on.
 #[cfg(windows)]
 fn mode_period(window: Option<isize>) -> Option<f64> {
@@ -1590,7 +1629,7 @@ fn mode_period(window: Option<isize>) -> Option<f64> {
         if EnumDisplaySettingsW(info.szDevice.as_ptr(), ENUM_CURRENT_SETTINGS, &mut mode) == 0 {
             return None;
         }
-        f64::from(mode.dmDisplayFrequency)
+        real_rate(mode.dmDisplayFrequency)
     };
     // (0 and 1 mean the hardware's default, not a rate.)
     (20.0..=1000.0).contains(&rate).then(|| 1.0 / rate)
@@ -2029,6 +2068,38 @@ fn game_log_path(settings_path: &Path) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("game.log"))
 }
 
+/// The menu moves of a Steam Controller, which arrive twice while Steam runs: from the controller
+/// itself, and as the keys Steam's desktop layout makes of it (which only the game has Steam stop).
+#[derive(Default)]
+struct Echo {
+    /// For each move, when it was last made and whether the controller made it, until its echo.
+    made: [Option<(f64, bool)>; 6],
+}
+
+impl Echo {
+    /// How long after a move the same one from the other side is its echo (seconds).
+    const WITHIN: f64 = 0.15;
+
+    /// This frame's moves, from the keys and from the controller, each heard once.
+    fn heard_once(&mut self, now: f64, keys: NavInput, pad: NavInput) -> NavInput {
+        let each = |n: NavInput| [n.up, n.down, n.left, n.right, n.select, n.back];
+        let (keys, pad) = (each(keys), each(pad));
+        let mut heard = [false; 6];
+        for (i, heard) in heard.iter_mut().enumerate() {
+            if !(keys[i] || pad[i]) {
+                continue;
+            }
+            // (Both in one frame are one move whole, and nothing follows.)
+            let both = keys[i] && pad[i];
+            let echo = !both && self.made[i].take().is_some_and(|(at, by_pad)| by_pad != pad[i] && now - at < Self::WITHIN);
+            *heard = !echo;
+            self.made[i] = (!both && !echo).then_some((now, pad[i]));
+        }
+        let [up, down, left, right, select, back] = heard;
+        NavInput { up, down, left, right, select, back }
+    }
+}
+
 /// Where the game keeps its crash reports: `crashes` beside the settings.
 fn crash_reports_dir(settings_path: &Path) -> PathBuf {
     settings_path.with_file_name("crashes")
@@ -2085,7 +2156,8 @@ const REPORT_WRITTEN: &str = "[crash] a report of this was written to";
 /// one that gives the report's path, which is given once, below): the report has the log's last
 /// lines. One that left none is shown by its last lines, the only clue there is.
 fn game_failure_lines(log: &Path, status: std::process::ExitStatus, report: Option<&Path>) -> Vec<String> {
-    let text = std::fs::read_to_string(log).unwrap_or_default();
+    // (Drivers and libraries write there too, not always in UTF-8.)
+    let text = String::from_utf8_lossy(&std::fs::read(log).unwrap_or_default()).into_owned();
     let lines: Vec<&str> = text.lines().map(str::trim_end).filter(|l| !l.is_empty()).collect();
     let mut shown = Vec::new();
     for (i, line) in lines.iter().enumerate() {
@@ -2182,6 +2254,36 @@ fn build_game_command(
     command
 }
 
+/// Starts the launcher again after its window could not go on (see `main.rs`). `exe` is its
+/// program as it was at the start: Linux gives the file's name of now, and an update moves the
+/// running one aside.
+pub fn start_again(exe: &Path) -> std::io::Result<()> {
+    // (Without starting the game: one may be running still.)
+    let mut command = again(exe);
+    let args: Vec<_> = command.get_args().filter(|arg| *arg != "--play").map(std::ffi::OsStr::to_os_string).collect();
+    let dir = command.get_current_dir().map(Path::to_path_buf);
+    command = Command::new(exe);
+    command.args(args);
+    if let Some(dir) = dir {
+        command.current_dir(dir);
+    }
+    command.spawn().map(drop)
+}
+
+/// The command for the launcher `exe` in this one's place, with the arguments this one was given.
+fn again(exe: &Path) -> Command {
+    let mut command = Command::new(exe);
+    command.args(whole_paths(std::env::args_os().skip(1)));
+    if let Some(dir) = exe.parent() {
+        command.current_dir(dir);
+    }
+    command
+}
+
+/// The option that names the game's folder. It is not given on: the folder is in the settings, and
+/// the player may have chosen another since.
+const GAME_FOLDER: &str = "--game-folder";
+
 /// The options of a run with a window (see `main.rs`) that take a value, and whether that
 /// value names a file or folder: a restarted launcher, started in its own folder, would
 /// otherwise look for it there.
@@ -2209,10 +2311,17 @@ const VALUE_OPTIONS: [(&str, bool); 19] = [
 
 /// The launcher's own arguments, for the one that takes its place, read as `main.rs` reads
 /// them (an option's value is the argument after it, whatever it says): the files and folders
-/// among the values made whole, so it finds the same settings file, saves and folders.
+/// among the values made whole, so it finds the same settings file, saves and folders. The game's
+/// folder is left out (see `GAME_FOLDER`).
 fn whole_paths(mut args: impl Iterator<Item = std::ffi::OsString>) -> Vec<std::ffi::OsString> {
     let mut out = Vec::new();
     while let Some(arg) = args.next() {
+        if arg == GAME_FOLDER {
+            if args.next().is_none() {
+                out.push(arg);
+            }
+            continue;
+        }
         let takes = VALUE_OPTIONS.iter().find(|(name, _)| arg == *name).map(|&(_, path)| path);
         out.push(arg);
         if let Some(path) = takes
@@ -2408,6 +2517,8 @@ impl eframe::App for LauncherApp {
         } else if self.state.typing_search() {
             // The keys type into the search box: only the gamepad still moves (and so leaves it).
             NavInput::from_pad(&pad_nav)
+        } else if self.pads.kind() == sb4_settings::PadKind::Steam {
+            self.echo.heard_once(now, NavInput::read(ctx, &[]), NavInput::from_pad(&pad_nav))
         } else {
             NavInput::read(ctx, &pad_nav)
         };
@@ -2508,6 +2619,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_steam_controllers_move_is_heard_once_whichever_way_comes_first() {
+        let none = NavInput::default();
+        let down = NavInput { down: true, ..none };
+        let mut echo = Echo::default();
+        assert_eq!(echo.heard_once(1.0, none, down), down, "the controller's");
+        assert_eq!(echo.heard_once(1.02, down, none), none, "Steam's key for the same press");
+        assert_eq!(echo.heard_once(1.10, down, none), down, "a second key press is one of its own");
+        assert_eq!(echo.heard_once(1.12, none, down), none, "and the controller's echo of it is not");
+        assert_eq!(echo.heard_once(2.0, down, down), down, "both in one frame");
+        assert_eq!(echo.heard_once(2.05, down, none), down, "nothing was left to follow");
+        assert_eq!(echo.heard_once(3.0, none, down), down);
+        assert_eq!(echo.heard_once(3.5, down, none), down, "too late for an echo");
+        // Each move has its own.
+        let up = NavInput { up: true, ..none };
+        assert_eq!(echo.heard_once(4.0, none, up), up);
+        assert_eq!(echo.heard_once(4.01, down, none), down);
+        assert_eq!(echo.heard_once(4.02, up, none), none);
+    }
+
+    #[test]
     fn scale_follows_the_smaller_window_side() {
         let at = |w: f32, h: f32| interface_scale(Rect::from_min_size(pos2(0.0, 0.0), vec2(w, h)));
         assert_eq!(at(1180.0, 720.0), 1.0);
@@ -2524,6 +2655,12 @@ mod tests {
         // 1920x1080 at 150 %, less the taskbar; and a small laptop's screen enlarged.
         assert_eq!(start_size(Some((1280.0, 672.0))), ((1280.0, 672.0), (960.0, 600.0)));
         assert_eq!(start_size(Some((910.0, 464.0))), ((910.0, 464.0), (910.0, 464.0)));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_rate_told_without_its_fraction_is_the_one_above_it() {
+        assert_eq!([59, 60, 74, 143, 144, 165].map(real_rate), [60.0, 60.0, 75.0, 143.0, 144.0, 165.0]);
     }
 
     #[test]
@@ -2569,6 +2706,10 @@ mod tests {
         assert_eq!(lines.len(), 4, "{lines:?}");
         assert!(lines[0].starts_with("[crash] guest read"), "{lines:?}");
         assert_eq!(lines.iter().filter(|line| line.contains("crash-20261217-203142.txt")).count(), 1, "{lines:?}");
+        // A line in no encoding known (a path in the system's own) does not hide the others.
+        std::fs::write(&log, b"one\nC:\\Jos\xe9\nthree\nerror: the disc\n").unwrap();
+        let lines = game_failure_lines(&log, status, None);
+        assert!(lines.iter().any(|line| line == "error: the disc"), "{lines:?}");
         // Without a report the last lines are the only clue, and are shown.
         std::fs::write(&log, "one\ntwo\nthree\nfour\n").unwrap();
         let lines = game_failure_lines(&log, status, None);
@@ -3062,6 +3203,10 @@ mod tests {
         // An option left without its value is passed on as it is.
         let args = ["--play", "--nand"].map(std::ffi::OsString::from);
         assert_eq!(whole_paths(args.clone().into_iter()), args);
+        // The game's folder is in the settings by then, and may be another; without its value the
+        // option is passed on as it is.
+        let args = ["--game-folder", "rel", "--play", "--game-folder"].map(std::ffi::OsString::from);
+        assert_eq!(whole_paths(args.clone().into_iter()), [args[2].clone(), args[3].clone()]);
         // The frame log's file too; and what is given on to the game, whatever it says, is not read
         // as the launcher's own.
         let args = ["--frame-log", "log.txt", "--game-arg", "--settings", "--play"].map(std::ffi::OsString::from);

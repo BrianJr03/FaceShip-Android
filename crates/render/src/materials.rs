@@ -47,7 +47,8 @@ pub fn told(bp: &dyn Fn(u32) -> u32, xf: &dyn Fn(u32) -> u32, units: &[Option<Ma
     let coordinates = xf(0x3F).min(8);
     // The surface textures the stages read, each once, in the stages' order: its unit, the
     // coordinate it is read by, and whether that reading may carry maps.
-    let mut surfaces: Vec<(u32, u32, bool)> = Vec::new();
+    // (No more than there are units: a draw's is worked out for every picture traced.)
+    let (mut listed, mut count) = ([(0u32, 0u32, false); 8], 0);
     let (mut glossy, mut metal) = (false, false);
     for s in 0..stages {
         let order = bp(0x28 + s / 2) >> (12 * (s & 1)) & 0xFFF;
@@ -59,7 +60,7 @@ pub fn told(bp: &dyn Fn(u32) -> u32, xf: &dyn Fn(u32) -> u32, units: &[Option<Ma
             metal |= material.flags & flag::METAL_REFLECTION != 0;
             continue;
         }
-        if material.flags & flag::NUMBERS != 0 || surfaces.iter().any(|(unit, ..)| *unit == map) {
+        if material.flags & flag::NUMBERS != 0 || listed[..count].iter().any(|(unit, ..)| *unit == map) {
             continue;
         }
         // Read by a coordinate of the vertices' own (kind 0, rows 5 to 12: see `transform` in
@@ -67,10 +68,12 @@ pub fn told(bp: &dyn Fn(u32) -> u32, xf: &dyn Fn(u32) -> u32, units: &[Option<Ma
         let info = xf(0x40 + coordinate);
         let own = coordinate < coordinates && info >> 4 & 7 == 0 && (5..=12).contains(&(info >> 7 & 31));
         let bent = bp(0x10 + s) & 0x17_FE00 != 0;
-        surfaces.push((map, coordinate, own && !bent));
+        listed[count] = (map, coordinate, own && !bent);
+        count += 1;
     }
+    let surfaces = &listed[..count];
     let mut out = Told { base: None, maps: 0, roughness: PLAIN_ROUGHNESS, metallic: 0 };
-    match surfaces[..] {
+    match *surfaces {
         [] => {}
         [(unit, coordinate, mapped)] => {
             let m = units[unit as usize].unwrap_or_default();

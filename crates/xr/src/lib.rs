@@ -6,6 +6,15 @@
 //! next frame, and says when that frame will be seen.
 #![deny(unsafe_op_in_unsafe_fn)]
 
+/// `eprintln!`, but a log that cannot be written (the disk is full) ends nothing: std's own fails
+/// the program there.
+macro_rules! say {
+    ($($arg:tt)*) => {{
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), $($arg)*);
+    }};
+}
+
 mod controls;
 mod loader;
 mod screen;
@@ -65,11 +74,11 @@ impl Xr {
             let tried = loader::load(&candidate).and_then(Xr::with_runtime);
             match tried {
                 Ok(xr) => {
-                    eprintln!("VR: {} ({}), runtime {}", xr.runtime_name, candidate.who, candidate.manifest.display());
+                    say!("VR: {} ({}), runtime {}", xr.runtime_name, candidate.who, candidate.manifest.display());
                     return Ok(xr);
                 }
                 Err(e) => {
-                    eprintln!("VR: {} ({}): {e}", candidate.who, candidate.manifest.display());
+                    say!("VR: {} ({}): {e}", candidate.who, candidate.manifest.display());
                     first_error.get_or_insert(e);
                 }
             }
@@ -360,7 +369,8 @@ impl Session {
                 },
                 Event::InstanceLossPending(_) => return Ok(Status::Exit),
                 // The runtime put the view straight itself (its own recentre): follow it.
-                Event::ReferenceSpaceChangePending(_) => self.recenter = true,
+                // (The seat's own space alone: a play area drawn again moves the stage's.)
+                Event::ReferenceSpaceChangePending(change) => self.recenter |= change.reference_space_type() == xr::ReferenceSpaceType::LOCAL,
                 _ => {}
             }
         }
@@ -429,10 +439,11 @@ impl Session {
         self.controls.turning = on;
     }
 
-    /// VR's full dive: the head's turn the screen (the panel) is turned by, as a quaternion (x, y,
-    /// z, w) in the seat's space, for where the pointer meets it; `None` for the seat's own.
-    pub fn set_pointer_turn(&mut self, turn: Option<[f32; 4]>) {
-        self.controls.pointer_turn = turn;
+    /// VR's full dive: where the head is that the screen (the panel) goes with, in the seat's
+    /// space, and the turn of it the screen is turned by, as a quaternion (x, y, z, w), for where
+    /// the pointer meets it; zero and `None` for the seat's own.
+    pub fn set_pointer_from(&mut self, from: [f32; 3], turn: Option<[f32; 4]>) {
+        (self.controls.pointer_from, self.controls.pointer_turn) = (from, turn);
     }
 
     pub fn controls(&mut self, frame: &Frame, screen: &Screen, rumble: bool) -> Reading {

@@ -288,7 +288,7 @@ impl Overlay {
         self.state = match art.and_then(|art| Drawer::new(gpu, alloc, art, setup)) {
             Ok(drawer) => State::Ready(Box::new(drawer)),
             Err(e) => {
-                eprintln!("[render] the performance overlay and the settings menu cannot be shown: {e}");
+                eprintln!("[render] the performance overlay cannot be shown: {e}");
                 sb4_perf::set_mode(sb4_perf::OFF);
                 self.stats.clear();
                 self.last_present_us = None;

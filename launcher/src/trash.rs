@@ -76,7 +76,21 @@ mod platform {
         let trash = std::path::PathBuf::from(home).join(".Trash");
         std::fs::create_dir_all(&trash)?;
         let to = super::free_name(&trash, path)?;
-        std::fs::rename(path, to)
+        match std::fs::rename(path, to) {
+            // On another drive than the home folder: into that drive's own Trash, where Finder shows
+            // it with the others.
+            Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {
+                use std::os::unix::fs::DirBuilderExt;
+                let path = super::whole_path(path)?;
+                // SAFETY: `getuid` has no preconditions and cannot fail.
+                let uid = unsafe { libc::getuid() };
+                let trash = super::drive_top(&path)?.join(".Trashes").join(uid.to_string());
+                let cannot = |e: io::Error| io::Error::new(e.kind(), format!("it is on another drive, whose Trash can't be used ({e}): move {} to the Trash in Finder", path.display()));
+                std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&trash).map_err(cannot)?;
+                std::fs::rename(&path, super::free_name(&trash, &path)?).map_err(cannot)
+            }
+            done => done,
+        }
     }
 }
 
@@ -98,7 +112,8 @@ mod platform {
             Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {
                 // SAFETY: `getuid` has no preconditions and cannot fail.
                 let uid = unsafe { libc::getuid() };
-                let top = drive_top(path)?;
+                let path = &super::whole_path(path)?;
+                let top = super::drive_top(path)?;
                 let trash = top.join(format!(".Trash-{uid}"));
                 {
                     use std::os::unix::fs::DirBuilderExt;
@@ -111,21 +126,6 @@ mod platform {
             }
             other => other,
         }
-    }
-
-    /// The top folder of the drive `path` is on: the last folder up from it on the same device.
-    fn drive_top(path: &Path) -> io::Result<PathBuf> {
-        use std::os::unix::fs::MetadataExt;
-        let whole = std::path::absolute(path)?;
-        let mut top = whole.parent().ok_or_else(|| io::Error::other("no folder"))?.to_path_buf();
-        let device = std::fs::metadata(&top)?.dev();
-        while let Some(up) = top.parent() {
-            if std::fs::metadata(up)?.dev() != device {
-                break;
-            }
-            top = up.to_path_buf();
-        }
-        Ok(top)
     }
 
     /// Now, as the Trash's notes write it (local time, `YYYY-MM-DDThh:mm:ss`).
@@ -141,6 +141,34 @@ mod platform {
             format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec)
         }
     }
+}
+
+/// `path` with the links in the folders above it followed: a mods folder that is a link to another
+/// drive is on that drive, and the folders above the link are not. (`path` itself may be a link,
+/// which is what is moved then.)
+#[cfg(unix)]
+fn whole_path(path: &Path) -> io::Result<PathBuf> {
+    let whole = std::path::absolute(path)?;
+    match (whole.parent(), whole.file_name()) {
+        (Some(folder), Some(name)) => Ok(std::fs::canonicalize(folder)?.join(name)),
+        _ => Err(io::Error::other("no folder")),
+    }
+}
+
+/// The top folder of the drive `path` (a [`whole_path`]) is on: the last folder up from it on the
+/// same device.
+#[cfg(unix)]
+fn drive_top(path: &Path) -> io::Result<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let mut top = path.parent().ok_or_else(|| io::Error::other("no folder"))?.to_path_buf();
+    let device = std::fs::metadata(&top)?.dev();
+    while let Some(up) = top.parent() {
+        if std::fs::metadata(up)?.dev() != device {
+            break;
+        }
+        top = up.to_path_buf();
+    }
+    Ok(top)
 }
 
 /// The names for `path` in a bin, first to last: its own, then with " 2", " 3"... after it.

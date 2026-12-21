@@ -1155,12 +1155,15 @@ const HD_UPLOADS_PER_FRAME: usize = 16;
 /// (in MiB) sets another figure. A texture whose copy would take them past it keeps its original
 /// (until it is put in place again, when its copy is asked for anew). The built pack takes about
 /// 130 MB in a level; a texture pack at eight times the console's size can take gigabytes.
-fn hd_memory_cap(heaps: &[(u64, bool)], set: Option<&str>) -> usize {
+/// `free` is given where that heap is all the memory there is, a phone's: the memory now free, of
+/// which they take no more than a quarter, as a system that runs out ends the game.
+fn hd_memory_cap(heaps: &[(u64, bool)], free: Option<u64>, set: Option<&str>) -> usize {
     if let Some(mib) = set.and_then(|v| v.trim().parse::<u64>().ok()) {
         return usize::try_from(mib.saturating_mul(1 << 20)).unwrap_or(usize::MAX);
     }
     let own = heaps.iter().filter(|(_, local)| *local).map(|(size, _)| *size).max().unwrap_or(0);
-    usize::try_from(own / 2).unwrap_or(usize::MAX).max(256 << 20)
+    let most = free.map_or(own / 2, |free| (own / 2).min(free / 4));
+    usize::try_from(most).unwrap_or(usize::MAX).max(256 << 20)
 }
 /// The most staging room a frame slot keeps once frames need no more than a quarter of it.
 const STAGING_KEPT: u64 = 64 << 20;
@@ -2568,7 +2571,9 @@ impl ClearPass {
         let kept = vk::PipelineColorBlendAttachmentState::default().color_write_mask(vk::ColorComponentFlags::empty());
         let attachments = [vk::PipelineColorBlendAttachmentState::default().color_write_mask(mask), kept, kept, kept];
         let blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&attachments[..count]);
-        let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
+        // (The front face too, which this has no use for: one of its own would take the place of the
+        // one set for the pass, and the draws after it be culled the wrong way round.)
+        let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR, vk::DynamicState::FRONT_FACE];
         let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
         let color_formats = [builder.color_format, vk::Format::UNDEFINED, upscale::MOTION_FORMAT, upscale::REACTIVE_FORMAT];
         let mut rendering =
@@ -2724,6 +2729,9 @@ pub struct Renderer {
     /// as for the upscaler).
     tracer: Option<trace::Tracer>,
     trace_broken: bool,
+    /// The size of the render target the path tracer could not make its pictures for (no room on
+    /// the card): drawn without it at that size, until it is switched on anew.
+    trace_failed: Option<vk::Extent2D>,
     traced_views: Option<trace::LightViews>,
     /// The game frame being drawn, and the one the upscaler's last picture was of.
     drawing: u64,
@@ -2787,6 +2795,8 @@ pub struct Renderer {
     upscaled_last: bool,
     /// How long [`Renderer::wait_for_place`] waited for the next picture, for what measures it.
     waited_for_place: Duration,
+    /// Reflex's or Anti-Lag's sleep for the next picture shown is over ([`Renderer::wait_for_place`]).
+    slept_for_place: bool,
     /// Where this picture's jitter is among the words of the frame slot's buffer (two of them,
     /// then two zeros for what is not shifted).
     jitter_at: u32,
@@ -2977,6 +2987,11 @@ pub struct Renderer {
     /// The draws of the game's interface in the frame being drawn for an eye
     /// ([`Self::hud_kinds`]), and whether the draw being made is one.
     immersive_hud: Vec<u8>,
+    /// What [`Self::immersive_pass`] worked out of the game frame it drew last, for the other eye
+    /// and the headset's next frames of it: which frame it is of (its number, its commands and
+    /// the copies known), and its `immersive_stale` and `immersive_hud`, which are in their places
+    /// only while an eye is drawn. (`immersive_marked` and `eye_spared` stay in theirs.)
+    eye_lists: Option<((u64, usize, usize), Vec<bool>, Vec<u8>)>,
     /// VR's comfort vignette on the eye being drawn: how strong, and its middle across and down
     /// the eye's picture (see [`Self::render_immersive_eye`]).
     eye_vignette: Option<(f32, [f32; 2])>,
@@ -3029,7 +3044,7 @@ pub struct Renderer {
     /// to the headset (the kept picture itself stays as the game left it).
     menu_screen: Option<Image>,
     /// The picture of a display copy that has a copy filter or a gamma, made when one does.
-    filtered: Option<Image>,
+    filtered: [Option<Image>; 2],
     /// Display copies mix each line with those above and below it as their copy filter says,
     /// as the console does (the Graphics page's Console line blending, or
     /// `SB4_COPY_FILTER=console`). The game's own filter for the pictures
@@ -3199,11 +3214,11 @@ impl CopyPass {
     }
 }
 
-/// Writes the pipeline cache out, if there is a place for it.
 /// Writes the pipeline cache to `path`, unless it holds just what was read from there at the
-/// start (`read`: see `specialize::Saved::guarded`).
-fn save_pipeline_cache(device: &ash::Device, cache: vk::PipelineCache, path: Option<&std::path::Path>, read: Option<(usize, u64)>) {
-    let Some(path) = path else { return };
+/// start (`read`: see `specialize::Saved::guarded`). Returns how what it wrote is known again, where
+/// the program goes on after it.
+fn save_pipeline_cache(device: &ash::Device, cache: vk::PipelineCache, path: Option<&std::path::Path>, read: Option<(usize, u64)>) -> Option<(usize, u64)> {
+    let path = path?;
     let reading = sb4_perf::timing();
     let data = unsafe { device.get_pipeline_cache_data(cache) };
     sb4_perf::slow("pipeline cache read from the driver", reading);
@@ -3211,13 +3226,19 @@ fn save_pipeline_cache(device: &ash::Device, cache: vk::PipelineCache, path: Opt
     match data {
         Ok(data) if specialize::unchanged(read, &data) => sb4_perf::slow("pipeline cache unchanged", writing),
         Ok(data) => {
-            if let Err(e) = specialize::save_cache(path, &cache_shaders(), &data) {
-                eprintln!("[render] could not write {}: {e}", path.display());
-            }
+            let written = specialize::save_cache(path, &cache_shaders(), &data);
             sb4_perf::slow("pipeline cache written", writing);
+            match written {
+                #[cfg(target_os = "android")]
+                Ok(()) => return Some(specialize::guarded(&data)),
+                #[cfg(not(target_os = "android"))]
+                Ok(()) => {}
+                Err(e) => eprintln!("[render] could not write {}: {e}", path.display()),
+            }
         }
         Err(_) => {}
     }
+    None
 }
 
 fn vk_err(what: &'static str) -> impl Fn(vk::Result) -> String {
@@ -3919,7 +3940,7 @@ impl Renderer {
             eprintln!("[render] upscaler: off in the settings (one chosen in the game's menu is on from the next start)");
         }
         // FSR's presents from queues of its own, asked for with the device.
-        let mut framegen = match backend.as_ref() {
+        let framegen = match backend.as_ref() {
             // (Not with the built-in upscaler: untried together.)
             Some(b) if generation == Generation::Fsr && !matches!(b, upscale::Backend::Stretch) => {
                 crate::framegen::wanted(generation, settings.kits.as_deref(), validation)
@@ -3929,6 +3950,9 @@ impl Renderer {
         sb4_perf::milestone("upscaler kit loaded");
         let gpu = Gpu::new(window, validation, host, &settings.gpu, backend.as_ref().and_then(upscale::Backend::needs), framegen.is_some())?;
         sb4_perf::milestone("Vulkan device made");
+        // (Dropped before the device where a later step fails, as what is made from here on is:
+        // Streamline shuts down while its device is there.)
+        let mut framegen = framegen;
         let backend = backend.filter(|b| b.needs().is_none() || gpu.kit_ready);
         // MetalFX where MoltenVK does not hand over its Metal objects (a setting saved on another
         // Mac): drawn at the window's own size, not smaller and stretched for good.
@@ -4214,7 +4238,7 @@ impl Renderer {
         {
             if cfg!(target_os = "macos") {
                 eprintln!("[render] low latency is on in the settings, but this Vulkan driver has no present wait: it is turned off");
-            } else if cfg!(target_os = "linux") {
+            } else if cfg!(any(target_os = "linux", target_os = "android")) {
                 eprintln!("[render] low latency is on in the settings, but this graphics card's driver has neither NVIDIA Reflex nor AMD Anti-Lag: it is turned off");
             } else {
                 eprintln!("[render] Reflex is on in the settings, but this graphics card or its driver does not have it: it is turned off");
@@ -4279,7 +4303,11 @@ impl Renderer {
             .iter()
             .map(|h| (h.size, h.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL)))
             .collect();
-        let hd_cap = hd_memory_cap(&heaps, std::env::var("SB4_HD_MEMORY").ok().as_deref());
+        #[cfg(target_os = "android")]
+        let free = sb4_perf::system::available_memory();
+        #[cfg(not(target_os = "android"))]
+        let free = None;
+        let hd_cap = hd_memory_cap(&heaps, free, std::env::var("SB4_HD_MEMORY").ok().as_deref());
         let mix_shown_lines = settings.line_blend || std::env::var("SB4_COPY_FILTER").as_deref() == Ok("console");
         let log = settings.frame_log.clone().map(FrameLog::new);
         let ahead = Arc::new(StagingAhead::new(gpu.host_buffer_maker(), if hd.is_some() { HD_UPLOAD_BUDGET as u64 } else { 0 }));
@@ -4317,6 +4345,7 @@ impl Renderer {
             motion_reset: true,
             tracer: None,
             trace_broken: false,
+            trace_failed: None,
             traced_views: None,
             drawing: 0,
             upscaled_of: u64::MAX,
@@ -4344,6 +4373,7 @@ impl Renderer {
             between_allowed: false,
             upscaled_last: true,
             waited_for_place: Duration::ZERO,
+            slept_for_place: false,
             jitter_at: 0,
             epoch: 0,
             window: size,
@@ -4438,6 +4468,7 @@ impl Renderer {
             immersive_eye: None,
             eye_at: 0,
             immersive_hud: Vec::new(),
+            eye_lists: None,
             eye_vignette: None,
             eye_fade: 1.0,
             panel_now: false,
@@ -4458,7 +4489,7 @@ impl Renderer {
             vr_screen: false,
             screen: None,
             menu_screen: None,
-            filtered: None,
+            filtered: [None, None],
             mix_shown_lines,
             room_pack: None,
             picture_size: None,
@@ -5187,9 +5218,34 @@ impl Renderer {
     /// none is presented. A Wayland compositor gives a hidden window's pictures back only once it
     /// shows, and waiting for one would hold the window's thread up until then. The swapchain
     /// stays, so that the window shows again at once.
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(windows))]
     pub fn set_unseen(&mut self, unseen: bool) {
         self.unseen = unseen;
+    }
+
+    /// Android: the window has a surface again after the app was in the background, another than
+    /// the one it had, which the system took away: what is drawn on is made for this one. (Until
+    /// it is there none is made: see [`Renderer::recreate_swapchain_now`].)
+    #[cfg(target_os = "android")]
+    pub fn set_window(&mut self, window: crate::gpu::NativeWindow) {
+        self.gpu.set_window(window);
+        (self.recreate, self.surface_lost) = (true, true);
+    }
+
+    /// Android: the app goes to the background, where the system may end it without a word: the
+    /// pipelines made so far are written now, as they are when the game ends.
+    #[cfg(target_os = "android")]
+    pub fn save_pipelines(&mut self) {
+        // (The caches can be read while a compiling thread still adds to its own.)
+        let d = self.gpu.device.clone();
+        if !self.compiler_caches.is_empty()
+            && let Err(e) = unsafe { d.merge_pipeline_caches(self.cache, &self.compiler_caches) }
+        {
+            eprintln!("[render] could not put the pipeline caches together: {e}");
+        }
+        if let Some(written) = save_pipeline_cache(&d, self.cache, self.cache_path.as_deref(), self.cache_read) {
+            self.cache_read = Some(written);
+        }
     }
 
     /// HDR was turned on or off for the window's screen, or the window is on another: what the
@@ -5215,6 +5271,10 @@ impl Renderer {
 
     fn recreate_swapchain_now(&mut self) -> Result<()> {
         self.recreate = false;
+        // (Android: the window's surface went with the app to the background, and the one the
+        // window gives until it is back is gone: its own is made when it is there, in
+        // `set_window`.)
+        let no_surface = cfg!(target_os = "android") && self.unseen;
         // Frame generation's context is made again for the new swapchain's size, with the old
         // one's presents done: first, as FSR's threads present on queues of their own, which
         // the wait for the whole GPU must not overlap.
@@ -5227,10 +5287,12 @@ impl Renderer {
             if let Some(old) = old.take() {
                 self.gpu.destroy_swapchain(old);
             }
-            self.gpu.remake_surface()?;
-            self.surface_lost = false;
+            if !no_surface {
+                self.gpu.remake_surface()?;
+                self.surface_lost = false;
+            }
         }
-        let new = if self.window.0 == 0 || self.window.1 == 0 {
+        let new = if self.window.0 == 0 || self.window.1 == 0 || no_surface {
             Ok(None)
         } else {
             self.gpu.create_swapchain(
@@ -6300,7 +6362,15 @@ impl Renderer {
 
     /// Whether the game's 3D scenes are path traced (on, the card traces rays, on the window).
     fn tracing_wanted(&self) -> bool {
-        self.settings.path_tracing.on && self.gpu.ray_tracing.is_some() && self.picture_size.is_none() && !self.trace_broken
+        self.settings.path_tracing.on && self.gpu.ray_tracing.is_some() && self.picture_size.is_none() && !self.trace_broken && self.trace_failed != Some(self.efb_extent())
+    }
+
+    /// The path tracer could not trace a picture at the render target's size: drawn without it
+    /// there (see `trace_failed`).
+    fn trace_fails(&mut self, why: &str) {
+        let extent = self.efb_extent();
+        eprintln!("[render] path tracing is off at {}x{}, until the picture's size changes or it is switched on again: {why}", extent.width, extent.height);
+        self.trace_failed = Some(extent);
     }
 
     /// What a game picture has cost lately, in milliseconds (an average over the last ten or
@@ -6514,6 +6584,7 @@ impl Renderer {
             self.count_shown_anew();
             self.settings.path_tracing = tracing;
             if tracing.on {
+                self.trace_failed = None;
                 self.make_ahead();
             }
         }
@@ -6553,14 +6624,20 @@ impl Renderer {
     }
 
     /// Waits until the graphics card is done with the picture whose place the next one takes, as
-    /// drawing it begins with. For whoever chooses the moment it shows: chosen after this, that
-    /// is as late as it can be, and as far from the one before as the card is.
+    /// drawing it begins with, and with Reflex or Anti-Lag until the driver says to begin. For
+    /// whoever chooses the moment it shows: chosen after this, that is as late as it can be, and as
+    /// far from the one before as the card is.
     pub fn wait_for_place(&mut self) {
         let waiting = Instant::now();
         self.turn_to(Stage::Card);
         // (What goes wrong here does again as the picture is drawn, and is told then.)
         let _ = unsafe { self.gpu.device.wait_for_fences(&[self.frames[self.current].fence], true, u64::MAX) };
         self.turn_to(Stage::Waiting);
+        // (Once for each picture shown: one that was not drawn after all leaves its sleep to the next.)
+        if !self.slept_for_place && !self.unseen && self.swapchain.is_some() {
+            self.reflex_sleep();
+            self.slept_for_place = true;
+        }
         self.waited_for_place += waiting.elapsed();
     }
 
@@ -6641,7 +6718,7 @@ impl Renderer {
         let paused = std::mem::replace(&mut self.generation_paused, menu);
         let gap = since.is_some_and(|ms| ms > 250.0) || paused;
         job.reset = upscale.reset || self.motion_reset || generating && gap;
-        let drawn = [Some(&self.efb_color), self.filtered.as_ref()].into_iter().flatten().find(|image| image.image == picture).unwrap_or(&self.efb_color);
+        let drawn = std::iter::once(&self.efb_color).chain(self.filtered.iter().flatten()).find(|image| image.image == picture).unwrap_or(&self.efb_color);
         let depth = self.scene_depth.as_ref().filter(|_| self.depth_saved).unwrap_or(&self.efb_depth);
         if !job.reset && src.offset == vk::Offset2D::default() && upscale.goes_between() {
             let mut garbage = Vec::new();
@@ -6775,13 +6852,16 @@ impl Renderer {
         self.overlay.slot_ready(&self.gpu, &mut self.alloc, f)?;
         mark("let go", None);
         let recording = std::time::Instant::now();
-        let prepared = if game { self.prepared } else { self.room_prepared };
+        // (An eye of VR's immersive view draws the game's own frame, which the window's drawing has
+        // prepared: its textures and models are there, and the pack is the game's.)
+        let of_game = game || self.eye_pass;
+        let prepared = if of_game { self.prepared } else { self.room_prepared };
         let first_time = frame.number != prepared || frame.number == 0;
         if first_time {
             // The game's pack is the renderer's; the VR room's stream keeps the one it was made
             // with, which its own frames say.
             match &frame.texture_pack {
-                Some(pack) if game => self.use_texture_pack(pack.clone()),
+                Some(pack) if of_game => self.use_texture_pack(pack.clone()),
                 Some(pack) => {
                     if pack.is_some() {
                         self.start_hd_loader();
@@ -6796,6 +6876,10 @@ impl Renderer {
             for id in &frame.evictions {
                 for image in [self.textures.remove(id), self.spares.remove(id)].into_iter().flatten() {
                     self.frames[f].garbage.push(image);
+                }
+                // (And what each eye of VR's immersive view made of a copy for itself.)
+                for (kept, spares) in &mut self.eye_copies {
+                    self.frames[f].garbage.extend([kept.remove(id), spares.remove(id)].into_iter().flatten());
                 }
                 self.hd_pending.remove(id);
                 self.unshow_hd(*id);
@@ -6849,6 +6933,7 @@ impl Renderer {
             // from their light, as traced: those between are moved on from the last it made, and
             // the light they are drawn by shows only where that had nothing, see `moved.wgsl`.)
             let tracing = self.tracing_wanted();
+            crate::TRACES_LIGHT.store(tracing || !self.settings.path_tracing.on, std::sync::atomic::Ordering::Relaxed);
             let allowed = one_of_many && self.motion_on && !self.motion_reset && !self.generates_frames();
             // (With Ray Reconstruction, one a game frame and no more, the first: each it makes is
             // the light traced anew, and two in a frame of the game's where the card's time was near
@@ -6971,7 +7056,7 @@ impl Renderer {
         // leaves it to the next.)
         let shot = if matches!(pass, Pass::Game) && first_time { SHOT.lock().unwrap_or_else(|e| e.into_inner()).clone() } else { None };
         // A frame for the dump folder, and one read back at all (that, or a shot).
-        let dump_wanted = (first_time || self.dump_as.is_some() || (show && self.shown_dumped.is_some()))
+        let dump_wanted = (first_time || (self.eye_pass && matches!(pass, Pass::Preview)) || self.dump_as.is_some() || (show && self.shown_dumped.is_some()))
             && match pass {
                 Pass::Game if self.shown_dumped.is_some() => {
                     show && self.settings.dump.as_ref().is_some_and(|d| frame.picture >= d.from && d.to.is_none_or(|to| frame.picture <= to)) && dump_only(frame.picture)
@@ -7039,7 +7124,7 @@ impl Renderer {
         if first_time {
             let geometry: usize = frame.geometry_uploads.iter().map(|u| u.vertices.len() + 4 * u.indices.len()).sum();
             self.turn_to(Stage::Textures);
-            let pack = if game { self.settings.texture_pack.clone() } else { self.room_pack.clone() };
+            let pack = if of_game { self.settings.texture_pack.clone() } else { self.room_pack.clone() };
             mark("before textures", None);
             let textures = self.upload_textures(frame, f, geometry, pack)?;
             mark("textures", None);
@@ -7050,7 +7135,7 @@ impl Renderer {
             last_mark = Self::last_mark(&hud, frame);
             let asked: &[Peek] = if game && frame.peek_answers.is_some() { &frame.peeks } else { &[] };
             split = self.plan_split(f, frame, &hud, show && game, asked, first_shown);
-            if game {
+            if of_game {
                 self.prepared = frame.number;
             } else {
                 self.room_prepared = frame.number;
@@ -7064,13 +7149,16 @@ impl Renderer {
         let mut paced = Duration::ZERO;
         if game && show && !self.unseen && first_shown.is_some() {
             // Reflex: the frame starts when the driver says, just in time for the graphics
-            // card to take it, so none waits in a queue.
-            let sleeping = Instant::now();
-            self.reflex_sleep();
-            let slept = sleeping.elapsed();
-            paced += slept;
-            if measuring {
-                waited += slept;
+            // card to take it, so none waits in a queue. (Before its moment was chosen, where
+            // that is chosen: see `wait_for_place`.)
+            if !std::mem::take(&mut self.slept_for_place) {
+                let sleeping = Instant::now();
+                self.reflex_sleep();
+                let slept = sleeping.elapsed();
+                paced += slept;
+                if measuring {
+                    waited += slept;
+                }
             }
             self.reflex_mark(vk::LatencyMarkerNV::SIMULATION_START);
             self.reflex_mark(vk::LatencyMarkerNV::SIMULATION_END);
@@ -7187,8 +7275,9 @@ impl Renderer {
             }
             // A scene kept empties its frame's coverage first, each time it is handed over: it
             // marks by the number it was recorded with, and what it marks moves from picture to
-            // picture (by the words), so the marks of the picture before would count as well.
-            if keeping.is_some() && let Some(cover) = self.cover.get(f) {
+            // picture (by the words), so the marks of the picture before would count as well. (Not
+            // one the interface is split off: it marks nothing, and `draw_over` empties it for that.)
+            if keeping.is_some() && split.is_none() && let Some(cover) = self.cover.get(f) {
                 let shaders = (vk::PipelineStageFlags2::FRAGMENT_SHADER, vk::AccessFlags2::SHADER_STORAGE_READ | vk::AccessFlags2::SHADER_STORAGE_WRITE);
                 let transfer = (vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_WRITE);
                 buffer_barrier(&d, cmd, cover.buffer, shaders, transfer);
@@ -7362,7 +7451,7 @@ impl Renderer {
                     }
                     if clear.clear_color && self.motion_on {
                         // A new picture: nothing has moved yet.
-                        for n in 1..3 {
+                        for n in MOTION_SLOT as u32..WITH_MOTION as u32 {
                             attachments.push(vk::ClearAttachment {
                                 aspect_mask: vk::ImageAspectFlags::COLOR,
                                 color_attachment: n,
@@ -7402,7 +7491,8 @@ impl Renderer {
                         again: last_mark.is_some_and(|last| last > i),
                         beside: [0.0; 2],
                         tag: match replayed_tag {
-                            Some(tag) if i == from => tag,
+                            // (With the interface split off, none of its marks is in the scene.)
+                            Some(tag) if i == from && split.is_none() => tag,
                             _ => self.cover_tag,
                         },
                     };
@@ -8094,6 +8184,35 @@ impl Renderer {
         self.swap_target(&mut target);
         self.immersive_eye = Some(words);
         self.eye_pass = true;
+        let of = (frame.number, frame.commands.len(), self.copies.len());
+        match self.eye_lists.take() {
+            Some((kept, stale, hud)) if kept == of && frame.number != 0 => (self.immersive_stale, self.immersive_hud) = (stale, hud),
+            _ => self.list_for_eyes(frame),
+        }
+        // The eye's own account of the copies it makes of this game frame (see `copy_shown`).
+        self.eye_now = eye;
+        if self.eye_copied[eye].0 != frame.number {
+            self.eye_copied[eye].0 = frame.number;
+            self.eye_copied[eye].1.clear();
+        }
+        self.swap_copies(eye);
+        self.eye_vignette = vignette.filter(|(strength, _)| *strength > 0.0);
+        let result = self.render_pass(frame, None, true, pass);
+        self.eye_vignette = None;
+        self.swap_copies(eye);
+        self.immersive_eye = None;
+        self.eye_lists = Some((of, std::mem::take(&mut self.immersive_stale), std::mem::take(&mut self.immersive_hud)));
+        self.eye_pass = false;
+        (self.eye_at, self.panel_now, self.cover_now, self.cursor_now) = (0, false, false, false);
+        self.swap_target(&mut target);
+        self.eyes[eye] = Some(target);
+        result
+    }
+
+    /// Works out what [`Self::immersive_pass`] draws `frame`'s commands by, the same for both eyes
+    /// and however often the headset shows it.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    fn list_for_eyes(&mut self, frame: &Frame) {
         let copied: FastSet<u64> = frame.commands.iter().filter_map(|c| if let Command::CopyToTexture(copy) = c { Some(copy.id) } else { None }).collect();
         self.immersive_stale = frame
             .commands
@@ -8124,26 +8243,7 @@ impl Renderer {
         for i in covers {
             self.immersive_hud[i] = COVER_KIND;
         }
-        // The eye's own account of the copies it makes of this game frame (see `copy_shown`).
-        self.eye_now = eye;
-        if self.eye_copied[eye].0 != frame.number {
-            self.eye_copied[eye].0 = frame.number;
-            self.eye_copied[eye].1.clear();
-        }
         self.eye_spared = read_before_copied(frame);
-        self.swap_copies(eye);
-        self.eye_vignette = vignette.filter(|(strength, _)| *strength > 0.0);
-        let result = self.render_pass(frame, None, true, pass);
-        self.eye_vignette = None;
-        self.swap_copies(eye);
-        self.immersive_eye = None;
-        self.immersive_hud.clear();
-        self.immersive_stale.clear();
-        self.eye_pass = false;
-        (self.eye_at, self.panel_now, self.cover_now, self.cursor_now) = (0, false, false, false);
-        self.swap_target(&mut target);
-        self.eyes[eye] = Some(target);
-        result
     }
 
     /// VR's immersive view: swaps eye `eye`'s copies of the picture with the ones in use (the
@@ -8872,15 +8972,22 @@ impl Renderer {
     fn filter_picture(&mut self, cmd: vk::CommandBuffer, f: usize, source: Rect, src: vk::Rect2D, filter: &CopyFilter, mixed: bool, gamma: f32) -> Result<vk::Image> {
         let d = self.gpu.device.clone();
         let extent = self.efb_extent();
-        if self.filtered.as_ref().is_none_or(|image| image.extent != extent) {
+        // (The one used last is first. In VR the window's and the eyes' are two sizes, by turns.)
+        if self.filtered[1].as_ref().is_some_and(|image| image.extent == extent) {
+            self.filtered.swap(0, 1);
+        }
+        if self.filtered[0].as_ref().is_none_or(|image| image.extent != extent) {
             use vk::ImageUsageFlags as U;
             let usage = U::COLOR_ATTACHMENT | U::TRANSFER_SRC | U::SAMPLED;
             let image = self.gpu.create_image(&mut self.alloc, self.color.format(), extent, 1, usage, vk::ImageAspectFlags::COLOR)?;
-            if let Some(old) = self.filtered.replace(image) {
-                self.frames[f].garbage.push(old);
+            let before = self.filtered[0].replace(image);
+            let older = std::mem::replace(&mut self.filtered[1], before);
+            self.frames[f].garbage.extend(older);
+            if self.eyes.iter().all(Option::is_none) {
+                self.frames[f].garbage.extend(self.filtered[1].take());
             }
         }
-        let (target, target_view) = self.filtered.as_ref().map(|image| (image.image, image.view)).expect("just made");
+        let (target, target_view) = self.filtered[0].as_ref().map(|image| (image.image, image.view)).expect("just made");
         let picture = match &self.efb_resolved {
             Some([color, _]) => color,
             None => &self.efb_color,
@@ -9214,7 +9321,7 @@ impl Renderer {
         let images = [&self.efb_color]
             .into_iter()
             .chain(self.efb_resolved.iter().map(|[color, _]| color))
-            .chain(self.filtered.as_ref())
+            .chain(self.filtered.iter().flatten())
             .chain(self.upscale.iter().flat_map(|u| [u.output(), u.moved()]).flatten())
             .chain(self.ui_pictures.iter().flatten());
         images.into_iter().find(|image| image.image == picture)
@@ -9421,16 +9528,13 @@ impl Renderer {
         // (Not for a game frame drawn for its copies alone, which is not upscaled, nor for one
         // between two of the upscaler's, which is the last moved on: the next picture it is given
         // is traced for it.)
-        if reconstruct && !self.traced_for_reconstruction && !self.trace_broken && seen {
+        if reconstruct && !self.traced_for_reconstruction && !self.trace_broken && self.trace_failed != Some(self.efb_extent()) && seen {
             // Not traced: it goes on with guides that change nothing.
             let extent = self.efb_extent();
             if let Some(tracer) = self.tracer.as_mut() {
                 match tracer.neutral_guides(&self.gpu, &mut self.alloc, cmd, extent) {
                     Ok(()) => self.traced_for_reconstruction = true,
-                    Err(e) => {
-                        eprintln!("[render] path tracing is off: {e}");
-                        self.trace_broken = true;
-                    }
+                    Err(e) => self.trace_fails(&e),
                 }
             }
         }
@@ -9575,8 +9679,7 @@ impl Renderer {
                         traced
                     }
                     Err(e) => {
-                        eprintln!("[render] path tracing is off: {e}");
-                        self.trace_broken = true;
+                        self.trace_fails(&e);
                         Vec::new()
                     }
                 }
@@ -10918,6 +11021,9 @@ impl Renderer {
                 }
             }
         }
+        if !leaving && let Some(tracer) = &mut self.tracer {
+            tracer.wait_compiled();
+        }
         if !self.compiler_caches.is_empty()
             && let Err(e) = unsafe { d.merge_pipeline_caches(self.cache, &self.compiler_caches) }
         {
@@ -11012,7 +11118,7 @@ impl Drop for Renderer {
             }
         }
         let pictures: Vec<Image> = self.ui_pictures.iter_mut().filter_map(Option::take).collect();
-        for image in [self.screen.take(), self.menu_screen.take(), self.filtered.take(), self.ui_layer.take(), self.hudless.take(), self.ui_depth.take()].into_iter().flatten().chain(pictures) {
+        for image in [self.screen.take(), self.menu_screen.take(), self.filtered[0].take(), self.filtered[1].take(), self.ui_layer.take(), self.hudless.take(), self.ui_depth.take()].into_iter().flatten().chain(pictures) {
             self.gpu.destroy_image(&mut self.alloc, &image);
         }
         self.gpu.destroy_host_buffer(&mut self.readback);
@@ -11164,11 +11270,17 @@ mod tests {
         const GIB: u64 = 1 << 30;
         // A card with 8 GiB of its own and a 256 MiB window onto it, beside the system's memory.
         let card = [(8 * GIB, true), (256 << 20, true), (32 * GIB, false)];
-        assert_eq!(hd_memory_cap(&card, None), (4 * GIB) as usize);
-        assert_eq!(hd_memory_cap(&card, Some(" 1024 ")), (GIB) as usize);
-        assert_eq!(hd_memory_cap(&card, Some("lots")), (4 * GIB) as usize);
+        assert_eq!(hd_memory_cap(&card, None, None), (4 * GIB) as usize);
+        // A phone's one heap is all the memory there is: a quarter of what is free, if that is less.
+        let phone = [(8 * GIB, true)];
+        assert_eq!(hd_memory_cap(&phone, Some(4 * GIB), None), GIB as usize);
+        assert_eq!(hd_memory_cap(&phone, Some(100 * GIB), None), (4 * GIB) as usize);
+        assert_eq!(hd_memory_cap(&phone, Some(200 << 20), None), 256 << 20);
+        assert_eq!(hd_memory_cap(&phone, Some(200 << 20), Some("512")), 512 << 20);
+        assert_eq!(hd_memory_cap(&card, None, Some(" 1024 ")), (GIB) as usize);
+        assert_eq!(hd_memory_cap(&card, None, Some("lots")), (4 * GIB) as usize);
         // A card that says nothing of its memory still has room for the built pack.
-        assert_eq!(hd_memory_cap(&[], None), 256 << 20);
+        assert_eq!(hd_memory_cap(&[], None, None), 256 << 20);
     }
 
     use super::*;

@@ -324,6 +324,9 @@ const HALF_HEIGHT: f32 = 160.0;
 const WIDEST: f32 = 2.4;
 /// How far up or down the bar is from the picture's middle, in half pictures.
 const BAR_OFFSET: f32 = 1.0;
+/// How many of the camera's points up or down from its middle the bar's lights are surely seen
+/// (its picture is 768 high).
+const SEEN_UP_OR_DOWN: f32 = 360.0;
 
 /// Where the sensor bar is: over the screen or under it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -346,7 +349,8 @@ pub struct Aim {
 /// Follows the sensor bar's two lights from one report to the next.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Pointer {
-    /// The two lights as last seen, left then right as the screen has them, and how far apart.
+    /// The two lights at the last report, left then right as the screen has them (one of them
+    /// where it is taken to be, when the other alone was seen).
     pair: Option<([f32; 2], [f32; 2])>,
     /// Reports since both were seen.
     since_pair: u32,
@@ -412,22 +416,28 @@ impl Pointer {
             None if b[0] < a[0] => (b, a),
             None => (a, b),
         };
-        if seen.len() >= 2 {
-            self.pair = Some((left, right));
-        }
+        // (With one light in sight too: it is matched with where the two are by now. Matched with
+        // where both were last seen, one that had moved half the way to the other's place since
+        // was taken for the other, and the pointer jumped by the bar's whole width.)
+        self.pair = Some((left, right));
         let angle = angle_of(left, right);
         let apart = (right[0] - left[0]).hypot(right[1] - left[1]).max(1.0);
         // The middle of the two from the picture's middle, turned so that the bar lies level.
         let middle = [(left[0] + right[0]) / 2.0 - CAMERA_MIDDLE[0], (left[1] + right[1]) / 2.0 - CAMERA_MIDDLE[1]];
         let (sin, cos) = (-angle).sin_cos();
         let level = [middle[0] * cos - middle[1] * sin, middle[0] * sin + middle[1] * cos];
-        // The camera sees the bar go left as the remote turns right, and down as it turns up.
+        // The camera sees the bar go left as the remote turns right, and down as it turns up. At a
+        // low sensitivity the turn from the bar to the picture's far edge would take the bar out
+        // of the camera's sight: there the bar is taken to be nearer the picture's middle, as far
+        // as it has to be, and the sides are no further than the camera follows the bar.
+        let offset = BAR_OFFSET * (SEEN_UP_OR_DOWN / HALF_HEIGHT * sensitivity - 1.0).clamp(0.0, 1.0);
         let offset = match bar {
-            Bar::Above => -BAR_OFFSET,
-            Bar::Below => BAR_OFFSET,
+            Bar::Above => -offset,
+            Bar::Below => offset,
         };
         let shape = if shape.is_finite() { shape.clamp(1.0, WIDEST) } else { 16.0 / 9.0 };
-        let target = [-level[0] / (HALF_HEIGHT * shape) * sensitivity, level[1] / HALF_HEIGHT * sensitivity + offset];
+        let half_width = (HALF_HEIGHT * shape / sensitivity).min(HALF_HEIGHT * WIDEST);
+        let target = [-level[0] / half_width, level[1] / HALF_HEIGHT * sensitivity + offset];
         // A hand is never still: the pointer follows fully when it moves far and by a part when
         // it moves little.
         let pos = match self.shown {
@@ -641,6 +651,35 @@ pub(crate) mod tests {
         assert_eq!(Pointer::default().aim(&glint, Some(0.0), Bar::Below, 1.0, WIDE).unwrap().pos, right.pos);
         // No light: off the screen.
         assert_eq!(Pointer::default().aim(&[None; 4], Some(0.0), Bar::Below, 1.0, WIDE), None);
+    }
+
+    #[test]
+    fn every_edge_can_be_pointed_at_whatever_the_sensitivity() {
+        let both = |x: f32, y: f32| [Some([x - 70.0, y]), Some([x + 70.0, y]), None, None];
+        for sensitivity in [0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.5, 2.0] {
+            for bar in [Bar::Above, Bar::Below] {
+                for shape in [4.0 / 3.0, WIDE, 2.4] {
+                    // With every light inside what the camera sees, 0 to 1023 by 0 to 767.
+                    let at = |x: f32, y: f32| Pointer::default().aim(&both(x, y), Some(0.0), bar, sensitivity, shape).unwrap().pos;
+                    let what = format!("{sensitivity} {bar:?} {shape}");
+                    assert!(at(511.5, 5.0)[1] <= -1.0 && at(511.5, 762.0)[1] >= 1.0, "{what}: up and down");
+                    assert!(at(75.0, 383.5)[0] >= 1.0 && at(948.0, 383.5)[0] <= -1.0, "{what}: across");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn one_light_that_moves_far_stays_the_light_it_is() {
+        // A metre from the bar, the lights 274 points apart: the remote is turned to the right, the
+        // left light leaves the camera's sight, and the right one goes on over the left one's old place.
+        let mut pointer = Pointer::default();
+        let mut last = pointer.aim(&[Some([4.0, 383.5]), Some([278.0, 383.5]), None, None], Some(0.0), Bar::Below, 1.0, WIDE).unwrap().pos[0];
+        for x in [240.0, 200.0, 160.0, 120.0, 80.0, 40.0] {
+            let now = pointer.aim(&[Some([x, 383.5]), None, None, None], Some(0.0), Bar::Below, 1.0, WIDE).unwrap().pos[0];
+            assert!(now > last, "{x}: {now} after {last}");
+            last = now;
+        }
     }
 
     #[test]

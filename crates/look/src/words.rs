@@ -49,9 +49,15 @@ pub const WORDS: &[(&str, &str, &str)] = &[
     ("VR theater", "Cinéma RV", "Cine RV"),
     ("VR mode", "Mode RV", "Modo RV"),
     (
-        "Plays in your headset (SteamVR or Meta Link) on a big screen, in the game's own 16:9.",
-        "Se joue dans votre casque (SteamVR ou Meta Link) sur un grand écran, dans le 16:9 du jeu.",
-        "Se juega en tu visor (SteamVR o Meta Link) en una pantalla grande, en el 16:9 del juego.",
+        "Plays in your headset, as the VR view below shows it.",
+        "Se joue dans votre casque, comme l'indique la Vue RV ci-dessous.",
+        "Se juega en tu visor, como indica la Vista RV de abajo.",
+    ),
+    ("VR view", "Vue RV", "Vista RV"),
+    (
+        "Theater: the game on a big screen in a room of its own. Immersive: the game's world all round you, from its own camera, which your head looks round in. First person: from Mario's own eyes.",
+        "Cinéma : le jeu sur un grand écran, dans une salle à lui. Immersive : le monde du jeu tout autour de vous, vu de sa propre caméra, où vous regardez en tournant la tête. Première personne : par les yeux de Mario.",
+        "Cine: el juego en una pantalla grande, en una sala propia. Inmersiva: el mundo del juego a tu alrededor, desde su propia cámara, y miras girando la cabeza. Primera persona: desde los ojos de Mario.",
     ),
     ("Place", "Lieu", "Lugar"),
     (
@@ -576,9 +582,9 @@ pub const WORDS: &[(&str, &str, &str)] = &[
         "El juego está en marcha: solo mostrará estas texturas cuando se vuelva a iniciar.",
     ),
     (
-        "The build goes on while you use the launcher. Stop ends it, and Add Textures goes on where it stopped; closing the launcher stops it too.",
-        "La construction continue pendant que vous utilisez le lanceur. Arrêter l'interrompt, et Ajouter les textures reprend où elle s'est arrêtée ; fermer le lanceur l'arrête aussi.",
-        "La creación sigue mientras usas el lanzador. Detener la interrumpe y Añadir texturas sigue donde se detuvo; cerrar el lanzador también la detiene.",
+        "The build goes on while you use the launcher, and adds to the pack in use. Stop ends it, and started again it goes on where it stopped; closing the launcher stops it too.",
+        "La construction continue pendant que vous utilisez le lanceur, et complète le pack utilisé. Arrêter l'interrompt, et relancée, elle reprend où elle s'est arrêtée ; fermer le lanceur l'arrête aussi.",
+        "La creación sigue mientras usas el lanzador, y completa el paquete en uso. Detener la interrumpe, y al volver a empezar sigue donde se detuvo; cerrar el lanzador también la detiene.",
     ),
     (
         "Waiting for the game to end, then the textures are added: it uses the same graphics card.",
@@ -919,6 +925,12 @@ pub const WORDS: &[(&str, &str, &str)] = &[
     ("Pick the track on the Music screen.", "Choisissez le morceau dans l'écran Musique.", "Elige la pista en la pantalla Música."),
     // Controls.
     ("Invert stick pointer up and down", "Pointeur au stick inversé", "Puntero del stick invertido"),
+    ("Wii Remote speaker", "Haut-parleur de la Wiimote", "Altavoz del mando de Wii"),
+    (
+        "A Steam Controller plays the sounds of the Wii Remote's speaker from its grips, as the remote did in your hand, instead of from the PC's speakers.",
+        "Une manette Steam Controller joue les sons du haut-parleur de la Wiimote dans ses poignées, comme la Wiimote dans votre main, au lieu des haut-parleurs du PC.",
+        "Un Steam Controller reproduce los sonidos del altavoz del mando de Wii en sus empuñaduras, como el mando en tu mano, en vez de en los altavoces del PC.",
+    ),
     ("Point by turning the gamepad", "Pointer en tournant la manette", "Apuntar girando el mando"),
     ("Shake the gamepad to spin", "Secouer la manette pour tourbillonner", "Agitar el mando para girar"),
     ("Point with the touchpad", "Pointer avec le pavé tactile", "Apuntar con el panel táctil"),
@@ -957,15 +969,15 @@ pub const WORDS: &[(&str, &str, &str)] = &[
         "El segundo jugador lleva el visor: el mando derecho apunta, su botón inferior inmoviliza y recoge, su gatillo dispara, su botón superior o un movimiento gira. El jugador 1 juega en la pantalla del ordenador.",
     ),
     ("Mouse", "Souris", "Ratón"),
-    ("Second gamepad", "Manette 2", "Mando 2"),
-    ("Second Wii Remote", "Wiimote 2", "Mando de Wii 2"),
+    ("Gamepad 2", "Manette 2", "Mando 2"),
+    ("Wii Remote 2", "Wiimote 2", "Mando de Wii 2"),
     (
         "The second Wii Remote, as on the console: it points, A holds and grabs, B shoots, a shake spins. Switch on Wii Remote above.",
         "La deuxième Wiimote, comme sur la console : elle pointe, A immobilise et attrape, B tire, une secousse tourbillonne. Activez Wiimote ci-dessus.",
         "El segundo mando de Wii, como en la consola: apunta, A inmoviliza y recoge, B dispara, una sacudida gira. Activa Mando de Wii arriba.",
     ),
     ("Wii Remote", "Wiimote", "Mando de Wii"),
-    ("Play with a real Wii Remote", "Jouer avec une vraie Wiimote", "Jugar con un mando de Wii real"),
+    ("Play with a real Wii Remote", "Jouer avec une vraie Wiimote", "Usar un mando de Wii real"),
     (
         "A Wii Remote paired with this computer plays as on the console: its buttons, its pointer by a sensor bar, its own shakes and tilts, its Nunchuk and its vibration. Pair it over Bluetooth first (hold 1 and 2 on it while the computer looks for it), then press a button on it.",
         "Une Wiimote associée à cet ordinateur se joue comme sur la console : ses boutons, son pointeur grâce à une barre de capteurs, ses propres secousses et inclinaisons, son Nunchuk et sa vibration. Associez-la d'abord en Bluetooth (maintenez 1 et 2 pendant que l'ordinateur la cherche), puis appuyez sur un de ses boutons.",
@@ -986,7 +998,7 @@ pub const WORDS: &[(&str, &str, &str)] = &[
     ("Sensor bar", "Barre de capteurs", "Barra de sensores"),
     ("Below the screen", "Sous l'écran", "Debajo de la pantalla"),
     ("Above the screen", "Au-dessus de l'écran", "Encima de la pantalla"),
-    ("Remote pointer speed", "Vitesse du pointeur de la Wiimote", "Velocidad del puntero del mando de Wii"),
+    ("Remote pointer speed", "Vitesse du pointeur de la Wiimote", "Velocidad del puntero Wii"),
     ("VR controllers", "Manettes RV", "Mandos de RV"),
     ("Pointer and sticks", "Pointeur et sticks", "Puntero y sticks"),
     ("Pointer", "Pointeur", "Puntero"),
@@ -998,9 +1010,9 @@ pub const WORDS: &[(&str, &str, &str)] = &[
     ("Turning speed", "Vitesse de rotation", "Velocidad de giro"),
     ("Tilt the gamepad to steer", "Incliner la manette pour diriger", "Inclinar el mando para dirigir"),
     (
-        "PlayStation and Switch pads. The pointer follows the gamepad while it points; clicking the right stick brings it back to the middle. Tilting steers the Star Ball and Fluzzard, level as the gamepad is held when each starts. In a headset, turning the right controller steers them the same way.",
-        "Manettes PlayStation et Switch. Le pointeur suit la manette quand elle pointe ; un clic du stick droit le ramène au centre. L'inclinaison dirige la Boule étoile et Fluzzard, à plat comme la manette est tenue au départ. Dans un casque, tourner la manette droite les dirige de même.",
-        "Mandos de PlayStation y Switch. El puntero sigue al mando mientras apunta; al pulsar el stick derecho vuelve al centro. Al inclinarlo se dirigen la Bola estelar y Fluzzard, nivelados según se sujeta el mando al empezar. Con un visor, girar el mando derecho los dirige igual.",
+        "PlayStation, Switch and Steam Controller pads. The pointer follows the gamepad while it points; clicking the right stick brings it back to the middle. Tilting steers the Star Ball and Fluzzard, level as the gamepad is held when each starts. In a headset, turning the right controller steers them the same way.",
+        "Manettes PlayStation, Switch et Steam Controller. Le pointeur suit la manette quand elle pointe ; un clic du stick droit le ramène au centre. L'inclinaison dirige la Boule étoile et Fluzzard, à plat comme la manette est tenue au départ. Dans un casque, tourner la manette droite les dirige de même.",
+        "Mandos de PlayStation, Switch y Steam Controller. El puntero sigue al mando mientras apunta; al pulsar el stick derecho vuelve al centro. Al inclinarlo se dirigen la Bola estelar y Fluzzard, nivelados según se sujeta el mando al empezar. Con un visor, girar el mando derecho los dirige igual.",
     ),
     ("Xbox", "Xbox", "Xbox"),
     ("PlayStation", "PlayStation", "PlayStation"),
@@ -1046,6 +1058,16 @@ pub const WORDS: &[(&str, &str, &str)] = &[
         "Windows did not say what this screen can show.",
         "Windows n'a pas dit ce que cet écran peut afficher.",
         "Windows no ha dicho lo que esta pantalla puede mostrar.",
+    ),
+    (
+        "Linux does not say what this screen can show.",
+        "Linux ne dit pas ce que cet écran peut afficher.",
+        "Linux no dice lo que esta pantalla puede mostrar.",
+    ),
+    (
+        "How bright the HUD, menus and text are: the box. With the midpoint automatic, the world's white follows it.",
+        "La luminosité de l'interface, des menus et du texte : la case. Avec le point médian automatique, le blanc du monde la suit.",
+        "Lo brillantes que son la interfaz, los menús y el texto: el recuadro. Con el punto medio automático, el blanco del mundo lo sigue.",
     ),
     (
         "How bright the HUD, menus and text are: the left box. Automatic is as bright as Windows shows its own windows (the right box). With the midpoint automatic, the world's white follows it.",
@@ -1390,7 +1412,7 @@ pub const WORDS: &[(&str, &str, &str)] = &[
     ("and {more} more", "et {more} de plus", "y {more} más"),
     ("Nothing was changed.", "Rien n'a été modifié.", "No se ha cambiado nada."),
     ("Step", "Étape", "Paso"),
-    ("{} of {}: {}", "{} sur {} : {}", "{} de {}: {}"),
+    ("{#} of {#}: {}", "{} sur {} : {}", "{} de {}: {}"),
     ("Time taken", "Durée", "Tiempo empleado"),
     (
         "You can keep playing meanwhile: Play uses the old game until the new one is ready. Closing the launcher stops the update, and the next start can go on or go back.",
@@ -1438,6 +1460,12 @@ pub const WORDS: &[(&str, &str, &str)] = &[
     ("The game is being extracted from your disc image.", "Le jeu est en cours d'extraction depuis votre image disque.", "Se está extrayendo el juego de tu imagen de disco."),
     ("If you close the launcher now it stops, and what it", "Si vous fermez le lanceur maintenant, elle s'arrête, et ce qui", "Si cierras ahora el lanzador, se detiene, y lo que"),
     ("extracted so far is cleared away.", "a déjà été extrait est effacé.", "ya se haya extraído se borra."),
+    ("Close during an install?", "Fermer pendant une installation ?", "¿Cerrar durante una instalación?"),
+    ("Keep Installing", "Continuer", "Seguir instalando"),
+    ("A mod is being installed.", "Un mod est en cours d'installation.", "Se está instalando un mod."),
+    ("If you close the launcher now it stops, and what was", "Si vous fermez le lanceur maintenant, elle s'arrête, et ce qui", "Si cierras ahora el lanzador, se detiene, y lo que"),
+    ("downloaded so far is cleared away.", "a déjà été téléchargé est effacé.", "ya se haya descargado se borra."),
+    ("A mod is being installed: restart the launcher when it is done.", "Un mod est en cours d'installation : redémarrez le lanceur une fois terminé.", "Se está instalando un mod: reinicia el lanzador cuando termine."),
     ("Close Anyway", "Fermer quand même", "Cerrar de todos modos"),
     ("{} is installed.", "{} est installé.", "{} está instalado."),
     ("Restarting in {left} s", "Redémarrage dans {left} s", "Reiniciando en {left} s"),
@@ -1513,6 +1541,9 @@ pub const WORDS: &[(&str, &str, &str)] = &[
     ("Back / Share", "Retour / Share", "Atrás / Share"),
     ("Start / Options", "Start / Options", "Start / Opciones"),
     ("Guide", "Guide", "Guía"),
+    ("L Pad Click", "Clic pavé G", "Clic panel I"),
+    ("R Pad Click", "Clic pavé D", "Clic panel D"),
+    ("Touchpad", "Pavé tactile", "Panel táctil"),
     ("L Stick Click", "Clic stick G", "Clic stick I"),
     ("R Stick Click", "Clic stick D", "Clic stick D"),
     ("D-Pad Up", "Croix ↑", "Cruceta ↑"),
@@ -2107,12 +2138,486 @@ pub const WORDS: &[(&str, &str, &str)] = &[
         "No se ha podido poner en su sitio el programa del juego para esta versión ({}). El que estaba sigue ahí.",
     ),
     ("Esc", "Échap", "Esc"),
+    // The VR page's server, views and first person rows.
+    ("VR server", "Serveur RV", "Servidor RV"),
+    (
+        "Auto: the system's active VR runtime, then Virtual Desktop, Meta Link and SteamVR, whichever runs. One chosen here goes first. From the next start.",
+        "Auto : le moteur RV actif du système, puis Virtual Desktop, Meta Link et SteamVR, selon celui qui tourne. Celui choisi ici passe en premier. Au prochain démarrage.",
+        "Auto: el entorno RV activo del sistema y luego Virtual Desktop, Meta Link y SteamVR, el que esté en marcha. El elegido aquí va primero. Desde el próximo inicio.",
+    ),
+    (
+        "Auto: WiVRn, Monado and SteamVR (ALVR too), whichever runs, then the system's active VR runtime. One chosen here goes first. From the next start.",
+        "Auto : WiVRn, Monado et SteamVR (ALVR aussi), selon celui qui tourne, puis le moteur RV actif du système. Celui choisi ici passe en premier. Au prochain démarrage.",
+        "Auto: WiVRn, Monado y SteamVR (también ALVR), el que esté en marcha, y luego el entorno RV activo del sistema. El elegido aquí va primero. Desde el próximo inicio.",
+    ),
+    ("Theater", "Cinéma", "Cine"),
+    ("Immersive", "Immersive", "Inmersiva"),
+    ("First person", "Première personne", "Primera persona"),
+    (
+        "In the headset the game is drawn without path tracing and without an upscaler: those are for the window.",
+        "Dans le casque, le jeu est affiché sans path tracing ni mise à l'échelle : ils sont pour la fenêtre.",
+        "En el visor el juego se dibuja sin path tracing ni escalador: esos son para la ventana.",
+    ),
+    ("Immersive and First person", "Immersive et Première personne", "Inmersiva y Primera persona"),
+    ("Turning", "Rotation", "Giro"),
+    ("Snap", "Par paliers", "A saltos"),
+    ("Smooth", "Fluide", "Suave"),
+    ("Snap angle", "Angle du palier", "Ángulo del salto"),
+    ("Turn speed", "Vitesse de rotation", "Velocidad de giro"),
+    ("{v:.0}° a second", "{v:.0}° par seconde", "{v:.0}° por segundo"),
+    (
+        "First person: the right stick turns you, a step at a time or smoothly.",
+        "Première personne : le stick droit vous fait tourner, par paliers ou en continu.",
+        "Primera persona: el stick derecho te gira, a saltos o de forma continua.",
+    ),
+    ("World size", "Taille du monde", "Tamaño del mundo"),
+    ("Life size", "Taille réelle", "Tamaño real"),
+    ("{:.0}% of life size", "{:.0}% de la taille réelle", "{:.0}% del tamaño real"),
+    (
+        "First person: how big the world is around you. Smaller is easier to get around in; at life size Mario is as tall as you.",
+        "Première personne : la taille du monde autour de vous. Plus petit, on s'y déplace plus facilement ; en taille réelle, Mario est aussi grand que vous.",
+        "Primera persona: lo grande que es el mundo a tu alrededor. Más pequeño es más fácil moverse; a tamaño real Mario es tan alto como tú.",
+    ),
+    ("Comfort vignette", "Vignette de confort", "Viñeta de confort"),
+    (
+        "First person, in play: the edges of your view darken while you turn or move, which eases motion sickness.",
+        "Première personne, en jeu : les bords de la vue s'assombrissent quand vous tournez ou avancez, ce qui réduit le mal des transports.",
+        "Primera persona, al jugar: los bordes de la vista se oscurecen cuando giras o te mueves, lo que reduce el mareo.",
+    ),
+    ("Panel width", "Largeur du panneau", "Anchura del panel"),
+    ("Panel distance", "Distance du panneau", "Distancia del panel"),
+    ("The panel the game's HUD and menus are on, in front of you.", "Le panneau de l'interface et des menus du jeu, devant vous.", "El panel de la interfaz y los menús del juego, delante de ti."),
+    ("Player Count", "Nombre de joueurs", "Número de jugadores"),
+    ("1P", "1J", "1J"),
+    ("2P", "2J", "2J"),
+    (
+        "First person: with 2P, the window shows the game in third person, for a second player to play on.",
+        "Première personne : avec 2J, la fenêtre montre le jeu à la troisième personne, pour un second joueur.",
+        "Primera persona: con 2J, la ventana muestra el juego en tercera persona, para un segundo jugador.",
+    ),
+    ("Curve (Presets)", "Courbure (préréglages)", "Curvatura (preajustes)"),
+    ("{:.0}%  {}, {fills:.0}°", "{:.0}%  {}, {fills:.0}°", "{:.0}%  {}, {fills:.0}°"),
+    // Path tracing, the glows and HDR's format.
+    ("Path tracing", "Path tracing", "Path tracing"),
+    (
+        "Traces the light: shadows of the level's lights, light bouncing between surfaces, reflections. It asks a lot of the graphics card.",
+        "Trace la lumière : ombres des lumières du niveau, lumière qui rebondit entre les surfaces, reflets. Très exigeant pour la carte graphique.",
+        "Traza la luz: sombras de las luces del nivel, luz que rebota entre las superficies, reflejos. Exige mucho a la tarjeta gráfica.",
+    ),
+    ("Light bounces", "Rebonds de lumière", "Rebotes de luz"),
+    (
+        "With more, light reaches further into the shade; each one costs more time.",
+        "Avec plus de rebonds, la lumière va plus loin dans l'ombre ; chacun coûte du temps.",
+        "Con más, la luz llega más adentro de la sombra; cada uno cuesta más tiempo.",
+    ),
+    ("Drop shadow when jumping", "Ombre au sol en sautant", "Sombra en el suelo al saltar"),
+    (
+        "In the air, Mario's shadow falls straight under him, to show where he will land.",
+        "En l'air, l'ombre de Mario tombe juste sous lui, pour montrer où il va atterrir.",
+        "En el aire, la sombra de Mario cae justo debajo de él, para mostrar dónde va a caer.",
+    ),
+    ("Ray Reconstruction", "Ray Reconstruction", "Ray Reconstruction"),
+    (
+        "NVIDIA's denoiser for the traced light, with DLSS as the upscaler. Off, or with another upscaler, the game's own.",
+        "Le débruiteur de NVIDIA pour la lumière tracée, avec la mise à l'échelle DLSS. Désactivé, ou avec une autre mise à l'échelle, celui du jeu.",
+        "El reductor de ruido de NVIDIA para la luz trazada, con DLSS como escalador. Desactivado, o con otro escalador, el propio del juego.",
+    ),
+    (
+        "The light glows, sparkles and flames add in the 3D scenes: 100% is as the game draws them.",
+        "La lumière que les lueurs, étincelles et flammes ajoutent aux scènes 3D : 100% est comme le jeu les dessine.",
+        "La luz que los brillos, destellos y llamas añaden a las escenas 3D: 100% es como las dibuja el juego.",
+    ),
+    (
+        "The world's brightest light goes past white, up to the max brightness. The HUD and menus stay at paper white.",
+        "Les lumières les plus vives du monde dépassent le blanc, jusqu'à la luminosité max. L'interface et les menus restent au blanc papier.",
+        "Las luces más vivas del mundo pasan del blanco, hasta el brillo máximo. La interfaz y los menús se quedan en el blanco papel.",
+    ),
+    ("HDR format", "Format HDR", "Formato HDR"),
+    ("HDR10: what HDR screens take.", "HDR10 : ce que prennent les écrans HDR.", "HDR10: lo que aceptan las pantallas HDR."),
+    (
+        "scRGB: the same picture in Windows' own format, for a screen or driver that shows HDR10 wrongly.",
+        "scRGB : la même image dans le format de Windows, pour un écran ou un pilote qui affiche mal le HDR10.",
+        "scRGB: la misma imagen en el formato de Windows, para una pantalla o un controlador que muestra mal el HDR10.",
+    ),
+    ("The HDR format changes the next time the game starts.", "Le format HDR change au prochain démarrage du jeu.", "El formato HDR cambia la próxima vez que se inicie el juego."),
+    (
+        "The game is not showing HDR now: the test pictures show their true brightness once it does.",
+        "Le jeu n'affiche pas le HDR en ce moment : les images de test auront leur vraie luminosité quand il le fera.",
+        "El juego no está mostrando HDR ahora: las imágenes de prueba tendrán su brillo real cuando lo haga.",
+    ),
+    (
+        "Paper white is over the max brightness: the HUD and menus are shown at the max brightness.",
+        "Le blanc papier dépasse la luminosité max : l'interface et les menus sont affichés à la luminosité max.",
+        "El blanco papel supera el brillo máximo: la interfaz y los menús se muestran al brillo máximo.",
+    ),
+    // Mods.
+    ("Mods", "Mods", "Mods"),
+    ("Open Mods Folder", "Ouvrir le dossier des mods", "Abrir la carpeta de mods"),
+    ("Turned on, a mod plays from the game's next start.", "Activé, un mod se joue dès le prochain démarrage du jeu.", "Activado, un mod se juega desde el próximo inicio del juego."),
+    (
+        "No mods yet. Install one from GameBanana, or unpack one into the mods folder: a mod is a folder with a riivolution folder in it.",
+        "Pas encore de mods. Installez-en un depuis GameBanana, ou décompressez-en un dans le dossier des mods : un mod est un dossier qui contient un dossier riivolution.",
+        "Aún no hay mods. Instala uno desde GameBanana o descomprime uno en la carpeta de mods: un mod es una carpeta que contiene una carpeta riivolution.",
+    ),
+    (
+        "Where two mods replace the same file, the one turned on first wins.",
+        "Quand deux mods remplacent le même fichier, celui activé en premier l'emporte.",
+        "Si dos mods reemplazan el mismo archivo, gana el que se activó primero.",
+    ),
+    ("Recycle Bin", "corbeille", "papelera de reciclaje"),
+    ("Trash", "corbeille", "papelera"),
+    (
+        "Uninstall moves a mod's folder to the {}, where it can be got back from.",
+        "Désinstaller déplace le dossier du mod dans la {}, d'où on peut le récupérer.",
+        "Desinstalar mueve la carpeta del mod a la {}, de donde se puede recuperar.",
+    ),
+    ("Uninstalling...", "Désinstallation...", "Desinstalando..."),
+    ("Installing...", "Installation...", "Instalando..."),
+    ("Cancelling...", "Annulation...", "Cancelando..."),
+    ("Unpacking...", "Décompression...", "Descomprimiendo..."),
+    ("Starting...", "Démarrage...", "Iniciando..."),
+    ("Downloading: {#} of {}", "Téléchargement : {} sur {}", "Descargando: {} de {}"),
+    ("Downloading: {}", "Téléchargement : {}", "Descargando: {}"),
+    ("Install Again", "Réinstaller", "Reinstalar"),
+    ("Install this one", "Installer celui-ci", "Instalar este"),
+    ("Try Again", "Réessayer", "Reintentar"),
+    ("More", "Plus", "Más"),
+    ("Files", "Fichiers", "Archivos"),
+    ("About", "À propos", "Acerca de"),
+    ("Version {}", "Version {}", "Versión {}"),
+    ("by {}", "par {}", "de {}"),
+    ("{#} downloads", "{} téléchargements", "{} descargas"),
+    ("{#} download", "{} téléchargement", "{} descarga"),
+    ("{#} likes", "{} j'aime", "{} me gusta"),
+    ("{#} like", "{} j'aime", "{} me gusta"),
+    ("{#} views", "{} vues", "{} visitas"),
+    ("{#} view", "{} vue", "{} visita"),
+    ("Updated {#}", "Mis à jour le {}", "Actualizado el {}"),
+    ("Added {#}", "Ajouté le {}", "Añadido el {}"),
+    ("{#} Jan {#}", "{} janvier {}", "{} de enero de {}"),
+    ("{#} Feb {#}", "{} février {}", "{} de febrero de {}"),
+    ("{#} Mar {#}", "{} mars {}", "{} de marzo de {}"),
+    ("{#} Apr {#}", "{} avril {}", "{} de abril de {}"),
+    ("{#} May {#}", "{} mai {}", "{} de mayo de {}"),
+    ("{#} Jun {#}", "{} juin {}", "{} de junio de {}"),
+    ("{#} Jul {#}", "{} juillet {}", "{} de julio de {}"),
+    ("{#} Aug {#}", "{} août {}", "{} de agosto de {}"),
+    ("{#} Sep {#}", "{} septembre {}", "{} de septiembre de {}"),
+    ("{#} Oct {#}", "{} octobre {}", "{} de octubre de {}"),
+    ("{#} Nov {#}", "{} novembre {}", "{} de noviembre de {}"),
+    ("{#} Dec {#}", "{} décembre {}", "{} de diciembre de {}"),
+    ("Picture {} of {}", "Image {} sur {}", "Imagen {} de {}"),
+    ("Picture {} of {}: {}", "Image {} sur {} : {}", "Imagen {} de {}: {}"),
+    ("GameBanana Page", "Page GameBanana", "Página en GameBanana"),
+    ("Opens in your browser", "S'ouvre dans votre navigateur", "Se abre en tu navegador"),
+    ("Back to the List", "Retour à la liste", "Volver a la lista"),
+    ("Search GameBanana", "Chercher sur GameBanana", "Buscar en GameBanana"),
+    ("Asking GameBanana...", "Interrogation de GameBanana...", "Preguntando a GameBanana..."),
+    ("Asking GameBanana for more...", "Demande de la suite à GameBanana...", "Pidiendo más a GameBanana..."),
+    ("Searching GameBanana...", "Recherche sur GameBanana...", "Buscando en GameBanana..."),
+    ("Searching GameBanana's mods", "Recherche parmi les mods de GameBanana", "Buscando entre los mods de GameBanana"),
+    ("Reading its page on GameBanana...", "Lecture de sa page sur GameBanana...", "Leyendo su página en GameBanana..."),
+    ("{} mods on GameBanana", "{} mods sur GameBanana", "{} mods en GameBanana"),
+    ("{} mods found on GameBanana", "{} mods trouvés sur GameBanana", "{} mods encontrados en GameBanana"),
+    ("{} mod found on GameBanana", "{} mod trouvé sur GameBanana", "{} mod encontrado en GameBanana"),
+    ("Mods from GameBanana", "Mods de GameBanana", "Mods de GameBanana"),
+    ("GameBanana could not be reached: {}", "GameBanana est injoignable : {}", "No se ha podido contactar con GameBanana: {}"),
+    ("GameBanana could not search: {}", "GameBanana n'a pas pu chercher : {}", "GameBanana no ha podido buscar: {}"),
+    ("GameBanana lists no mods for the game.", "GameBanana ne liste aucun mod pour le jeu.", "GameBanana no tiene mods para el juego."),
+    ("The rest of the list could not be had: {}", "La suite de la liste n'a pas pu être obtenue : {}", "No se ha podido obtener el resto de la lista: {}"),
+    ("GameBanana's page of it could not be read: {}", "Sa page sur GameBanana n'a pas pu être lue : {}", "No se ha podido leer su página en GameBanana: {}"),
+    (
+        "Type 3 letters or more to search GameBanana. Until then, the list's mods with these letters in their names are shown.",
+        "Tapez au moins 3 lettres pour chercher sur GameBanana. D'ici là, les mods de la liste dont le nom contient ces lettres sont affichés.",
+        "Escribe 3 letras o más para buscar en GameBanana. Hasta entonces se muestran los mods de la lista con esas letras en el nombre.",
+    ),
+    ("GameBanana has no mods for the game that match “{}”.", "GameBanana n'a aucun mod pour le jeu qui corresponde à « {} ».", "GameBanana no tiene mods para el juego que coincidan con «{}»."),
+    ("No mod in the list has “{}” in its name.", "Aucun mod de la liste n'a « {} » dans son nom.", "Ningún mod de la lista tiene «{}» en el nombre."),
+    (
+        "Install downloads the mod from GameBanana, if GameBanana's own scan of it is clean, checks it, unpacks it into the mods folder and turns it on.",
+        "Installer télécharge le mod depuis GameBanana si l'analyse de GameBanana n'y trouve rien, le vérifie, le décompresse dans le dossier des mods et l'active.",
+        "Instalar descarga el mod de GameBanana si el análisis de GameBanana sale limpio, lo comprueba, lo descomprime en la carpeta de mods y lo activa.",
+    ),
+    ("Installed. Turn it on or off under Installed.", "Installé. Activez-le ou désactivez-le sous Installé.", "Instalado. Actívalo o desactívalo en Instalado."),
+    ("Installed and turned on.", "Installé et activé.", "Instalado y activado."),
+    ("Installed; the copy before it is turned off.", "Installé ; la copie d'avant est désactivée.", "Instalado; la copia anterior está desactivada."),
+    (
+        "Installed and turned on as {}: it plays from the game's next start.",
+        "Installé et activé sous le nom {} : il se joue dès le prochain démarrage du jeu.",
+        "Instalado y activado como {}: se juega desde el próximo inicio del juego.",
+    ),
+    (
+        "Installed and turned on as {}: it plays from the game's next start. What was installed of it before ({}) is turned off and kept in the mods folder: it can be turned on again under Installed.",
+        "Installé et activé sous le nom {} : il se joue dès le prochain démarrage du jeu. Ce qui en était installé avant ({}) est désactivé et gardé dans le dossier des mods : on peut le réactiver sous Installé.",
+        "Instalado y activado como {}: se juega desde el próximo inicio del juego. Lo que había instalado antes ({}) está desactivado y se conserva en la carpeta de mods: se puede volver a activar en Instalado.",
+    ),
+    ("Not installed: its page says why.", "Pas installé : sa page dit pourquoi.", "No instalado: su página dice por qué."),
+    ("Not installed from here: {}", "Ne s'installe pas d'ici : {}", "No se instala desde aquí: {}"),
+    ("it holds nothing: the mod's page says where it is", "il est vide : la page du mod dit où le trouver", "está vacío: la página del mod dice dónde está"),
+    ("GameBanana keeps it archived", "GameBanana le garde en archive", "GameBanana lo tiene archivado"),
+    ("GameBanana gives no MD5 to check it by", "GameBanana ne donne pas de MD5 pour le vérifier", "GameBanana no da un MD5 para comprobarlo"),
+    ("it is not a zip, 7z or rar archive", "ce n'est pas une archive zip, 7z ou rar", "no es un archivo zip, 7z ni rar"),
+    (
+        "It has no file on GameBanana: its page there says where to get it.",
+        "Il n'a pas de fichier sur GameBanana : sa page dit où le trouver.",
+        "No tiene archivo en GameBanana: su página dice dónde conseguirlo.",
+    ),
+    ("None of its files can be installed from here: {} ({}).", "Aucun de ses fichiers ne s'installe d'ici : {} ({}).", "Ninguno de sus archivos se puede instalar desde aquí: {} ({})."),
+    ("{} cannot be installed from here: {}.", "{} ne s'installe pas d'ici : {}.", "{} no se puede instalar desde aquí: {}."),
+    ("{} could not be installed: {}.", "{} n'a pas pu être installé : {}.", "{} no se ha podido instalar: {}."),
+    ("Also on {}: its GameBanana page has the links.", "Aussi sur {} : sa page GameBanana a les liens.", "También en {}: su página de GameBanana tiene los enlaces."),
+    ("Another mod is being installed.", "Un autre mod est en cours d'installation.", "Se está instalando otro mod."),
+    ("The install of {} was cancelled.", "L'installation de {} a été annulée.", "Se ha cancelado la instalación de {}."),
+    ("The browser could not be opened.", "Le navigateur n'a pas pu être ouvert.", "No se ha podido abrir el navegador."),
+    ("The mods folder could not be opened.", "Le dossier des mods n'a pas pu être ouvert.", "No se ha podido abrir la carpeta de mods."),
+    ("No picture", "Pas d'image", "Sin imagen"),
+    ("Uninstall this mod?", "Désinstaller ce mod ?", "¿Desinstalar este mod?"),
+    ("Its folder is moved to the {}, where it can be got back from.", "Son dossier est déplacé dans la {}, d'où on peut le récupérer.", "Su carpeta se mueve a la {}, de donde se puede recuperar."),
+    (
+        "Its folder, {}, is moved to the {}, where it can be got back from.",
+        "Son dossier, {}, est déplacé dans la {}, d'où on peut le récupérer.",
+        "Su carpeta, {}, se mueve a la {}, de donde se puede recuperar.",
+    ),
+    (
+        "Its {} folders ({}) are moved to the {}, where they can be got back from.",
+        "Ses {} dossiers ({}) sont déplacés dans la {}, d'où on peut les récupérer.",
+        "Sus {} carpetas ({}) se mueven a la {}, de donde se pueden recuperar.",
+    ),
+    (
+        "The save it keeps of its own, in its folder, goes with it. Your own save is not touched.",
+        "La sauvegarde qu'il garde dans son dossier part avec lui. Votre propre sauvegarde n'est pas touchée.",
+        "La partida que guarda en su carpeta se va con él. Tu propia partida no se toca.",
+    ),
+    (
+        "Close the game to uninstall a mod: it reads the mods' files while it runs.",
+        "Fermez le jeu pour désinstaller un mod : il lit les fichiers des mods pendant qu'il tourne.",
+        "Cierra el juego para desinstalar un mod: lee los archivos de los mods mientras está en marcha.",
+    ),
+    ("{} is not in the mods folder any more.", "{} n'est plus dans le dossier des mods.", "{} ya no está en la carpeta de mods."),
+    ("{} is uninstalled: {} in the {}.", "{} est désinstallé : {} dans la {}.", "{} está desinstalado: {} en la {}."),
+    ("its folder is", "son dossier est", "su carpeta está"),
+    ("its folders are", "ses dossiers sont", "sus carpetas están"),
+    ("{} could not be uninstalled: {}.", "{} n'a pas pu être désinstallé : {}.", "{} no se ha podido desinstalar: {}."),
+    // Updates of a copy the setup program made, and what an update builds.
+    ("Updated by RecompLauncher", "Mis à jour par RecompLauncher", "Lo actualiza RecompLauncher"),
+    (
+        "RecompLauncher keeps FaceShip up to date: it installs each new release itself.",
+        "RecompLauncher garde FaceShip à jour : il installe lui-même chaque nouvelle version.",
+        "RecompLauncher mantiene FaceShip al día: instala él mismo cada versión nueva.",
+    ),
+    ("Installed by", "Installé par", "Instalado por"),
+    ("FaceShip's setup program", "le programme d'installation de FaceShip", "el programa de instalación de FaceShip"),
+    (
+        "This copy was made by the setup program, which updates it: only numbered releases are offered here. The newest work before a release needs a git checkout.",
+        "Cette copie a été faite par le programme d'installation, qui la met à jour : seules les versions numérotées sont proposées ici. Le travail le plus récent, avant une version, demande un dépôt git.",
+        "Esta copia la hizo el programa de instalación, que la actualiza: aquí solo se ofrecen versiones numeradas. Lo más nuevo, antes de una versión, necesita un repositorio git.",
+    ),
+    (
+        "Nothing about you is sent: the launcher only asks GitHub which release is the newest, and downloads that release's setup program from it.",
+        "Rien sur vous n'est envoyé : le lanceur demande seulement à GitHub quelle est la dernière version, et y télécharge son programme d'installation.",
+        "No se envía nada sobre ti: el lanzador solo pregunta a GitHub cuál es la versión más nueva y descarga de ahí su programa de instalación.",
+    ),
+    (
+        "An update makes the HD texture pack too, or finishes it: {}.",
+        "Une mise à jour fait aussi le pack de textures HD, ou le termine : {}.",
+        "Una actualización crea también el paquete de texturas HD, o lo termina: {}.",
+    ),
+    (
+        "An update leaves the HD texture pack alone: one already made stays in use. Turn it on to make it at the next update; a pack left half made is gone on with.",
+        "Une mise à jour ne touche pas au pack de textures HD : celui déjà fait reste utilisé. Activez-le pour le faire à la prochaine mise à jour ; un pack à moitié fait est repris.",
+        "Una actualización no toca el paquete de texturas HD: el que ya está hecho sigue en uso. Actívalo para crearlo en la próxima actualización; uno a medio hacer se continúa.",
+    ),
+    (
+        "An update fetches NVIDIA's DLSS kit once ({}): {}, for GeForce RTX cards.",
+        "Une mise à jour télécharge une fois le kit DLSS de NVIDIA ({}) : {}, pour les cartes GeForce RTX.",
+        "Una actualización descarga una vez el kit DLSS de NVIDIA ({}): {}, para tarjetas GeForce RTX.",
+    ),
+    (
+        "An update does not fetch NVIDIA's DLSS kit ({}: {}, for GeForce RTX cards). A kit already fetched stays in use.",
+        "Une mise à jour ne télécharge pas le kit DLSS de NVIDIA ({} : {}, pour les cartes GeForce RTX). Un kit déjà téléchargé reste utilisé.",
+        "Una actualización no descarga el kit DLSS de NVIDIA ({}: {}, para tarjetas GeForce RTX). Un kit ya descargado sigue en uso.",
+    ),
+    (
+        "Go Back puts the programs from before back; the new source stays, and the next update builds it.",
+        "Revenir en arrière remet les programmes d'avant ; le nouveau code reste, et la prochaine mise à jour le construit.",
+        "Volver atrás pone de nuevo los programas de antes; el código nuevo se queda, y la próxima actualización lo compila.",
+    ),
+    ("Go Back puts the version from before back.", "Revenir en arrière remet la version d'avant.", "Volver atrás pone de nuevo la versión de antes."),
+    (
+        "The launcher was closed while it was being installed. Continue Update carries on from there; {}",
+        "Le lanceur a été fermé pendant l'installation. Continuer la mise à jour reprend de là ; {}",
+        "El lanzador se cerró mientras se instalaba. Continuar la actualización sigue desde ahí; {}",
+    ),
+    ("It is installed by itself. {}", "Elle s'installe toute seule. {}", "Se instala sola. {}"),
+    ("Choose Update Now to install it. {}", "Choisissez Mettre à jour pour l'installer. {}", "Elige Actualizar ahora para instalarla. {}"),
+    (
+        "This launcher installed that release before and is still the version it was, so it is not installed by itself again. Choose Update Now to install it once more. {}",
+        "Ce lanceur a déjà installé cette version et il est resté le même : elle ne s'installe plus toute seule. Choisissez Mettre à jour pour l'installer encore une fois. {}",
+        "Este lanzador ya instaló esa versión y sigue siendo el mismo, así que no se instala sola otra vez. Elige Actualizar ahora para instalarla de nuevo. {}",
+    ),
+    (
+        "The launcher downloads this release's setup program from GitHub, checks it against the release's checksums, and runs it on this folder: it is built on this {} from your own game files, which takes a while, and you can keep playing meanwhile.",
+        "Le lanceur télécharge le programme d'installation de cette version sur GitHub, le vérifie avec les sommes de contrôle et le lance sur ce dossier : tout est construit sur ce {} à partir de vos propres fichiers du jeu, ce qui prend un moment ; vous pouvez jouer pendant ce temps.",
+        "El lanzador descarga de GitHub el programa de instalación de esta versión, lo comprueba con las sumas de control y lo ejecuta en esta carpeta: se crea en este {} a partir de tus propios archivos del juego, lo que lleva un rato, y mientras puedes seguir jugando.",
+    ),
+    (
+        "It is built on this {} from your own game files, which takes a while, and you can keep playing meanwhile.",
+        "Elle est construite sur ce {} à partir de vos propres fichiers du jeu, ce qui prend un moment ; vous pouvez jouer pendant ce temps.",
+        "Se crea en este {} a partir de tus propios archivos del juego, lo que lleva un rato, y mientras puedes seguir jugando.",
+    ),
+    ("Downloading FaceShip's setup program: {#} of {#} MB", "Téléchargement du programme d'installation de FaceShip : {} sur {} Mo", "Descargando el programa de instalación de FaceShip: {} de {} MB"),
+    ("Running the setup program", "Exécution du programme d'installation", "Ejecutando el programa de instalación"),
+    (
+        "This copy of the launcher is in neither a folder the FaceShip setup program made nor a git checkout of the project, so it cannot update itself. To update it, run a newer FaceShip setup program.",
+        "Cette copie du lanceur n'est ni dans un dossier fait par le programme d'installation de FaceShip ni dans un dépôt git du projet : elle ne peut pas se mettre à jour. Pour la mettre à jour, lancez un programme d'installation de FaceShip plus récent.",
+        "Esta copia del lanzador no está ni en una carpeta hecha por el programa de instalación de FaceShip ni en un repositorio git del proyecto, así que no puede actualizarse. Para actualizarla, ejecuta un programa de instalación de FaceShip más nuevo.",
+    ),
+    (
+        "The HD texture pack is being made or removed. Update when it is done, or stop it first.",
+        "Le pack de textures HD est en cours de construction ou de suppression. Mettez à jour quand c'est fini, ou arrêtez-le d'abord.",
+        "Se está creando o quitando el paquete de texturas HD. Actualiza cuando termine, o detenlo primero.",
+    ),
+    ("There is nothing new to install.", "Il n'y a rien de nouveau à installer.", "No hay nada nuevo que instalar."),
+    (
+        "This copy has moved on since the update was broken off, so it is left as it is.",
+        "Cette copie a changé depuis l'interruption de la mise à jour : elle est laissée comme elle est.",
+        "Esta copia ha cambiado desde que se interrumpió la actualización, así que se deja como está.",
+    ),
+    (
+        "Another update is already running, in this launcher or another. Wait for it to finish.",
+        "Une autre mise à jour est déjà en cours, dans ce lanceur ou un autre. Attendez qu'elle finisse.",
+        "Ya hay otra actualización en marcha, en este lanzador o en otro. Espera a que termine.",
+    ),
+    (
+        "GitHub is taking no more questions from this network for now: it answers only so many an hour. Try again later.",
+        "GitHub ne répond plus à ce réseau pour l'instant : il limite le nombre de demandes par heure. Réessayez plus tard.",
+        "GitHub no acepta más preguntas de esta red por ahora: solo responde a cierto número por hora. Vuelve a intentarlo más tarde.",
+    ),
+    ("GitHub answered with an error ({}). Try again later.", "GitHub a répondu par une erreur ({}). Réessayez plus tard.", "GitHub respondió con un error ({}). Vuelve a intentarlo más tarde."),
+    ("GitHub could not be asked: {}", "GitHub n'a pas pu être interrogé : {}", "No se ha podido preguntar a GitHub: {}"),
+    (
+        "GitHub's answer about the newest release could not be read. Try again later.",
+        "La réponse de GitHub sur la dernière version n'a pas pu être lue. Réessayez plus tard.",
+        "No se ha podido leer la respuesta de GitHub sobre la versión más nueva. Vuelve a intentarlo más tarde.",
+    ),
+    ("GitHub had nothing to answer with. Try again later.", "GitHub n'avait rien à répondre. Réessayez plus tard.", "GitHub no tenía nada que responder. Vuelve a intentarlo más tarde."),
+    (
+        "FaceShip {} is out, but its setup program for this system is not on its page yet. Check again later, or see {}",
+        "FaceShip {} est sorti, mais son programme d'installation pour ce système n'est pas encore sur sa page. Vérifiez plus tard, ou voyez {}",
+        "FaceShip {} ya ha salido, pero su programa de instalación para este sistema aún no está en su página. Compruébalo más tarde, o mira {}",
+    ),
+    (
+        "FaceShip {} is out, but its releases have no setup program for this kind of computer. See {}",
+        "FaceShip {} est sorti, mais sans programme d'installation pour ce type d'ordinateur. Voir {}",
+        "FaceShip {} ya ha salido, pero sin programa de instalación para este tipo de ordenador. Mira {}",
+    ),
+    (
+        "The download stopped: {}. Check the internet connection, then try again.",
+        "Le téléchargement s'est arrêté : {}. Vérifiez la connexion internet, puis réessayez.",
+        "La descarga se detuvo: {}. Comprueba la conexión a internet y vuelve a intentarlo.",
+    ),
+    (
+        "The setup program that came is not the one the release lists (its checksum is another), so it is not used. Try again.",
+        "Le programme d'installation reçu n'est pas celui de la version (sa somme de contrôle est différente) : il n'est pas utilisé. Réessayez.",
+        "El programa de instalación recibido no es el que indica la versión (su suma de control es otra), así que no se usa. Vuelve a intentarlo.",
+    ),
+    // The save, its backups and the pack.
+    (
+        "Your save could not be read to back it up ({}). It was not changed.",
+        "Votre sauvegarde n'a pas pu être lue pour être copiée ({}). Elle n'a pas été modifiée.",
+        "No se ha podido leer tu partida para copiarla ({}). No se ha cambiado.",
+    ),
+    ("Your save could not be read ({}).", "Votre sauvegarde n'a pas pu être lue ({}).", "No se ha podido leer tu partida ({})."),
+    ("There is no save to delete.", "Il n'y a pas de sauvegarde à supprimer.", "No hay partida que borrar."),
+    ("There is no save to back up yet.", "Il n'y a pas encore de sauvegarde à copier.", "Aún no hay partida que copiar."),
+    ("There is no save to export yet.", "Il n'y a pas encore de sauvegarde à exporter.", "Aún no hay partida que exportar."),
+    ("Play when it is done.", "Jouez quand c'est fini.", "Juega cuando termine."),
+    ("Built-in display", "Écran intégré", "Pantalla integrada"),
+    // Whole sentences that others have in them, or that a template would take for its own.
+    (
+        "The build that added to it did not finish. Continue goes on where it stopped.",
+        "La construction qui le complétait n'est pas terminée. Continuer reprend où elle s'est arrêtée.",
+        "La creación que lo completaba no terminó. Continuar sigue donde se detuvo.",
+    ),
+    (
+        "The graphics driver reset while the textures were made, even with the smallest pieces of work. Update the graphics driver, then try again: what was made is kept.",
+        "Le pilote graphique a redémarré pendant la construction des textures, même avec les plus petits morceaux de travail. Mettez le pilote graphique à jour, puis réessayez : ce qui a été fait est gardé.",
+        "El controlador gráfico se reinició mientras se creaban las texturas, incluso con los trozos de trabajo más pequeños. Actualiza el controlador gráfico y vuelve a intentarlo: lo que ya está hecho se conserva.",
+    ),
+    (
+        "The graphics card's memory ran out while the textures were made, even with the smallest pieces of work. Close other programs that use the graphics card, then try again: what was made is kept.",
+        "La mémoire de la carte graphique a manqué pendant la construction des textures, même avec les plus petits morceaux de travail. Fermez les autres programmes qui utilisent la carte graphique, puis réessayez : ce qui a été fait est gardé.",
+        "La memoria de la tarjeta gráfica se agotó mientras se creaban las texturas, incluso con los trozos de trabajo más pequeños. Cierra los demás programas que usan la tarjeta gráfica y vuelve a intentarlo: lo que ya está hecho se conserva.",
+    ),
+    (
+        "it upscales every texture on the graphics card: about 50 minutes on a fast card and much longer on a slow one, and it goes on where it stopped if it is interrupted",
+        "il agrandit chaque texture sur la carte graphique, en 50 minutes environ sur une carte rapide et bien plus sur une lente, et il reprend où il s'est arrêté s'il est interrompu",
+        "amplía cada textura en la tarjeta gráfica, en unos 50 minutos con una rápida y mucho más con una lenta, y sigue donde se detuvo si se interrumpe",
+    ),
+    (
+        "DLSS upscaling with Ray Reconstruction (the path tracer's denoiser), frame generation and Reflex",
+        "la mise à l'échelle DLSS avec Ray Reconstruction (le débruiteur du path tracing), la génération d'images et Reflex",
+        "el escalador DLSS con Ray Reconstruction (el reductor de ruido del path tracing), la generación de fotogramas y Reflex",
+    ),
+    (
+        "DLSS upscaling with Ray Reconstruction (the path tracer's denoiser)",
+        "la mise à l'échelle DLSS avec Ray Reconstruction (le débruiteur du path tracing)",
+        "el escalador DLSS con Ray Reconstruction (el reductor de ruido del path tracing)",
+    ),
+    (
+        "NVIDIA's programs come under NVIDIA's own licences, which come with them in hd/kits/dlss. While DLSS is on in the game, NVIDIA's driver updater runs at each start and contacts NVIDIA.",
+        "Les programmes de NVIDIA sont sous les licences de NVIDIA, fournies avec eux dans hd/kits/dlss. Quand DLSS est activé dans le jeu, l'outil de mise à jour de NVIDIA s'exécute à chaque démarrage et contacte NVIDIA.",
+        "Los programas de NVIDIA tienen las licencias de NVIDIA, que vienen con ellos en hd/kits/dlss. Con DLSS activado en el juego, el actualizador de NVIDIA se ejecuta en cada inicio y contacta con NVIDIA.",
+    ),
+    (
+        "NVIDIA's programs come under NVIDIA's own licences, which come with them in hd/kits/dlss. While DLSS is on in the game, NVIDIA's driver updater runs at each start; NVIDIA's driver README says it contacts NVIDIA only where the system's NGX configuration allows it (allow_ngx_updater in nvidia-ngx-conf.json).",
+        "Les programmes de NVIDIA sont sous les licences de NVIDIA, fournies avec eux dans hd/kits/dlss. Quand DLSS est activé dans le jeu, l'outil de mise à jour de NVIDIA s'exécute à chaque démarrage ; selon le README du pilote de NVIDIA, il ne contacte NVIDIA que là où la configuration NGX du système le permet (allow_ngx_updater dans nvidia-ngx-conf.json).",
+        "Los programas de NVIDIA tienen las licencias de NVIDIA, que vienen con ellos en hd/kits/dlss. Con DLSS activado en el juego, el actualizador de NVIDIA se ejecuta en cada inicio; según el README del controlador de NVIDIA, solo contacta con NVIDIA donde la configuración NGX del sistema lo permite (allow_ngx_updater en nvidia-ngx-conf.json).",
+    ),
+    // Why a mod could not be installed.
+    ("the install was cancelled", "l'installation a été annulée", "se canceló la instalación"),
+    ("{} is not a zip, 7z or rar archive", "{} n'est pas une archive zip, 7z ou rar", "{} no es un archivo zip, 7z ni rar"),
+    (
+        "{} is a {} archive, and nothing on this computer unpacks one: install 7-Zip, or unpack it yourself into the mods folder",
+        "{} est une archive {}, et rien sur cet ordinateur ne l'ouvre : installez 7-Zip, ou décompressez-la vous-même dans le dossier des mods",
+        "{} es un archivo {}, y nada en este ordenador lo abre: instala 7-Zip, o descomprímelo en la carpeta de mods",
+    ),
+    (
+        "it has no riivolution folder with an XML file in it, so it is not a Riivolution mod: see its page on GameBanana for how it is used",
+        "il n'a pas de dossier riivolution avec un fichier XML, ce n'est donc pas un mod Riivolution : voyez sa page sur GameBanana pour savoir comment il s'utilise",
+        "no tiene una carpeta riivolution con un archivo XML, así que no es un mod de Riivolution: mira en su página de GameBanana cómo se usa",
+    ),
+    ("{} is refused: {}", "{} est refusé : {}", "{} se rechaza: {}"),
+    ("{} could not be unpacked ({})", "{} n'a pas pu être décompressé ({})", "{} no se ha podido descomprimir ({})"),
+    ("{} could not be read as a zip archive: {}", "{} n'a pas pu être lu comme archive zip : {}", "{} no se ha podido leer como archivo zip: {}"),
+    ("it holds a link: not a mod", "il contient un lien : ce n'est pas un mod", "contiene un enlace: no es un mod"),
+    ("it unpacks to more than {} GiB: not a mod", "décompressé, il dépasse {} Gio : ce n'est pas un mod", "descomprimido ocupa más de {} GiB: no es un mod"),
+    ("it holds more than {} files: not a mod", "il contient plus de {} fichiers : ce n'est pas un mod", "contiene más de {} archivos: no es un mod"),
+    ("{} holds a link ({}): not a mod", "{} contient un lien ({}) : ce n'est pas un mod", "{} contiene un enlace ({}): no es un mod"),
+    ("{} holds a name that leaves its folder ({})", "{} contient un nom qui sort de son dossier ({})", "{} contiene un nombre que sale de su carpeta ({})"),
+    ("{} unpacks to more than {} GiB: not a mod", "{} dépasse {} Gio une fois décompressé : ce n'est pas un mod", "{} ocupa más de {} GiB descomprimido: no es un mod"),
+    (
+        "{} came in damaged (its MD5 is {}, GameBanana's {}): try again",
+        "{} est arrivé endommagé (son MD5 est {}, celui de GameBanana {}) : réessayez",
+        "{} ha llegado dañado (su MD5 es {}, el de GameBanana {}): vuelve a intentarlo",
+    ),
+    (
+        "the download went on to {}, not GameBanana: it is not kept",
+        "le téléchargement est passé par {}, et non GameBanana : il n'est pas gardé",
+        "la descarga pasó a {}, no a GameBanana: no se guarda",
+    ),
+    ("GameBanana's scan of it says \"{}\", not clean", "l'analyse de GameBanana dit \"{}\", et non clean", "el análisis de GameBanana dice \"{}\", no clean"),
+    ("The settings file can't be opened: {}", "Le fichier des réglages ne peut pas être ouvert : {}", "No se puede abrir el archivo de ajustes: {}"),
 ];
 
 /// A table entry with values in it, split at them: the pieces around them, in order.
 struct Template {
     pieces: Vec<&'static str>,
     said: Vec<&'static str>,
+    /// Which values are numbers (`{#}` in the English): the template is only for a text that has
+    /// one there, and the number is written the way the language does. For templates of few words
+    /// of their own, which a sentence would fit by chance ("{#} May {#}").
+    numbers: Vec<bool>,
 }
 
 /// `text` split at its `{...}` values: the pieces around them (one more than there are values).
@@ -2126,6 +2631,11 @@ fn pieces(text: &'static str) -> Vec<&'static str> {
     }
     pieces.push(rest);
     pieces
+}
+
+/// Which of the `{...}` values of `text` are numbers: those written `{#}`.
+fn numbers(text: &str) -> Vec<bool> {
+    text.split('{').skip(1).map(|rest| rest.starts_with('#')).collect()
 }
 
 /// The table, by language (French, then Spanish).
@@ -2150,7 +2660,7 @@ fn tables() -> &'static Tables {
                     if english.len() > 2 && english[1..english.len() - 1].iter().any(|p| p.is_empty()) {
                         continue;
                     }
-                    t.templates[column].push(Template { pieces: english, said: pieces(said) });
+                    t.templates[column].push(Template { pieces: english, said: pieces(said), numbers: numbers(entry.0) });
                 } else {
                     t.whole[column].insert(entry.0, said);
                     t.said[column].insert(said);
@@ -2164,22 +2674,46 @@ fn tables() -> &'static Tables {
     })
 }
 
-/// The table's column for `language`; none for English, which the table is written in.
 /// A size such as `3.9 GB` or `276 MB` (the launcher's `size_words`) said the way the language
-/// writes it: French has Go and Mo, and both French and Spanish a decimal comma.
+/// writes it: French has Go, Mo and Ko, and both French and Spanish a decimal comma.
 fn size_said(column: usize, value: &str) -> Option<String> {
     let (number, unit) = value.split_once(' ')?;
-    if !matches!(unit, "GB" | "MB") || number.is_empty() || !number.chars().all(|c| c.is_ascii_digit() || c == '.') {
+    if !matches!(unit, "GB" | "MB" | "KB") || number.is_empty() || !number.chars().all(|c| c.is_ascii_digit() || c == '.') {
         return None;
     }
     let unit = match (column, unit) {
         (0, "GB") => "Go",
-        (0, _) => "Mo",
+        (0, "MB") => "Mo",
+        (0, _) => "Ko",
         _ => unit,
     };
     Some(format!("{} {unit}", number.replace('.', ",")))
 }
 
+/// A number such as `47,754`, `9.5` or `9.5k` said the way the language writes it: thousands apart
+/// by a space in French and a point in Spanish, and a decimal comma in both. None for what is
+/// more than a number (a date).
+fn number_said(column: usize, value: &str) -> Option<String> {
+    let digits = value.strip_suffix(['k', 'M']).unwrap_or(value);
+    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit() || matches!(c, ',' | '.')) {
+        return None;
+    }
+    let apart = if column == 0 { ' ' } else { '.' };
+    let said = value.chars().map(|c| match c {
+        ',' => apart,
+        '.' => ',',
+        other => other,
+    });
+    Some(said.collect())
+}
+
+/// Whether a value that was left as it is reads as a sentence in English, or part of one: more
+/// than one word of letters.
+fn is_a_phrase(value: &str) -> bool {
+    value.split_whitespace().filter(|word| word.starts_with(char::is_alphabetic)).count() > 1
+}
+
+/// The table's column for `language`; none for English, which the table is written in.
 fn column(language: Language) -> Option<usize> {
     match language.resolved() {
         // (The game is in German and Italian on Europe's disc; the port's own words are not.)
@@ -2191,13 +2725,14 @@ fn column(language: Language) -> Option<usize> {
 
 impl Tables {
     /// `text` said by the first template it fits, its values said too where they are words: a
-    /// whole text of the table, or a text that fits a template itself (one deep: the save's line
-    /// "1: 12 stars, ...   2: empty" is a template of templates).
-    fn with_values(&self, column: usize, text: &str) -> Option<String> {
-        self.with_values_at(column, text, 0)
+    /// whole text of the table, or a text that fits a template itself (two deep: "... could not be
+    /// installed: ... is refused: ..." is a template in a template). The values that are phrases
+    /// the table has nothing for go into `left`.
+    fn with_values(&self, column: usize, text: &str, left: &mut Vec<String>) -> Option<String> {
+        size_said(column, text).or_else(|| self.with_values_at(column, text, 0, left))
     }
 
-    fn with_values_at(&self, column: usize, text: &str, depth: u8) -> Option<String> {
+    fn with_values_at(&self, column: usize, text: &str, depth: u8, left: &mut Vec<String>) -> Option<String> {
         'templates: for t in &self.templates[column] {
             let (first, last) = (t.pieces[0], t.pieces[t.pieces.len() - 1]);
             if t.said.len() != t.pieces.len()
@@ -2215,15 +2750,29 @@ impl Tables {
                 rest = &rest[at + piece.len()..];
             }
             values.push(rest);
+            if values.iter().zip(&t.numbers).any(|(value, &number)| number && !value.starts_with(|c: char| c.is_ascii_digit())) {
+                continue;
+            }
+            // A template that begins with a value would take the sentence before its own for it:
+            // "Not installed from here: it" of "Not installed from here: it is not a zip ...".
+            // (Not so the number before a monitor's name: "1: Generic PnP Monitor (..., primary)".)
+            if first.is_empty() && values[0].split_once(": ").is_some_and(|(before, _)| is_a_phrase(before)) {
+                continue;
+            }
             let mut out = String::from(t.said[0]);
-            for (value, piece) in values.iter().zip(&t.said[1..]) {
-                match self.whole[column].get(value) {
-                    Some(said) => out += said,
-                    None => match (depth, value.is_empty()) {
-                        _ if size_said(column, value).is_some() => out += &size_said(column, value).unwrap_or_default(),
-                        (0, false) => out += self.with_values_at(column, value, 1).as_deref().unwrap_or(value),
-                        _ => out += value,
-                    },
+            for ((value, piece), &number) in values.iter().zip(&t.said[1..]).zip(&t.numbers) {
+                let said = self.whole[column].get(value).map(|said| said.to_string());
+                let said = said.or_else(|| size_said(column, value));
+                let said = said.or_else(|| if number { number_said(column, value) } else { None });
+                let deeper = depth < 2 && !value.is_empty();
+                match said.or_else(|| if deeper { self.with_values_at(column, value, depth + 1, left) } else { None }) {
+                    Some(said) => out += &said,
+                    None => {
+                        if is_a_phrase(value) && !self.said[column].contains(value) {
+                            left.push(value.to_string());
+                        }
+                        out += value;
+                    }
                 }
                 out += piece;
             }
@@ -2239,7 +2788,7 @@ impl Tables {
         if self.said[column].contains(text) {
             return None;
         }
-        self.with_values(column, text).map(Cow::Owned)
+        self.with_values(column, text, &mut Vec::new()).map(Cow::Owned)
     }
 }
 
@@ -2257,6 +2806,9 @@ pub fn say_in(language: Language, text: &str) -> String {
 pub struct Words {
     language: Cell<Language>,
     said: RefCell<HashMap<String, String>>,
+    /// The texts, and the phrases in them, that the table had nothing for, while they are asked for
+    /// ([`Words::watch`]).
+    missed: RefCell<Option<HashSet<String>>>,
 }
 
 impl Words {
@@ -2269,6 +2821,19 @@ impl Words {
 
     pub fn language(&self) -> Language {
         self.language.get()
+    }
+
+    /// For tests: keeps the texts that are drawn in English for want of a translation from now on.
+    pub fn watch(&self) {
+        self.said.borrow_mut().clear();
+        *self.missed.borrow_mut() = Some(HashSet::new());
+    }
+
+    /// Those kept since [`Words::watch`], in order.
+    pub fn missed(&self) -> Vec<String> {
+        let mut missed: Vec<String> = self.missed.borrow().iter().flatten().cloned().collect();
+        missed.sort();
+        missed
     }
 
     /// `text` in the language: as it is in English, or where the table has nothing for it.
@@ -2284,7 +2849,14 @@ impl Words {
         if let Some(said) = self.said.borrow().get(text) {
             return Cow::Owned(said.clone());
         }
-        let said = t.with_values(column, text).unwrap_or_else(|| text.to_string());
+        let mut left = Vec::new();
+        let said = t.with_values(column, text, &mut left).unwrap_or_else(|| {
+            left.push(text.to_string());
+            text.to_string()
+        });
+        if let Some(missed) = self.missed.borrow_mut().as_mut() {
+            missed.extend(left);
+        }
         self.keep_as(text, &said);
         Cow::Owned(said)
     }
@@ -2372,6 +2944,61 @@ mod tests {
     }
 
     #[test]
+    fn a_number_is_written_the_way_the_language_does() {
+        let (french, spanish) = (words(Language::French), words(Language::Spanish));
+        assert_eq!(french.say("47,754 downloads"), "47 754 téléchargements");
+        assert_eq!(spanish.say("47,754 downloads"), "47.754 descargas");
+        assert_eq!(french.say("9.5k likes"), "9,5k j'aime");
+        assert_eq!(french.say("Downloading: 1.2 of 3.3 MB"), "Téléchargement : 1,2 sur 3,3 Mo");
+        assert_eq!(french.say("Downloading: 312 KB"), "Téléchargement : 312 Ko");
+        assert_eq!(french.say("Added 19 May 2026"), "Ajouté le 19 mai 2026");
+        // A version is not one.
+        assert_eq!(french.say("Version 1.2"), "Version 1.2");
+    }
+
+    #[test]
+    fn a_template_of_few_words_takes_no_sentence_for_its_own() {
+        for language in [Language::French, Language::Spanish] {
+            let words = words(language);
+            for text in ["Added Luigi voice lines", "Updated the textures", "What Mario would look like", "A room of its own: the game's", "You May like it"] {
+                assert_eq!(words.say(text), text);
+            }
+        }
+        assert_eq!(words(Language::French).say("3 of 10: Building the launcher").split(" : ").next(), Some("3 sur 10"));
+    }
+
+    #[test]
+    fn a_reason_is_said_inside_the_sentence_that_gives_it() {
+        let french = words(Language::French);
+        for (text, said) in [
+            ("Not installed from here: it is not a zip, 7z or rar archive", "Ne s'installe pas d'ici : ce n'est pas une archive zip, 7z ou rar"),
+            ("A.zip could not be installed: A.zip could not be read as a zip archive: x.", "A.zip n'a pas pu être installé : A.zip n'a pas pu être lu comme archive zip : x."),
+            (
+                "A.7z could not be installed: A.7z is refused: it unpacks to more than 4 GiB: not a mod.",
+                "A.7z n'a pas pu être installé : A.7z est refusé : décompressé, il dépasse 4 Gio : ce n'est pas un mod.",
+            ),
+        ] {
+            assert_eq!(french.say(text), said);
+        }
+        assert_eq!(french.say("1: Generic PnP Monitor (2560x1440, primary)"), "1: Generic PnP Monitor (2560x1440, princ.)");
+        assert_eq!(french.say("3.2 MB"), "3,2 Mo");
+        assert_eq!(words(Language::Spanish).say("3.2 MB"), "3,2 MB");
+    }
+
+    #[test]
+    fn a_phrase_left_in_english_inside_a_text_is_noted() {
+        let french = words(Language::French);
+        french.watch();
+        french.say("Mod.7z could not be installed: a reason nobody translated.");
+        french.say("Mod.7z could not be installed: Mod.7z is refused: it holds a link: not a mod.");
+        assert_eq!(french.missed(), ["a reason nobody translated"]);
+        assert_eq!(
+            french.say("Mod.7z could not be installed: Mod.7z is refused: it holds a link: not a mod."),
+            "Mod.7z n'a pas pu être installé : Mod.7z est refusé : il contient un lien : ce n'est pas un mod."
+        );
+    }
+
+    #[test]
     fn what_was_said_is_not_said_again() {
         let french = words(Language::French);
         let once = french.say("144 fps").into_owned();
@@ -2441,7 +3068,9 @@ mod tests {
     fn the_table_uses_letters_the_message_font_has() {
         let font_has = |c: char| c.is_ascii() || "éèêëàâçîïôûùüœÉÈÀÇÔñáíóúÁÍÓÚÑ¿¡«»°’←→↑↓".contains(c);
         for (english, french, spanish) in WORDS {
-            for text in [english, french, spanish] {
+            // (The English is what the pages draw, whose curly quotes the font has too.)
+            assert!(english.chars().all(|c| font_has(c) || "“”".contains(c)), "{english:?}");
+            for text in [french, spanish] {
                 assert!(text.chars().all(font_has), "{text:?}");
             }
         }

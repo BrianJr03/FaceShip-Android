@@ -20,7 +20,7 @@ use sb4_settings::built::{Programs, built_for};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 /// The version in words that go with "game": "the European game".
 pub fn adjective(region: Region) -> &'static str {
@@ -60,6 +60,8 @@ pub struct Built {
     job: Option<(Stamp, Receiver<Option<Region>>)>,
     /// What `known` says is made up, for a picture.
     pretending: bool,
+    /// When the program was last looked at ([`Self::look_now_and_then`]).
+    looked: Option<Instant>,
 }
 
 impl Built {
@@ -84,6 +86,17 @@ impl Built {
             let _ = tx.send(built_for(&path));
         });
         self.job = Some((stamp, rx));
+    }
+
+    /// [`Self::look`] once a second, for the screen that asks in every picture: a drive that is busy
+    /// or asleep would hold it up. At once where nothing is known, or of another program.
+    pub fn look_now_and_then(&mut self, program: &Path) {
+        let known = self.known.as_ref().is_some_and(|((of, ..), _)| of == program);
+        if known && self.looked.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
+            return;
+        }
+        self.looked = Some(Instant::now());
+        self.look(program);
     }
 
     /// Takes in what the thread found.
@@ -280,7 +293,7 @@ impl State {
 
     /// Why a change cannot be made now, in words for the player; `None` where it can. Nothing is
     /// changed by asking.
-    fn change_refused(&mut self) -> Option<(&'static str, Vec<String>)> {
+    pub(super) fn change_refused(&mut self) -> Option<(&'static str, Vec<String>)> {
         if self.game_running || (!self.saves.own_game_only && crate::saves::process_running(&self.game_exe).is_some()) {
             return Some((
                 "The game is running",
@@ -292,14 +305,11 @@ impl State {
             ));
         }
         let u = &self.updates;
-        match &u.status {
-            super::Status::Interrupted(_) => {
-                return Some(("An update was broken off", vec!["Go on with the update or go back first, on the Updates screen: it builds the game as well.".into()]));
-            }
-            super::Status::Done(_) => {
-                return Some(("An update is installed", vec!["Restart the launcher first, to use it: then change the game's version.".into()]));
-            }
-            _ => {}
+        if u.broken_off().is_some() {
+            return Some(("An update was broken off", vec!["Go on with the update or go back first, on the Updates screen: it builds the game as well.".into()]));
+        }
+        if matches!(u.status, super::Status::Done(_)) {
+            return Some(("An update is installed", vec!["Restart the launcher first, to use it: then change the game's version.".into()]));
         }
         if u.updating() || u.change.running() || matches!(u.status, super::Status::GoingBack) {
             let what = if u.change.running() { "The game is being built for another version." } else { "An update is being installed." };
@@ -430,7 +440,7 @@ impl State {
         // (While the program is being written it is not looked at: what it was is shown until
         // that is over, and it is read again then.)
         if !change.running() {
-            change.built.look(&exe);
+            change.built.look_now_and_then(&exe);
             change.built.poll();
         }
         let Some(rx) = &change.channel else { return };

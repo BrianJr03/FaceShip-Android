@@ -182,6 +182,8 @@ mod platform {
     const PRIMARY_DEVICE: u32 = 0x4;
     const MIRRORING_DRIVER: u32 = 0x8;
     const CURRENT_SETTINGS: u32 = 0xFFFF_FFFF;
+    /// The desktop's own mode, whatever mode a fullscreen game has put on the screen meanwhile.
+    const REGISTRY_SETTINGS: u32 = 0xFFFF_FFFE;
     /// Asks for the monitor's device path as its id, in place of its driver's.
     const EDD_GET_DEVICE_INTERFACE_NAME: u32 = 1;
 
@@ -218,7 +220,8 @@ mod platform {
             if dd.StateFlags & ATTACHED_TO_DESKTOP == 0 || dd.StateFlags & MIRRORING_DRIVER != 0 {
                 continue;
             }
-            let Some(current) = mode_at(&dd.DeviceName, CURRENT_SETTINGS) else {
+            let saved = mode_at(&dd.DeviceName, REGISTRY_SETTINGS).filter(|m| m.width > 0 && m.height > 0 && m.refresh > 1);
+            let Some(current) = saved.or_else(|| mode_at(&dd.DeviceName, CURRENT_SETTINGS)) else {
                 continue;
             };
 

@@ -210,6 +210,8 @@ struct Setup {
     game: Option<PathBuf>,
     game_region: Option<Region>,
     game_state: GameState,
+    /// The copy was the first one found, and the player did not choose it.
+    found_itself: bool,
     key: KeyState,
     wanted: Wanted,
     /// Whether the player changed an optional part: the defaults found later do not undo it.
@@ -294,6 +296,7 @@ impl Setup {
             game: None,
             game_region: None,
             game_state: GameState::NotChosen,
+            found_itself: false,
             key: KeyState::NotNeeded,
             wanted: Wanted::default(),
             touched: false,
@@ -334,13 +337,30 @@ impl Setup {
             self.wanted = self.defaults();
         }
         // Where the folder has a game already, that is the one used until another is chosen.
-        if self.game.is_none()
-            && !self.have_game
-            && let Some((first, _)) = self.games.first().cloned()
-        {
-            self.set_game(first);
+        if self.game.is_none() && !self.have_game {
+            self.take_first_found();
         }
         self.space = self.space();
+    }
+
+    /// Chooses the first copy of the game found, if one was.
+    fn take_first_found(&mut self) {
+        if let Some((first, _)) = self.games.first().cloned() {
+            self.set_game(first);
+            self.found_itself = true;
+        }
+    }
+
+    /// Lets go of the copy chosen, for the game files that are in the folder.
+    fn use_folders_game(&mut self) {
+        (self.game, self.game_region, self.found_itself) = (None, None, false);
+        (self.game_state, self.key) = (GameState::NotChosen, KeyState::NotNeeded);
+    }
+
+    /// Whether the version of the copy chosen has its files in the folder already: they are used,
+    /// and nothing is read from the copy.
+    fn files_there(&self) -> bool {
+        self.game_region.is_some_and(|region| self.here.contains(&region))
     }
 
     /// The optional parts as chosen before in this folder, else as they come.
@@ -369,6 +389,12 @@ impl Setup {
             _ => None,
         };
         self.here = have.into_iter().map(|(region, _)| region).collect();
+        // A copy that was found, not chosen, is for a folder without the game.
+        if self.found_itself && self.have_game {
+            self.use_folders_game();
+        } else if self.game.is_none() && !self.have_game {
+            self.take_first_found();
+        }
         if !self.touched {
             self.wanted = self.defaults();
         }
@@ -376,6 +402,7 @@ impl Setup {
     }
 
     fn set_game(&mut self, path: PathBuf) {
+        self.found_itself = false;
         self.key = KeyState::NotNeeded;
         let inspected = setup::inspect(&path);
         self.game_region = inspected.as_ref().ok().map(|found| found.region);
@@ -422,7 +449,7 @@ impl Setup {
         match (&self.game_state, &self.key) {
             (GameState::NotChosen, _) => Some("Choose your game first.".into()),
             (GameState::Bad(_), _) => Some("Choose a copy of Super Mario Galaxy 2 (North America, Europe, Japan or Asia).".into()),
-            (_, KeyState::Needed | KeyState::Bad(_)) => Some("Choose the Wii common key first.".into()),
+            (_, KeyState::Needed | KeyState::Bad(_)) if !self.files_there() => Some("Choose the Wii common key first.".into()),
             _ => None,
         }
     }
@@ -506,10 +533,12 @@ impl Setup {
     fn finish(&mut self, ctx: &egui::Context) {
         let Some(work) = self.work.take() else { return };
         self.asking_stop = false;
-        if self.closing {
+        if self.closing && self.stopping {
             // The window was closed while it worked, and the player agreed to stop.
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
+        // (Not agreed yet: the work was done first, and the window stays to say how it went.)
+        self.closing = false;
         let progress = work.progress.lock().unwrap();
         let ok = progress.exit == Some(true) && !self.stopping;
         let root = progress.root.clone().or_else(|| self.root.as_ref().ok().map(|(root, _)| root.clone()));
@@ -716,15 +745,15 @@ impl Setup {
                     }
                     GameState::Bad(e) => {
                         status(ui, "✖", BAD, e);
-                        if self.have_game && ui.button("Use the files in this folder").clicked() {
-                            use_folders = true;
-                        }
                     }
+                }
+                if self.have_game && self.game.is_some() && ui.button("Use the files in this folder").clicked() {
+                    use_folders = true;
                 }
             }
             if use_folders {
-                (self.game, self.game_region) = (None, None);
-                (self.game_state, self.key) = (GameState::NotChosen, KeyState::NotNeeded);
+                self.use_folders_game();
+                self.space = self.space();
             }
             if self.games.len() > 1 || (self.have_game && !self.games.is_empty()) {
                 let shown = match self.game.as_ref() {
@@ -757,6 +786,7 @@ impl Setup {
                     let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     status(ui, "✔", GOOD, &format!("Wii common key: {name}"));
                 }
+                KeyState::Needed | KeyState::Bad(_) if self.files_there() => {}
                 KeyState::Needed | KeyState::Bad(_) => {
                     ui.add_space(4.0);
                     if let KeyState::Bad(e) = &self.key {
@@ -1825,6 +1855,41 @@ mod tests {
         assert!(laid.bottom.min.x >= EDGE - 0.5 && laid.bottom.max.x <= size[0] - EDGE + 0.5, "the buttons span {}..{} in a window {} wide", laid.bottom.min.x, laid.bottom.max.x, size[0]);
         assert!(laid.rest.max.y <= laid.bottom.min.y, "the rest reaches {} and the buttons start at {}", laid.rest.max.y, laid.bottom.min.y);
         assert!(laid.rest.min.y >= EDGE - 0.5 && laid.rest.height() > 0.0);
+    }
+
+    #[test]
+    fn a_copy_of_the_version_in_the_folder_needs_no_key_and_can_be_let_go_of() {
+        let (_, mut setup) = window();
+        fullest(&mut setup);
+        assert_eq!(setup.not_ready().as_deref(), Some("Choose the Wii common key first."), "another version's files are there");
+        setup.here = vec![Region::NorthAmerica];
+        assert_eq!(setup.not_ready(), None, "nothing is read from the copy");
+        setup.use_folders_game();
+        assert!(setup.game.is_none() && setup.not_ready().is_none());
+    }
+
+    #[test]
+    fn a_copy_nobody_chose_makes_way_for_the_game_in_the_folder() {
+        let root = std::env::temp_dir().join(format!("sb4-found-{}", std::process::id()));
+        let (empty, full) = (root.join("empty"), root.join("full"));
+        std::fs::create_dir_all(&empty).unwrap();
+        let game = full.join("FaceShip").join("extracted").join("sys");
+        std::fs::create_dir_all(&game).unwrap();
+        let (_, mut setup) = window();
+        let found = root.join("a copy.iso");
+        setup.games = vec![(found.clone(), Region::Europe)];
+        setup.set_folder(empty.clone());
+        assert_eq!((setup.game.as_ref(), setup.found_itself), (Some(&found), true));
+        setup.have_game = true;
+        setup.here = vec![Region::NorthAmerica];
+        // (As `set_folder` does for a folder that has the game.)
+        setup.use_folders_game();
+        assert!(setup.game.is_none() && !setup.found_itself);
+        // One the player chose stays chosen, whatever folder comes after it.
+        setup.set_game(found.clone());
+        setup.set_folder(empty);
+        assert_eq!((setup.game.as_ref(), setup.found_itself), (Some(&found), false));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

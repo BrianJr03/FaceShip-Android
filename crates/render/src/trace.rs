@@ -101,30 +101,47 @@ fn compile(
     }
     // Each pipeline is made in a thread of its own: the driver compiles those of one call one
     // after another (on a cold cache, the first start after an update, all six took 8.4 s: the
-    // tracer most of it).
-    let made: Vec<(std::result::Result<vk::Pipeline, vk::Result>, f32)> = std::thread::scope(|scope| {
-        let threads: Vec<_> = entries
-            .iter()
-            .map(|&(module, name, layout, plain)| {
-                scope.spawn(move || {
-                    let started = std::time::Instant::now();
-                    let entry = [vk::SpecializationMapEntry { constant_id: PLAIN_CONSTANT, offset: 0, size: 4 }];
-                    let on = 1u32.to_ne_bytes();
-                    let specialization = vk::SpecializationInfo::default().map_entries(&entry).data(&on);
-                    let mut stage = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::COMPUTE).module(module).name(name);
-                    if plain {
-                        stage = stage.specialization_info(&specialization);
+    // tracer most of it). On Linux no more at once than there is memory for: the long ones first,
+    // the others in the threads that are done.
+    type Made = (std::result::Result<vk::Pipeline, vk::Result>, f32);
+    let mut order: Vec<usize> = (0..entries.len()).collect();
+    order.sort_by_key(|&n| ![c"cs_direct", c"cs_bounce", c"cs_layer"].contains(&entries[n].1));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut made: Vec<Made> = entries.iter().map(|_| (Err(vk::Result::ERROR_UNKNOWN), 0.0)).collect();
+    let make = |n: usize| -> Made {
+        let (module, name, layout, plain) = entries[n];
+        let started = std::time::Instant::now();
+        let entry = [vk::SpecializationMapEntry { constant_id: PLAIN_CONSTANT, offset: 0, size: 4 }];
+        let on = 1u32.to_ne_bytes();
+        let specialization = vk::SpecializationInfo::default().map_entries(&entry).data(&on);
+        let mut stage = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::COMPUTE).module(module).name(name);
+        if plain {
+            stage = stage.specialization_info(&specialization);
+        }
+        let info = vk::ComputePipelineCreateInfo::default().stage(stage).layout(layout);
+        let made = unsafe { d.create_compute_pipelines(cache, std::slice::from_ref(&info), None) };
+        if started.elapsed() > std::time::Duration::from_millis(100) {
+            crate::specialize::give_back();
+        }
+        (made.map(|p| p[0]).map_err(|(_, e)| e), started.elapsed().as_secs_f32())
+    };
+    std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..crate::specialize::beside(entries.len()))
+            .map(|_| {
+                scope.spawn(|| {
+                    // (As the other compiling threads: the game's own go first.)
+                    crate::specialize::lower_priority();
+                    let mut mine = Vec::new();
+                    while let Some(&n) = order.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                        mine.push((n, make(n)));
                     }
-                    let info = vk::ComputePipelineCreateInfo::default().stage(stage).layout(layout);
-                    let made = unsafe { d.create_compute_pipelines(cache, std::slice::from_ref(&info), None) };
-                    if started.elapsed() > std::time::Duration::from_millis(100) {
-                        crate::specialize::give_back();
-                    }
-                    (made.map(|p| p[0]).map_err(|(_, e)| e), started.elapsed().as_secs_f32())
+                    mine
                 })
             })
             .collect();
-        threads.into_iter().map(|t| t.join().unwrap_or((Err(vk::Result::ERROR_UNKNOWN), 0.0))).collect()
+        for (n, pipeline) in threads.into_iter().flat_map(|t| t.join().unwrap_or_default()) {
+            made[n] = pipeline;
+        }
     });
     unsafe {
         d.destroy_shader_module(shader, None);
@@ -197,7 +214,15 @@ impl Drop for Warm<'_> {
 /// never submitted. A driver makes the programs that build them as the first build is recorded (on a Radeon RX 7900 XT,
 /// with its cache cold, 0.8 s for the first of the bottom level and 0.45 s for the top level's, on the drawing thread at the first
 /// traced picture): done here, on a thread of its own as the tracer is made, the first picture finds them made.
-fn warm_up(d: &ash::Device, accel: &ash::khr::acceleration_structure::Device, memory: &vk::PhysicalDeviceMemoryProperties, queue_family: u32, scratch_align: u64) -> Result<()> {
+/// `integrated`: with those of structures that are fast to trace, which a chip with the processor's memory builds too.
+fn warm_up(
+    d: &ash::Device,
+    accel: &ash::khr::acceleration_structure::Device,
+    memory: &vk::PhysicalDeviceMemoryProperties,
+    queue_family: u32,
+    scratch_align: u64,
+    integrated: bool,
+) -> Result<()> {
     let started = std::time::Instant::now();
     let mut w = Warm { d, accel, buffers: Vec::new(), structures: Vec::new(), pool: vk::CommandPool::null() };
     let buffer = |w: &mut Warm, size: u64, usage: vk::BufferUsageFlags| -> Result<(vk::Buffer, vk::DeviceAddress)> {
@@ -244,7 +269,6 @@ fn warm_up(d: &ash::Device, accel: &ash::khr::acceleration_structure::Device, me
     let geometries: Vec<Vec<vk::AccelerationStructureGeometryKHR>> = variants.iter().map(|v| (0..v.len()).map(|i| geometry(kinds[i % 2])).collect()).collect();
     let ranges: Vec<Vec<vk::AccelerationStructureBuildRangeInfoKHR>> =
         variants.iter().map(|v| v.iter().map(|&n| vk::AccelerationStructureBuildRangeInfoKHR::default().primitive_count(n)).collect()).collect();
-    let flags = vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_BUILD;
     let (instances, instances_address) = buffer(&mut w, 64, vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR)?;
     let _ = instances;
     let structure = |w: &mut Warm, size: u64, kind| -> Result<vk::AccelerationStructureKHR> {
@@ -255,45 +279,47 @@ fn warm_up(d: &ash::Device, accel: &ash::khr::acceleration_structure::Device, me
         w.structures.push(made);
         Ok(made)
     };
-    // Each with its structure and its place in the scratch memory.
-    let mut blas = Vec::new();
-    let mut scratch_size = 0u64;
-    for (geometries, counts) in geometries.iter().zip(&variants) {
-        let info = vk::AccelerationStructureBuildGeometryInfoKHR::default().ty(Kind::BOTTOM_LEVEL).flags(flags).mode(vk::BuildAccelerationStructureModeKHR::BUILD).geometries(geometries);
-        let mut sizes = vk::AccelerationStructureBuildSizesInfoKHR::default();
-        unsafe { accel.get_acceleration_structure_build_sizes(vk::AccelerationStructureBuildTypeKHR::DEVICE, &info, counts, &mut sizes) };
-        blas.push((info, structure(&mut w, sizes.acceleration_structure_size, Kind::BOTTOM_LEVEL)?, scratch_size));
-        scratch_size = (scratch_size + sizes.build_scratch_size).next_multiple_of(scratch_align.max(1));
-    }
-    let tlas_geometry = [vk::AccelerationStructureGeometryKHR::default().geometry_type(vk::GeometryTypeKHR::INSTANCES).geometry(vk::AccelerationStructureGeometryDataKHR {
-        instances: vk::AccelerationStructureGeometryInstancesDataKHR::default().data(vk::DeviceOrHostAddressConstKHR { device_address: instances_address }),
-    })];
-    let tlas_info = vk::AccelerationStructureBuildGeometryInfoKHR::default().ty(Kind::TOP_LEVEL).flags(flags).mode(vk::BuildAccelerationStructureModeKHR::BUILD).geometries(&tlas_geometry);
-    let mut tlas_sizes = vk::AccelerationStructureBuildSizesInfoKHR::default();
-    unsafe { accel.get_acceleration_structure_build_sizes(vk::AccelerationStructureBuildTypeKHR::DEVICE, &tlas_info, &[1], &mut tlas_sizes) };
-    let tlas = structure(&mut w, tlas_sizes.acceleration_structure_size, Kind::TOP_LEVEL)?;
-    let (_, scratch) = buffer(&mut w, scratch_size.max(tlas_sizes.build_scratch_size) + scratch_align, vk::BufferUsageFlags::STORAGE_BUFFER)?;
-    let scratch = scratch.next_multiple_of(scratch_align.max(1));
-
     w.pool = unsafe { d.create_command_pool(&vk::CommandPoolCreateInfo::default().queue_family_index(queue_family).flags(vk::CommandPoolCreateFlags::TRANSIENT), None) }
         .map_err(vk_err("warm up: create command pool"))?;
-    let cmd = unsafe { d.allocate_command_buffers(&vk::CommandBufferAllocateInfo::default().command_pool(w.pool).level(vk::CommandBufferLevel::PRIMARY).command_buffer_count(1)) }
-        .map_err(vk_err("warm up: allocate command buffer"))?[0];
-    unsafe {
-        d.begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT)).map_err(vk_err("warm up: begin"))?;
-        let infos: Vec<_> = blas.iter().map(|&(info, to, at)| info.dst_acceleration_structure(to).scratch_data(vk::DeviceOrHostAddressKHR { device_address: scratch + at })).collect();
-        let part_ranges: Vec<&[vk::AccelerationStructureBuildRangeInfoKHR]> = ranges.iter().map(|r| &r[..]).collect();
-        accel.cmd_build_acceleration_structures(cmd, &infos, &part_ranges);
-        // (The top level's scratch is the first part's: written again, not only read.)
-        let barrier = vk::MemoryBarrier2::default()
-            .src_stage_mask(vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR)
-            .src_access_mask(vk::AccessFlags2::ACCELERATION_STRUCTURE_WRITE_KHR)
-            .dst_stage_mask(vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR)
-            .dst_access_mask(vk::AccessFlags2::ACCELERATION_STRUCTURE_READ_KHR | vk::AccessFlags2::ACCELERATION_STRUCTURE_WRITE_KHR);
-        d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().memory_barriers(&[barrier]));
-        let tlas_info = tlas_info.dst_acceleration_structure(tlas).scratch_data(vk::DeviceOrHostAddressKHR { device_address: scratch });
-        accel.cmd_build_acceleration_structures(cmd, &[tlas_info], &[&[vk::AccelerationStructureBuildRangeInfoKHR::default().primitive_count(1)][..]]);
-        d.end_command_buffer(cmd).map_err(vk_err("warm up: end"))?;
+    let kinds = [vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_BUILD, vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_TRACE];
+    for &flags in &kinds[..if integrated { 2 } else { 1 }] {
+        // Each with its structure and its place in the scratch memory.
+        let mut blas = Vec::new();
+        let mut scratch_size = 0u64;
+        for (geometries, counts) in geometries.iter().zip(&variants) {
+            let info = vk::AccelerationStructureBuildGeometryInfoKHR::default().ty(Kind::BOTTOM_LEVEL).flags(flags).mode(vk::BuildAccelerationStructureModeKHR::BUILD).geometries(geometries);
+            let mut sizes = vk::AccelerationStructureBuildSizesInfoKHR::default();
+            unsafe { accel.get_acceleration_structure_build_sizes(vk::AccelerationStructureBuildTypeKHR::DEVICE, &info, counts, &mut sizes) };
+            blas.push((info, structure(&mut w, sizes.acceleration_structure_size, Kind::BOTTOM_LEVEL)?, scratch_size));
+            scratch_size = (scratch_size + sizes.build_scratch_size).next_multiple_of(scratch_align.max(1));
+        }
+        let tlas_geometry = [vk::AccelerationStructureGeometryKHR::default().geometry_type(vk::GeometryTypeKHR::INSTANCES).geometry(vk::AccelerationStructureGeometryDataKHR {
+            instances: vk::AccelerationStructureGeometryInstancesDataKHR::default().data(vk::DeviceOrHostAddressConstKHR { device_address: instances_address }),
+        })];
+        let tlas_info = vk::AccelerationStructureBuildGeometryInfoKHR::default().ty(Kind::TOP_LEVEL).flags(flags).mode(vk::BuildAccelerationStructureModeKHR::BUILD).geometries(&tlas_geometry);
+        let mut tlas_sizes = vk::AccelerationStructureBuildSizesInfoKHR::default();
+        unsafe { accel.get_acceleration_structure_build_sizes(vk::AccelerationStructureBuildTypeKHR::DEVICE, &tlas_info, &[1], &mut tlas_sizes) };
+        let tlas = structure(&mut w, tlas_sizes.acceleration_structure_size, Kind::TOP_LEVEL)?;
+        let (_, scratch) = buffer(&mut w, scratch_size.max(tlas_sizes.build_scratch_size) + scratch_align, vk::BufferUsageFlags::STORAGE_BUFFER)?;
+        let scratch = scratch.next_multiple_of(scratch_align.max(1));
+        let cmd = unsafe { d.allocate_command_buffers(&vk::CommandBufferAllocateInfo::default().command_pool(w.pool).level(vk::CommandBufferLevel::PRIMARY).command_buffer_count(1)) }
+            .map_err(vk_err("warm up: allocate command buffer"))?[0];
+        unsafe {
+            d.begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT)).map_err(vk_err("warm up: begin"))?;
+            let infos: Vec<_> = blas.iter().map(|&(info, to, at)| info.dst_acceleration_structure(to).scratch_data(vk::DeviceOrHostAddressKHR { device_address: scratch + at })).collect();
+            let part_ranges: Vec<&[vk::AccelerationStructureBuildRangeInfoKHR]> = ranges.iter().map(|r| &r[..]).collect();
+            accel.cmd_build_acceleration_structures(cmd, &infos, &part_ranges);
+            // (The top level's scratch is the first part's: written again, not only read.)
+            let barrier = vk::MemoryBarrier2::default()
+                .src_stage_mask(vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR)
+                .src_access_mask(vk::AccessFlags2::ACCELERATION_STRUCTURE_WRITE_KHR)
+                .dst_stage_mask(vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR)
+                .dst_access_mask(vk::AccessFlags2::ACCELERATION_STRUCTURE_READ_KHR | vk::AccessFlags2::ACCELERATION_STRUCTURE_WRITE_KHR);
+            d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().memory_barriers(&[barrier]));
+            let tlas_info = tlas_info.dst_acceleration_structure(tlas).scratch_data(vk::DeviceOrHostAddressKHR { device_address: scratch });
+            accel.cmd_build_acceleration_structures(cmd, &[tlas_info], &[&[vk::AccelerationStructureBuildRangeInfoKHR::default().primitive_count(1)][..]]);
+            d.end_command_buffer(cmd).map_err(vk_err("warm up: end"))?;
+        }
     }
     if sb4_perf::logging() {
         eprintln!("[render] path tracing: the driver's acceleration structure builds made ahead in {:.0} ms", started.elapsed().as_secs_f32() * 1000.0);
@@ -1113,11 +1139,11 @@ impl Tracer {
             .spawn(move || compile(&device, cache, layout, denoise_layout, info, with_guides))
             .map_err(|e| format!("path tracing: start compiling: {e}"))?;
         let warming = gpu.ray_tracing.as_ref().and_then(|rt| {
-            let (device, accel, memory, family, align) = (d.clone(), rt.accel.clone(), gpu.memory, gpu.queue_family, rt.scratch_align);
+            let (device, accel, memory, family, align, integrated) = (d.clone(), rt.accel.clone(), gpu.memory, gpu.queue_family, rt.scratch_align, gpu.integrated);
             std::thread::Builder::new()
                 .name("path tracing builds".into())
                 .spawn(move || {
-                    if let Err(e) = warm_up(&device, &accel, &memory, family, align) {
+                    if let Err(e) = warm_up(&device, &accel, &memory, family, align, integrated) {
                         eprintln!("[render] {e}");
                     }
                 })
@@ -1183,6 +1209,14 @@ impl Tracer {
             self.finish_compiling()?;
         }
         Ok(self.compiling.is_none())
+    }
+
+    /// Waits for the pipelines still being compiled, so that they are in the cache that is saved
+    /// as the program ends. (Letting go of the tracer would wait for them in any case.)
+    pub fn wait_compiled(&mut self) {
+        if let Err(e) = self.finish_compiling() {
+            eprintln!("[render] {e}");
+        }
     }
 
     fn finish_compiling(&mut self) -> Result<()> {
@@ -1359,7 +1393,9 @@ impl Tracer {
         let size = vk::Extent2D { width: extent.width.max(1), height: rows.max(1) };
         let rate = rate.max(1);
         let traced = vk::Extent2D { width: size.width.div_ceil(rate), height: size.height.div_ceil(rate) };
-        let wide = vk::Extent2D { width: size.width * 2, ..size };
+        // (Beside it what those surfaces reflect, where the card has pictures that wide: the raster
+        // pass takes no reflection from one that is not.)
+        let wide = vk::Extent2D { width: if size.width * 2 > gpu.limits.max_image_dimension2_d { size.width } else { size.width * 2 }, ..size };
         let [direct, around, specular, see_through, shade, highlight, guide0, guide1, motion, shown0, shown1] =
             self.images(gpu, alloc, [size, traced, traced, wide, size, size, size, size, size, size, size])?;
         let met = match Buffer::new(gpu, u64::from(size.width) * u64::from(size.height) * MET_BYTES, vk::BufferUsageFlags::STORAGE_BUFFER) {
@@ -1542,6 +1578,12 @@ impl Tracer {
         let between = options.between && !options.denoise;
         if options.denoise || between {
             self.make_history(gpu, alloc, between)?;
+        }
+        // (Nothing reads the guides once Ray Reconstruction is off.)
+        if !options.guides && let Some((_, old)) = self.guides.take() {
+            for image in old {
+                self.throw(Garbage::Image(image));
+            }
         }
         let new_guides = options.guides && self.make_guides(gpu, alloc, extent)?;
         if self.sky.is_none() {

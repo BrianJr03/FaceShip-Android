@@ -21,7 +21,8 @@ pub fn key_choice(keys: Option<NavInput>, current: Option<usize>, count: usize) 
     if count == 0 {
         return None;
     }
-    let at = current.unwrap_or(0);
+    // (With none lit, whichever key it is lights the first.)
+    let Some(at) = current else { return (keys.left || keys.right || keys.select).then_some(0) };
     let next = if keys.left {
         at.checked_sub(1)?
     } else if keys.right {
@@ -316,6 +317,7 @@ pub fn draw_popup(
     let id = open.id;
     let selected = open.selected;
     let cursor = open.cursor;
+    let just_opened = open.opened_at == cx.time;
     let items = open.items.clone();
     let mut chosen = None;
     let missed = overlay(ctx, cx, "popup", below, 0.0, |ui| {
@@ -344,7 +346,10 @@ pub fn draw_popup(
                             pos2(top_left.x, top_left.y + row * i as f32),
                             vec2(width, row),
                         );
-                        if i == cursor && cx.nav.any() {
+                        // (Opened at the line that is chosen, by the mouse too.)
+                        if i == cursor && just_opened {
+                            ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                        } else if i == cursor && cx.nav.any() {
                             ui.scroll_to_rect(rect, None);
                         }
                         if widgets::list_item(
@@ -611,7 +616,7 @@ pub fn vr_page(ui: &Ui, cx: &Cx, rows: &mut Rows, page: VrPage) {
     rows.note(
         ui,
         cx,
-        "Plays in your headset, as the View below shows it.",
+        "Plays in your headset, as the VR view below shows it.",
         color::FAINT,
     );
     if let Some(note) = mode_note {
@@ -640,7 +645,7 @@ pub fn vr_page(ui: &Ui, cx: &Cx, rows: &mut Rows, page: VrPage) {
     let views = VrView::ALL;
     let labels: Vec<&str> = views.iter().map(|v| v.label()).collect();
     let current = views.iter().position(|v| *v == vr.view);
-    if let Some(i) = choice_row(ui, cx, rows, "View", "vr_view", &labels, current, true) {
+    if let Some(i) = choice_row(ui, cx, rows, "VR view", "vr_view", &labels, current, true) {
         vr.view = views[i];
     }
     rows.note(

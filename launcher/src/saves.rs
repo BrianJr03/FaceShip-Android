@@ -585,8 +585,12 @@ fn allow_replacing(path: &Path) {
 }
 
 /// Writes `bytes` as the file `path` whole or not at all: beside it, flushed, read back, then
-/// renamed over it.
+/// renamed over it. Where `path` is a link of the player's (to a synced folder, say) the file it
+/// leads to is the one written, as the game does, and the link stays.
 fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let link = fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink());
+    let target = link.then(|| fs::canonicalize(path).ok()).flatten();
+    let path = target.as_deref().unwrap_or(path);
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(".new");
     let beside = path.with_file_name(name);
@@ -1013,24 +1017,37 @@ const SEARCH_FOLDERS: usize = 3000;
 /// The save nearest to the top of `top`, looking folder by folder (the nearest first, in name
 /// order) when it is not in the places it is usually found.
 fn save_below(top: &Path) -> Option<PathBuf> {
-    let mut level = vec![top.to_path_buf()];
+    // The names a save's place can begin with, in a folder: only one that holds any of them is
+    // looked into for all the places there are, which is over a hundred files to ask for.
+    let here = Path::new("");
+    let leads: Vec<std::ffi::OsString> = save_paths_under(here).iter().chain(&locked_paths_under(here)).filter_map(|p| p.components().next()).map(|lead| lead.as_os_str().to_ascii_lowercase()).collect();
+    // Whether `folder` holds one, and the folders in it.
+    let look = |folder: &Path| {
+        let (mut may, mut folders) = (false, Vec::new());
+        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+            may = may || leads.contains(&entry.file_name().to_ascii_lowercase());
+            // (A link is asked for what it leads to.)
+            if entry.file_type().is_ok_and(|kind| kind.is_dir() || kind.is_symlink() && entry.path().is_dir()) {
+                folders.push(entry.path());
+            }
+        }
+        folders.sort();
+        (may, folders)
+    };
+    let mut level = look(top).1;
     let mut seen = 0;
     for _ in 0..SEARCH_DEPTH {
         let mut next = Vec::new();
-        for folder in &level {
-            let Ok(entries) = fs::read_dir(folder) else { continue };
-            let mut folders: Vec<PathBuf> = entries.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.is_dir()).collect();
-            folders.sort();
-            for sub in folders {
-                seen += 1;
-                if seen > SEARCH_FOLDERS {
-                    return None;
-                }
-                if let Some(found) = save_in_folder(&sub) {
-                    return Some(found);
-                }
-                next.push(sub);
+        for sub in level {
+            seen += 1;
+            if seen > SEARCH_FOLDERS {
+                return None;
             }
+            let (may, folders) = look(&sub);
+            if may && let Some(found) = save_in_folder(&sub) {
+                return Some(found);
+            }
+            next.extend(folders);
         }
         if next.is_empty() {
             break;
@@ -1138,15 +1155,37 @@ fn dolphin_roots() -> Vec<PathBuf> {
     if let Some(data) = var("XDG_DATA_HOME") {
         roots.push(data.join("dolphin-emu"));
     }
+    // Linux: the Flatpak's own.
+    if let Some(home) = var("HOME") {
+        roots.push(home.join(FLATPAK).join("data").join("dolphin-emu"));
+    }
     let mut seen = Vec::new();
     roots.retain(|root| root.is_dir() && !seen.contains(root) && { seen.push(root.clone()); true });
     roots
 }
 
+/// What a Flatpak of Dolphin's keeps, in the home folder.
+const FLATPAK: &str = ".var/app/org.DolphinEmu.dolphin-emu";
+
+/// Where the Dolphin whose user folder is `root` keeps its settings: in it, or, on Linux where the
+/// user folder is the system's place for data (or the Flatpak's), in the place for settings
+/// (`config`, else `.config` in `home`).
+fn dolphin_config(root: &Path, home: Option<&Path>, config: Option<&Path>) -> PathBuf {
+    let own = root.join("Config");
+    let Some(home) = home.filter(|_| !own.is_dir() && root.ends_with("dolphin-emu")) else { return own };
+    let place = match root.starts_with(home.join(FLATPAK)) {
+        true => home.join(FLATPAK).join("config"),
+        false => config.map_or_else(|| home.join(".config"), Path::to_path_buf),
+    };
+    place.join("dolphin-emu")
+}
+
 /// Where a Dolphin user folder keeps its Wii storage: the folder its settings name
-/// (`NANDRootPath` in `Config/Dolphin.ini`), then `Wii` in it.
+/// (`NANDRootPath` in its `Dolphin.ini`), then `Wii` in it.
 fn dolphin_storages(root: &Path) -> Vec<PathBuf> {
-    let named = fs::read_to_string(root.join("Config").join("Dolphin.ini")).ok().and_then(|ini| {
+    let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    let config = dolphin_config(root, var("HOME").as_deref(), var("XDG_CONFIG_HOME").as_deref());
+    let named = fs::read_to_string(config.join("Dolphin.ini")).ok().and_then(|ini| {
         ini.lines().find_map(|line| {
             let (key, value) = line.split_once('=')?;
             let value = value.trim();
@@ -1787,18 +1826,17 @@ impl State {
             return;
         }
         self.saves.waiting_for_key = None;
-        let key = match self.settings.game.save_key.as_deref().map(wiisave::load_key).transpose() {
-            Ok(key) => key,
-            Err(why) => {
-                self.saves.waiting_for_key = Some(picked.to_path_buf());
-                return self.show_modal("This can't be imported", Problem::KeyFile(why).lines());
-            }
-        };
-        let candidate = match open_candidate_with(picked, key.as_ref()) {
+        let key = self.settings.game.save_key.as_deref().map(wiisave::load_key);
+        let candidate = match open_candidate_with(picked, key.as_ref().and_then(|key| key.as_ref().ok())) {
             Ok(c) => c,
-            Err(lines) => {
+            Err(mut lines) => {
                 if lines == Problem::Encrypted.lines() || lines == Problem::WrongKey.lines() {
                     self.saves.waiting_for_key = Some(picked.to_path_buf());
+                    // The key file chosen once is gone, or is none: only a console's locked save
+                    // needs one, and the others go on without it.
+                    if let Some(Err(why)) = key {
+                        lines = Problem::KeyFile(why).lines();
+                    }
                 }
                 return self.show_modal("This can't be imported", lines);
             }
@@ -2429,6 +2467,20 @@ mod tests {
         fs::create_dir_all(place.data_dir()).unwrap();
         fs::write(place.banner_file(), b"WIBN the game's own").unwrap();
         assert_eq!(banner_for(&place, Some(picture()), None, None), None);
+    }
+
+    #[test]
+    fn each_dolphin_on_linux_is_read_with_its_own_settings() {
+        let folder = Folder::new("dolphin-config");
+        let home = &folder.0;
+        let at = |path: &str| home.join(path);
+        assert_eq!(dolphin_config(&at(".local/share/dolphin-emu"), Some(home), None), at(".config/dolphin-emu"));
+        assert_eq!(dolphin_config(&at(".local/share/dolphin-emu"), Some(home), Some(&at("conf"))), at("conf/dolphin-emu"));
+        let flatpak = at(".var/app/org.DolphinEmu.dolphin-emu");
+        assert_eq!(dolphin_config(&flatpak.join("data/dolphin-emu"), Some(home), Some(&at("conf"))), flatpak.join("config/dolphin-emu"));
+        // One that keeps them in its own folder: the older place, and Windows.
+        assert_eq!(dolphin_config(&at(".dolphin-emu"), Some(home), None), at(".dolphin-emu/Config"));
+        assert_eq!(dolphin_config(&at("Dolphin Emulator"), None, None), at("Dolphin Emulator/Config"));
     }
 
     #[test]

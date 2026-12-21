@@ -479,14 +479,22 @@ fn place_of(at: usize) -> Option<(String, usize)> {
     place::of(at)
 }
 
+/// The game's own library on Android (`game/android`).
+const ANDROID_GAME_LIBRARY: &str = "libmain.so";
+
 /// What the report says of a fault's place.
 fn place_text((file, offset): &(String, usize)) -> String {
     // (On Linux a program file replaced while it runs, by an update, is named with " (deleted)"
     // after it, which the mappings' names are not.)
-    let own = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.file_name().map(|n| n.to_string_lossy().trim_end_matches(" (deleted)").eq_ignore_ascii_case(file)))
-        .unwrap_or(false);
+    // (On Android the program is the system's app_process; the game is the library it loaded.)
+    let own = if cfg!(target_os = "android") {
+        file == ANDROID_GAME_LIBRARY
+    } else {
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.file_name().map(|n| n.to_string_lossy().trim_end_matches(" (deleted)").eq_ignore_ascii_case(file)))
+            .unwrap_or(false)
+    };
     let whose = if own { "the game's own program" } else { "not the game's own program: a driver's, a library's or another program's" };
     format!("in {file}, {offset:#x} into it ({whose})")
 }
@@ -539,30 +547,31 @@ mod place {
 }
 
 /// From the process's own list of its mappings (`/proc/self/maps`), which takes no lock.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 mod place {
     pub fn of(at: usize) -> Option<(String, usize)> {
         // (Read as bytes: one name that is not UTF-8 does not hide the others.)
         let maps = std::fs::read("/proc/self/maps").ok()?;
-        maps.split(|&b| b == b'\n').find_map(|line| in_line(&String::from_utf8_lossy(line), at))
+        maps.split(|&b| b == b'\n').find_map(|line| super::maps_line_place(&String::from_utf8_lossy(line), at))
     }
+}
 
-    /// `start-end perms offset device inode path`: the file and the place in it, where `at` is
-    /// in this mapping of a file.
-    pub(super) fn in_line(line: &str, at: usize) -> Option<(String, usize)> {
-        let mut parts = line.split_whitespace();
-        let (start, end) = parts.next()?.split_once('-')?;
-        let (start, end) = (usize::from_str_radix(start, 16).ok()?, usize::from_str_radix(end, 16).ok()?);
-        if !(start..end).contains(&at) {
-            return None;
-        }
-        let offset = usize::from_str_radix(parts.nth(1)?, 16).ok()?;
-        // The path is the rest of the line (it may have spaces), from its first slash.
-        let path = line.find('/').map(|i| &line[i..])?;
-        let path = path.strip_suffix(" (deleted)").unwrap_or(path);
-        let file = path.rsplit('/').next().filter(|f| !f.is_empty())?;
-        Some((file.to_string(), at - start + offset))
+/// `start-end perms offset device inode path`: the file and the place in it, where `at` is
+/// in this mapping of a file. (Built for every system's tests.)
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+fn maps_line_place(line: &str, at: usize) -> Option<(String, usize)> {
+    let mut parts = line.split_whitespace();
+    let (start, end) = parts.next()?.split_once('-')?;
+    let (start, end) = (usize::from_str_radix(start, 16).ok()?, usize::from_str_radix(end, 16).ok()?);
+    if !(start..end).contains(&at) {
+        return None;
     }
+    let offset = usize::from_str_radix(parts.nth(1)?, 16).ok()?;
+    // The path is the rest of the line (it may have spaces), from its first slash.
+    let path = line.find('/').map(|i| &line[i..])?;
+    let path = path.strip_suffix(" (deleted)").unwrap_or(path);
+    let file = path.rsplit('/').next().filter(|f| !f.is_empty())?;
+    Some((file.to_string(), at - start + offset))
 }
 
 /// From the dynamic loader (on the reporting thread: a Mac's fault arrives as a signal, whose
@@ -581,7 +590,7 @@ mod place {
     }
 }
 
-#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "android", target_os = "macos")))]
 mod place {
     pub fn of(_at: usize) -> Option<(String, usize)> {
         None
@@ -699,7 +708,7 @@ fn tail_lines(text: &str, count: usize) -> Vec<String> {
 
 /// The log's last lines, and where they were read from: on Linux the file the error output goes
 /// to.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn last_log_lines(count: usize) -> (Vec<String>, String) {
     use std::io::{Read, Seek, SeekFrom};
     let Ok(path) = std::fs::read_link("/proc/self/fd/2") else { return (Vec::new(), "the program has no log output".into()) };
@@ -721,7 +730,7 @@ fn last_log_lines(count: usize) -> (Vec<String>, String) {
 }
 
 /// The log's last lines, and where they were read from.
-#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux", target_os = "android")))]
 fn last_log_lines(_count: usize) -> (Vec<String>, String) {
     (Vec::new(), "not read on this system".into())
 }
@@ -1113,17 +1122,17 @@ mod fault {
         let mut name = [0u8; 64];
         // SAFETY: each call writes no more than the buffer holds, with a zero at the end.
         unsafe {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "android"))]
             let main = libc::syscall(libc::SYS_gettid) == libc::c_long::from(libc::getpid());
             #[cfg(target_os = "macos")]
             let main = libc::pthread_main_np() != 0;
-            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
             let main = false;
             if main {
                 name[..4].copy_from_slice(b"main");
                 return name;
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "android"))]
             libc::prctl(libc::PR_GET_NAME, name.as_mut_ptr());
             #[cfg(target_os = "macos")]
             libc::pthread_getname_np(libc::pthread_self(), name.as_mut_ptr().cast(), name.len());
@@ -1222,16 +1231,49 @@ mod fault {
         (register(libc::REG_RIP), register(libc::REG_RSP), Some(register(libc::REG_ERR) & 2 != 0))
     }
 
-    #[cfg(not(any(all(target_os = "macos", any(target_arch = "aarch64", target_arch = "x86_64")), all(target_os = "linux", target_arch = "x86_64"))))]
+    /// Android on arm64: from the thread's saved registers; a data abort's syndrome, which says
+    /// in bit 6 whether it wrote, is a record (`ESR_MAGIC`) in the context's reserved area.
+    #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+    unsafe fn registers(context: *mut c_void) -> (usize, usize, Option<bool>) {
+        const RESERVED_AT: usize = 288;
+        const RESERVED_SIZE: usize = 4096;
+        const ESR_MAGIC: u32 = 0x4553_5201;
+        if context.is_null() {
+            return (0, 0, None);
+        }
+        let state = unsafe { &(*(context as *const libc::ucontext_t)).uc_mcontext };
+        let reserved = (state as *const libc::mcontext_t).cast::<u8>().wrapping_add(RESERVED_AT);
+        let mut at = 0;
+        let mut write = None;
+        while at + 16 <= RESERVED_SIZE {
+            let (magic, size) = unsafe { (reserved.add(at).cast::<u32>().read(), reserved.add(at + 4).cast::<u32>().read() as usize) };
+            if magic == 0 || size < 8 {
+                break;
+            }
+            if magic == ESR_MAGIC {
+                let syndrome = unsafe { reserved.add(at + 8).cast::<u64>().read() };
+                write = matches!(syndrome >> 26 & 0x3f, 0x24 | 0x25).then_some(syndrome & 0x40 != 0);
+                break;
+            }
+            at += size;
+        }
+        (state.pc as usize, state.sp as usize, write)
+    }
+
+    #[cfg(not(any(
+        all(target_os = "macos", any(target_arch = "aarch64", target_arch = "x86_64")),
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "android", target_arch = "aarch64")
+    )))]
     unsafe fn registers(_context: *mut c_void) -> (usize, usize, Option<bool>) {
         (0, 0, None)
     }
 
     /// The address a fault touched.
     unsafe fn fault_address(info: *mut libc::siginfo_t) -> usize {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         return unsafe { (*info).si_addr() } as usize;
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
         return unsafe { (*info).si_addr } as usize;
     }
 
@@ -1239,7 +1281,7 @@ mod fault {
     /// zero or less. It is passed on unreported.
     fn sent(info: *mut libc::siginfo_t) -> bool {
         // SAFETY: the system hands the handler a valid record for the signal.
-        cfg!(target_os = "linux") && unsafe { (*info).si_code } <= 0
+        cfg!(any(target_os = "linux", target_os = "android")) && unsafe { (*info).si_code } <= 0
     }
 
     /// Hands the fault over to be reported, then lets the system end the program as it would.
@@ -1467,16 +1509,20 @@ mod tests {
         assert!(text.contains(&format!("  in {file}, ")), "{text}");
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_line_of_the_mappings_gives_the_file_and_the_place_in_it() {
         let line = "7f12a0000000-7f12a0200000 r-xp 00011000 08:01 1234   /usr/lib/x86_64-linux-gnu/libvulkan_radeon.so";
-        assert_eq!(place::in_line(line, 0x7f12_a000_1000), Some(("libvulkan_radeon.so".into(), 0x12000)));
-        assert_eq!(place::in_line(line, 0x7f12_a020_0000), None);
-        assert_eq!(place::in_line("7f12a0000000-7f12a0200000 rw-p 00000000 00:00 0   [heap]", 0x7f12_a000_1000), None);
-        assert_eq!(place::in_line("7f12a0000000-7f12a0200000 rw-p 00000000 00:00 0", 0x7f12_a000_1000), None);
+        assert_eq!(maps_line_place(line, 0x7f12_a000_1000), Some(("libvulkan_radeon.so".into(), 0x12000)));
+        assert_eq!(maps_line_place(line, 0x7f12_a020_0000), None);
+        assert_eq!(maps_line_place("7f12a0000000-7f12a0200000 rw-p 00000000 00:00 0   [heap]", 0x7f12_a000_1000), None);
+        assert_eq!(maps_line_place("7f12a0000000-7f12a0200000 rw-p 00000000 00:00 0", 0x7f12_a000_1000), None);
         let spaced = "7f12a0000000-7f12a0200000 r-xp 00000000 08:01 99   /home/a b/My Games/sb4-game (deleted)";
-        assert_eq!(place::in_line(spaced, 0x7f12_a000_0010), Some(("sb4-game".into(), 0x10)));
+        assert_eq!(maps_line_place(spaced, 0x7f12_a000_0010), Some(("sb4-game".into(), 0x10)));
+        // Android: the game's library in the app's files, and the vendor's GPU driver.
+        let game = "7a1c400000-7a1d800000 r-xp 00200000 fd:2f 81234   /data/user/0/org.example.game/files/game/libmain.so";
+        assert_eq!(maps_line_place(game, 0x7a_1c40_0100), Some(("libmain.so".into(), 0x20_0100)));
+        let driver = "7b00000000-7b00400000 r-xp 00010000 fe:0f 2001   /vendor/lib64/hw/vulkan.adreno.so";
+        assert_eq!(maps_line_place(driver, 0x7b_0000_0020), Some(("vulkan.adreno.so".into(), 0x1_0020)));
     }
 
     #[test]
@@ -1614,7 +1660,7 @@ mod tests {
         assert!(text.contains("guest physical address 0x02000000, outside the console's memory"), "{text}");
         assert!(text.contains("reading"), "{text}");
         // The log the child's messages went to is read back, on the systems that can.
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "linux", target_os = "android"))]
         assert!(text.contains("  [crash] guest read of physical 0x02000000"), "{text}");
         let (status, text) = fail_in_a_child("abort");
         assert_eq!(status.signal(), Some(libc::SIGABRT), "{status:?}");

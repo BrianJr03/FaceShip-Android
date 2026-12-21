@@ -43,7 +43,7 @@ const AIM_REACH: f32 = 30.0;
 static CURSOR_DEPTH: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// The function table of Yoshi's lock-on mark (`YoshiTargetMark`).
-const YOSHI_TARGET_MARK: u32 = 0x806F_A128;
+const YOSHI_TARGET_MARK: u32 = sb4_code::at(0x806F_A128);
 
 /// The scene's holder (r13 -25980) and from it the pointer's on/off controller (+0xC, +0xC), as
 /// `MR::isStarPointerModeHomeButton` finds it; its modes each have a requester (+0x4C, a word

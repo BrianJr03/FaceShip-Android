@@ -143,7 +143,7 @@ pub fn trace_mario(frames: std::ops::RangeInclusive<u64>) {
 
 /// The data the hooks read and write in the game's memory, by the American version's address and where it is in this one.
 /// (`at` fails to compile for an address this version has no counterpart of.)
-const PEEKED: [(&str, u32, u32); 14] = [
+const PEEKED: [(&str, u32, u32); 15] = [
     ("the game system (an object pointer)", 0x807d_0da4, at(0x807d_0da4)),
     ("the video library's remote-idle mark", 0x807d_6824, at(0x807d_6824)),
     ("KPAD, channel 0's block", 0x8075_0a00, at(0x8075_0a00)),
@@ -155,6 +155,7 @@ const PEEKED: [(&str, u32, u32); 14] = [
     ("WPAD, the rumble setting", 0x807d_6b20, at(0x807d_6b20)),
     ("WPAD, the speaker volume (a byte, last of the word)", 0x807d_6b1c, at(0x807d_6b1c)),
     ("the game's speaker records", 0x8072_b728, at(0x8072_b728)),
+    ("Yoshi's lock-on mark, its function table", 0x806f_a128, at(0x806f_a128)),
     ("the boot scene's wait-for-system nerve", 0x807d_5350, at(0x807d_5350)),
     ("the scenario select's wait nerve", 0x807d_57b4, at(0x807d_57b4)),
     ("the layout pane vtable (null pane)", 0x8070_c3a0, at(0x8070_c3a0)),

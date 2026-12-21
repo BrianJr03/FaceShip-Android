@@ -50,6 +50,28 @@ pub fn settings_tabs() -> &'static [Tab] {
     Tab::OFFERED
 }
 
+/// Which of the upscalers' kits are there, and can be used on this system.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct KitFiles {
+    pub fsr: bool,
+    pub xess: bool,
+    pub dlss: bool,
+    pub fsr_frame_generation: bool,
+    pub dlss_frame_generation: bool,
+}
+
+impl KitFiles {
+    /// Looks in the folder `kits` (none: there are none). The kits are Windows programs, but FSR's
+    /// upscaler, which Linux has built from AMD's open source, and NVIDIA's DLSS there: frame
+    /// generation is offered on Windows only, and on a Mac no kit.
+    fn of(kits: Option<&std::path::Path>) -> KitFiles {
+        let Some(kits) = kits.filter(|_| cfg!(any(windows, target_os = "linux"))) else { return KitFiles::default() };
+        let usable = |name| sb4_hd::upscaler_usable(kits, name);
+        let generates = |name| cfg!(windows) && sb4_hd::frame_generation_fetched(kits, name);
+        KitFiles { fsr: usable("fsr"), xess: usable("xess"), dlss: usable("dlss"), fsr_frame_generation: generates("fsr"), dlss_frame_generation: generates("dlss") }
+    }
+}
+
 /// What a look at the game paths and the folders beside the launcher found: everything that asks
 /// the disk, so that it can be made on a thread of its own.
 pub struct Looked {
@@ -60,6 +82,7 @@ pub struct Looked {
     game_built: bool,
     hd_pack: Option<PathBuf>,
     kits: Option<PathBuf>,
+    kit_files: KitFiles,
 }
 
 impl Looked {
@@ -69,6 +92,8 @@ impl Looked {
         let files_version = crate::gamefiles::chosen_version(game);
         let disc_version = game.disc_image.as_deref().and_then(crate::gamefiles::disc_image_version);
         let dir = launcher_dir();
+        let kits = dir.as_deref().and_then(find_kits);
+        let kit_files = KitFiles::of(kits.as_deref());
         // The game may be built while the launcher is open; look again where it could appear,
         // unless the settings say where it is.
         if let Some(chosen) = &game.game_program {
@@ -79,7 +104,8 @@ impl Looked {
                 game_built: chosen.is_file(),
                 game_exe: chosen.clone(),
                 hd_pack: dir.as_deref().and_then(find_hd_pack),
-                kits: dir.as_deref().and_then(find_kits),
+                kits,
+                kit_files,
             };
         }
         let mut game_exe = game_exe.to_path_buf();
@@ -98,7 +124,8 @@ impl Looked {
             game_built: game_exe.is_file(),
             game_exe,
             hd_pack: dir.as_deref().and_then(find_hd_pack),
-            kits: dir.as_deref().and_then(find_kits),
+            kits,
+            kit_files,
         }
     }
 }
@@ -224,6 +251,8 @@ pub struct State {
     pub texture_dump: PathBuf,
     /// The folder `sb4 build` fetched the upscaler kits into, if it has.
     pub kits: Option<PathBuf>,
+    /// What is in it, by the last look at the disk (see [`State::kit_files`]).
+    kit_files: Option<(Option<PathBuf>, KitFiles)>,
     /// The look is being read from the game files right now.
     pub look_loading: bool,
     /// When the screen last changed, for the transition.
@@ -473,6 +502,7 @@ impl State {
             texture_pack_count: None,
             texture_dump,
             kits: find_kits(&launcher_dir),
+            kit_files: None,
             look_loading: false,
             screen_changed: 0.0,
             game_running: false,
@@ -787,6 +817,25 @@ impl State {
         self.take_in(looked, wait);
     }
 
+    /// For a test that puts a kit there: it is looked for again.
+    #[cfg(all(test, target_os = "linux"))]
+    pub fn forget_kit_files(&mut self) {
+        self.kit_files = None;
+    }
+
+    /// Which of the upscalers' kits there are: as the last look at the paths found them, and not
+    /// asked of the disk in every picture of the Settings page.
+    pub fn kit_files(&mut self) -> KitFiles {
+        match &self.kit_files {
+            Some((kits, files)) if *kits == self.kits => *files,
+            _ => {
+                let files = KitFiles::of(self.kits.as_deref());
+                self.kit_files = Some((self.kits.clone(), files));
+                files
+            }
+        }
+    }
+
     /// Looks at the game paths again on a thread of its own, if no such look is under way: the
     /// disk is asked many times (the folder's files, the disc image's header, the HD pack's list),
     /// and a drive that is busy (a pack being written, a virus scan) takes tens of milliseconds
@@ -824,7 +873,8 @@ impl State {
 
     /// Makes what a look at the paths found what the launcher knows.
     fn take_in(&mut self, looked: Looked, wait: bool) {
-        let Looked { checks, files_version, disc_version, game_exe, game_built, hd_pack, kits } = looked;
+        let Looked { checks, files_version, disc_version, game_exe, game_built, hd_pack, kits, kit_files } = looked;
+        self.kit_files = Some((kits.clone(), kit_files));
         // A count made meanwhile, for the folder that is chosen still.
         if let Some((folder, job)) = &self.files_job {
             match job.try_recv() {

@@ -10,6 +10,15 @@
 //! long ([`slow`], [`note`]): a disc read, a late timer, a wait for a pipeline.
 #![deny(unsafe_op_in_unsafe_fn)]
 
+/// `eprintln!`, but a log that cannot be written (the disk is full) ends nothing: std's own fails
+/// the program there.
+macro_rules! say {
+    ($($arg:tt)*) => {{
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), $($arg)*);
+    }};
+}
+
 pub mod stats;
 pub mod system;
 
@@ -80,7 +89,7 @@ pub fn since_process_start() -> Duration {
         }
     }
     // (Linux counts it in hundredths of a second.)
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     if let Some(since) = system::since_process_start() {
         return since;
     }
@@ -96,8 +105,8 @@ pub fn milestone(what: &str) {
     let since = since_process_start();
     // The first line also says when, by the clock on the wall, that is: a log of the game that
     // ended and one of the game that started in its place can then be put on one line of time.
-    FIRST.call_once(|| eprintln!("[start] the process was created at {} (unix ms)", unix_ms().saturating_sub(since.as_millis() as u64)));
-    eprintln!("[start] {what}: {} ms", since.as_millis());
+    FIRST.call_once(|| say!("[start] the process was created at {} (unix ms)", unix_ms().saturating_sub(since.as_millis() as u64)));
+    say!("[start] {what}: {} ms", since.as_millis());
 }
 
 fn unix_ms() -> u64 {
@@ -109,9 +118,9 @@ fn unix_ms() -> u64 {
 pub fn closing(what: &str) {
     static FIRST: OnceLock<Instant> = OnceLock::new();
     if FIRST.get().is_none() {
-        eprintln!("[closing] the first of these lines came at {} (unix ms)", unix_ms());
+        say!("[closing] the first of these lines came at {} (unix ms)", unix_ms());
     }
-    eprintln!("[closing] {what}: {} ms", FIRST.get_or_init(Instant::now).elapsed().as_millis());
+    say!("[closing] {what}: {} ms", FIRST.get_or_init(Instant::now).elapsed().as_millis());
 }
 
 /// One hand-over of a frame by the game thread, for the frame log.
@@ -404,7 +413,7 @@ mod tests {
         set_mode(OFF);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn the_process_began_a_moment_ago_and_not_at_the_first_question() {
         let since = since_process_start();
@@ -421,7 +430,7 @@ mod tests {
         assert!(since < Duration::from_secs(3600) && since_process_start() >= since);
     }
 
-    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux", target_os = "android"))]
     #[test]
     fn the_sampler_sees_a_busy_thread_and_the_memory() {
         let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
@@ -455,7 +464,7 @@ mod tests {
         let (share, name) = s.busiest_thread.clone().unwrap();
         assert!(share > 60.0 && name == "burner", "{s:?}");
         // (Linux: a kernel that keeps no count of the program's own memory, WSL 1's, says none.)
-        let counted = !cfg!(target_os = "linux") || std::fs::read_to_string("/proc/self/status").is_ok_and(|s| s.contains("RssAnon:"));
+        let counted = !cfg!(any(target_os = "linux", target_os = "android")) || std::fs::read_to_string("/proc/self/status").is_ok_and(|s| s.contains("RssAnon:"));
         assert!(s.process_private.map_or(!counted, |p| p > 1 << 20) && s.process_working_set.unwrap() > 1 << 20, "{s:?}");
         assert!(s.system_total.unwrap() >= s.system_used.unwrap());
         drop(held);

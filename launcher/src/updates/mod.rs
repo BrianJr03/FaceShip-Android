@@ -81,6 +81,11 @@ pub struct Updates {
     pub installed_before: bool,
     pub files: Files,
     pub status: Status,
+    /// An update that is still on record as broken off after going on with it, or back from it,
+    /// failed: the ways on and back stay offered beside what went wrong.
+    left: Option<Saved>,
+    /// [`Updates::wanted`] as the screen last asked for it, and when.
+    wanted_shown: std::cell::Cell<Option<(Instant, Wanted)>>,
     /// The game's program being made for another version of the game.
     pub change: change::Change,
     pub installed: Option<Installed>,
@@ -119,14 +124,18 @@ pub struct Updates {
 impl Updates {
     pub fn new(settings_path: &Path) -> Updates {
         let exe = std::env::current_exe().unwrap_or_default();
-        let files = Files::beside(settings_path);
-        let status = match update::interrupted(&files) {
-            Some(saved) => Status::Interrupted(saved),
-            None => Status::Idle,
-        };
         let (checkout, by_setup) = match git::own_folder(&exe) {
             Ok((dir, by_setup)) => (Ok(dir), by_setup),
             Err(error) => (Err(error), false),
+        };
+        // (The tests' own program is in the checkout they all run from, which is not theirs.)
+        let files = match &checkout {
+            Ok(dir) if !cfg!(test) => Files::of(settings_path, dir),
+            _ => Files::beside(settings_path),
+        };
+        let status = match update::interrupted(&files) {
+            Some(saved) => Status::Interrupted(saved),
+            None => Status::Idle,
         };
         let choices = checkout.as_deref().map(Choices::read).unwrap_or_default();
         let nvidia = std::sync::Arc::new(std::sync::OnceLock::new());
@@ -143,6 +152,8 @@ impl Updates {
             installed_before: false,
             files,
             status,
+            left: None,
+            wanted_shown: Default::default(),
             change: Default::default(),
             // (A copy's version is the launcher's own: nothing to ask git.)
             installed: by_setup.then(copy::installed),
@@ -180,8 +191,31 @@ impl Updates {
         }
     }
 
+    /// The same for the screen, which shows it in every picture: asked of the drive (the pack's
+    /// list, the kits) once a second.
+    pub fn wanted_shown(&self) -> Wanted {
+        match self.wanted_shown.get() {
+            Some((at, wanted)) if at.elapsed() < Duration::from_secs(1) => wanted,
+            _ => {
+                let wanted = self.wanted();
+                self.wanted_shown.set(Some((Instant::now(), wanted)));
+                wanted
+            }
+        }
+    }
+
+    /// The update that was broken off, and can be gone on with or back from.
+    pub fn broken_off(&self) -> Option<&Saved> {
+        match &self.status {
+            Status::Interrupted(saved) => Some(saved),
+            Status::Failed(_) => self.left.as_ref(),
+            _ => None,
+        }
+    }
+
     /// Reads the choices again from the checkout, which `sb4 build` at a terminal may have changed.
     pub fn reread_choices(&mut self) {
+        self.wanted_shown.set(None);
         if let Ok(dir) = &self.checkout {
             self.choices = Choices::read(dir);
         }
@@ -198,6 +232,7 @@ impl Updates {
             Ok(()) => {
                 self.choices = chosen;
                 self.choices_error = None;
+                self.wanted_shown.set(None);
             }
             Err(e) => self.choices_error = Some(format!("Could not keep the choice in {}: {e}", Choices::path(&dir).display())),
         }
@@ -231,8 +266,7 @@ impl Updates {
     pub fn available(&self) -> bool {
         match &self.status {
             Status::Checked(c) => matches!(c.found, Found::Release { .. } | Found::Change { .. }),
-            Status::Interrupted(_) => true,
-            _ => false,
+            _ => self.broken_off().is_some(),
         }
     }
 
@@ -329,6 +363,18 @@ impl Updates {
         }
     }
 
+    /// The game's files that a copy the setup program made is built from: those the launcher plays
+    /// from, or the copy's own folder of that same version where it has one (nothing is copied
+    /// then, and no room asked for). None leaves the setup program to find them itself.
+    fn game_for_copy(root: &Path, settings: &sb4_settings::Settings) -> Option<PathBuf> {
+        use crate::gamefiles::GameDir;
+        let chosen = Updates::extracted(settings).ok()?;
+        let version = GameDir::locate(&chosen)?.region()?;
+        let own = ["extracted".to_string(), format!("extracted-{}", version.game_id())].map(|name| root.join(name));
+        let own = own.into_iter().find(|dir| GameDir::locate(dir).is_some_and(|game| game.root().is_some() && game.region() == Some(version)));
+        Some(own.unwrap_or(chosen))
+    }
+
     fn start_install(&mut self, settings: &sb4_settings::Settings, resume: Option<Saved>, settings_path: &Path) {
         let Ok(dir) = self.checkout.clone() else { return };
         if self.busy() {
@@ -336,14 +382,14 @@ impl Updates {
         }
         self.reread_choices();
         let (choices, wanted) = (self.choices, self.wanted());
-        // (A copy's setup program finds the game's files in the copy itself, where it put them.)
         let plan = if self.by_setup {
-            Ok(Plan::for_copy(&dir, settings_path, &choices, &wanted))
+            Ok(Plan::for_copy(&dir, settings_path, &choices, &wanted, Updates::game_for_copy(&dir, settings).as_deref()))
         } else {
             Updates::extracted(settings).and_then(|extracted| Plan::for_checkout(&dir, settings.updates.follow, settings_path, &extracted, &choices, &wanted))
         };
         let plan = plan.map(|mut plan| {
             plan.resume = resume.clone();
+            plan.files = self.files.clone();
             if let Some(commands) = &self.commands_override {
                 plan.commands = commands.clone();
                 plan.programs.clear();
@@ -353,7 +399,7 @@ impl Updates {
         let plan = match plan {
             Ok(plan) => plan,
             Err(error) => {
-                self.status = Status::Failed(Failure { error, back: Back::NotNeeded });
+                self.failed(Failure { error, back: Back::NotNeeded });
                 return;
             }
         };
@@ -374,12 +420,12 @@ impl Updates {
         });
     }
 
-    fn start_undo(&mut self, settings_path: &Path) {
-        let (Ok(dir), Status::Interrupted(saved)) = (self.checkout.clone(), self.status.clone()) else { return };
+    fn start_undo(&mut self) {
+        let (Ok(dir), Some(saved)) = (self.checkout.clone(), self.broken_off().cloned()) else { return };
         let plan = Plan {
             checkout: dir.clone(),
             follow: Follow::Releases,
-            files: Files::beside(settings_path),
+            files: self.files.clone(),
             no_hd: true,
             commands: vec![],
             programs: vec![],
@@ -394,6 +440,12 @@ impl Updates {
             let undone = if by_setup { copy::go_back(&plan, &saved) } else { update::go_back_interrupted(&plan, &saved) };
             let _ = tx.send(Message::Undone(undone));
         });
+    }
+
+    /// Says what went wrong, with the ways on and back where an update is still on record.
+    fn failed(&mut self, failure: Failure) {
+        self.status = Status::Failed(failure);
+        self.left = update::interrupted(&self.files);
     }
 
     /// Takes in what the threads have said; `follow` is which versions the player wants now.
@@ -435,7 +487,7 @@ impl Updates {
                     }
                 }
                 Ok(Message::Updated(Ok(done))) => self.status = Status::Done(done),
-                Ok(Message::Updated(Err(failure))) => self.status = Status::Failed(failure),
+                Ok(Message::Updated(Err(failure))) => (self.status, self.left) = (Status::Failed(failure), update::interrupted(&self.files)),
                 Ok(Message::Undone(Ok(()))) => {
                     self.status = Status::Idle;
                     // What is installed is another version again: read anew, once this thread is
@@ -445,17 +497,19 @@ impl Updates {
                     self.read_installed();
                     return;
                 }
-                Ok(Message::Undone(Err(error))) => self.status = Status::Failed(Failure { error, back: Back::NotNeeded }),
+                Ok(Message::Undone(Err(error))) => {
+                    (self.status, self.left) = (Status::Failed(Failure { error, back: Back::NotNeeded }), update::interrupted(&self.files));
+                }
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Disconnected) => {
                     // The thread ended without a final word (it panicked): say so instead of
                     // showing progress for ever.
                     if self.updating() {
-                        self.status = Status::Failed(Failure { error: UpdateError::Other("The update stopped unexpectedly. See the log.".into()), back: Back::NotNeeded });
+                        self.failed(Failure { error: UpdateError::Other("The update stopped unexpectedly. See the log.".into()), back: Back::NotNeeded });
                     } else if matches!(self.status, Status::Checking) {
                         self.status = Status::CheckFailed(UpdateError::Other("The check stopped unexpectedly.".into()));
                     } else if matches!(self.status, Status::GoingBack) {
-                        self.status = Status::Failed(Failure { error: UpdateError::Other("Going back stopped unexpectedly. See the log.".into()), back: Back::NotNeeded });
+                        self.failed(Failure { error: UpdateError::Other("Going back stopped unexpectedly. See the log.".into()), back: Back::NotNeeded });
                     }
                     self.channel = None;
                     return;
@@ -501,7 +555,7 @@ impl State {
         }
         // An update that was broken off, or waits for its restart, is settled first: what a check
         // found would take its place.
-        let settled = !matches!(u.status, Status::Interrupted(_) | Status::Done(_));
+        let settled = u.broken_off().is_none() && !matches!(u.status, Status::Done(_));
         if std::mem::take(&mut u.want_check) && u.idle() && u.can_update() && settled {
             u.start_check(&settings);
         }
@@ -515,14 +569,11 @@ impl State {
         }
         let u = &mut self.updates;
         if std::mem::take(&mut u.want_install) && u.idle() && u.can_update() {
-            let resume = match &u.status {
-                Status::Interrupted(saved) => Some(saved.clone()),
-                _ => None,
-            };
+            let resume = u.broken_off().cloned();
             u.start_install(&settings, resume, &settings_path);
         }
         if std::mem::take(&mut u.want_undo) && u.idle() {
-            u.start_undo(&settings_path);
+            u.start_undo();
         }
 
         // Done: start again by itself only when nothing is going on that the player would lose.
@@ -534,6 +585,7 @@ impl State {
             || self.capture.is_some()
             || self.dialog.is_some()
             || self.saves.busy()
+            || self.mods.busy()
             || self.extraction.is_some()
             || self.hd.busy()
             || self.updates.ask_quit;
@@ -553,7 +605,7 @@ impl State {
         }
     }
 
-    /// Closing was asked for: while an update or an extraction runs, ask first. Returns whether
+    /// Closing was asked for: while an update, an extraction or a mod's install runs, ask first. Returns whether
     /// to close now.
     pub fn may_quit(&mut self) -> bool {
         if self.would_ask_to_quit() {
@@ -565,7 +617,7 @@ impl State {
 
     /// Whether closing now would ask first ([`State::may_quit`]), without asking.
     pub fn would_ask_to_quit(&self) -> bool {
-        (self.updates.building() || self.extraction.is_some()) && !self.updates.quit_confirmed
+        (self.updates.building() || self.extraction.is_some() || self.mods.is_installing()) && !self.updates.quit_confirmed
     }
 }
 
@@ -607,7 +659,7 @@ pub fn pretend(updates: &mut Updates, name: &str) -> bool {
         }),
         "offline" => Status::CheckFailed(UpdateError::NoNetwork),
         "signin" => Status::CheckFailed(UpdateError::NotSignedIn),
-        "interrupted" => Status::Interrupted(Saved { from: "a".repeat(40), to: "f".repeat(40), tag: "v1.1.0".into(), asides: None }),
+        "interrupted" => Status::Interrupted(Saved { from: "a".repeat(40), to: "f".repeat(40), tag: "v1.1.0".into(), built: true, asides: None }),
         "notcheckout" => {
             updates.checkout = Err(UpdateError::NotCheckout);
             Status::Idle
@@ -679,7 +731,7 @@ pub fn run_from_command_line(settings_path: &Path, install: bool) -> i32 {
     let choices = Choices::read(&checkout);
     let wanted = choices.wanted(&checkout, choices.dlss.is_none() && sb4_hd::choices::nvidia_card());
     let plan = if by_setup {
-        Ok(Plan::for_copy(&checkout, settings_path, &choices, &wanted))
+        Ok(Plan::for_copy(&checkout, settings_path, &choices, &wanted, Updates::game_for_copy(&checkout, &settings).as_deref()))
     } else {
         Updates::extracted(&settings).and_then(|extracted| Plan::for_checkout(&checkout, settings.updates.follow, settings_path, &extracted, &choices, &wanted))
     };
@@ -800,6 +852,36 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_is_built_from_the_version_the_launcher_plays() {
+        let f = Fixture::new("copy-version");
+        let game = game_folder(&f);
+        let of = |dir: &Path, id: &str| {
+            let mut boot = vec![0u8; 0x60];
+            boot[..6].copy_from_slice(id.as_bytes());
+            std::fs::write(dir.join("sys/boot.bin"), boot).unwrap();
+        };
+        let copy = f.root.join("copy");
+        let mut settings = sb4_settings::Settings::default();
+        // Nothing chosen: the setup program looks itself.
+        assert_eq!(Updates::game_for_copy(&copy, &settings), None);
+        // A folder of the player's own, of a version the copy has no files of.
+        settings.game.extracted_dir = Some(game.clone());
+        of(&game, "SB4P01");
+        assert_eq!(Updates::game_for_copy(&copy, &settings), Some(game.clone()));
+        let put = |name: &str, id: &str| {
+            for folder in ["files/AudioRes", "files/LayoutData", "files/ObjectData", "sys"] {
+                std::fs::create_dir_all(copy.join(name).join(folder)).unwrap();
+            }
+            of(&copy.join(name), id);
+        };
+        put("extracted", "SB4E01");
+        assert_eq!(Updates::game_for_copy(&copy, &settings), Some(game));
+        // The copy has them: nothing is to be copied.
+        put("extracted-SB4P01", "SB4P01");
+        assert_eq!(Updates::game_for_copy(&copy, &settings), Some(copy.join("extracted-SB4P01")));
+    }
+
+    #[test]
     fn a_broken_off_update_is_gone_back_from_once_and_checks_wait_for_it() {
         let f = Fixture::new("tick-back");
         f.tag("v1.0.0", "First");
@@ -816,6 +898,12 @@ mod tests {
         state.updates.want_check = true;
         state.tick_updates(0.0, true, false);
         assert!(matches!(state.updates.status, Status::Interrupted(_)));
+        // Nor does going on with it, refused before it starts (no game files are chosen); and the
+        // game is not changed for another version meanwhile, which going back would undo.
+        state.updates.want_install = true;
+        state.tick_updates(0.05, true, false);
+        assert!(matches!(state.updates.status, Status::Failed(_)) && state.updates.broken_off().is_some(), "{:?}", state.updates.status);
+        assert_eq!(state.change_refused().map(|(title, _)| title), Some("An update was broken off"));
         state.updates.want_undo = true;
         state.tick_updates(0.1, true, false);
         assert!(matches!(state.updates.status, Status::GoingBack) && state.updates.busy());
@@ -834,6 +922,8 @@ mod tests {
         assert!(matches!(state.updates.status, Status::Idle), "{:?}", state.updates.status);
         assert_eq!(git_in(&f.clone, &["rev-parse", "HEAD"]), first);
         assert_eq!(state.updates.installed.as_ref().unwrap().commit, first, "what is installed is read anew");
+        state.updates.failed(Failure { error: UpdateError::NoNetwork, back: Back::NotNeeded });
+        assert!(state.updates.broken_off().is_none(), "gone back from: no longer on record");
     }
 
     #[test]

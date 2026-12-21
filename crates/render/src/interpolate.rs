@@ -521,6 +521,13 @@ fn pair_instances(
         return camera;
     }
     let place = |f: &Frame, d: &Draw| position(f, d).and_then(|m| Place::of(&m));
+    // One in each frame, as most are: each is the other's nearest, wherever it is.
+    if let ([i], [j]) = (as_, bs) {
+        if draw(a, *i).and_then(|d| place(a, d)).is_some() && draw(b, *j).and_then(|d| place(b, d)).is_some() {
+            pairs.push((*i, *j));
+        }
+        return camera;
+    }
     let before: Vec<Option<(Place, bool)>> = as_.iter().map(|&i| draw(a, i).and_then(|d| Some((place(a, d)?, in_view(d))))).collect();
     let after = |motion: &Motion| Places::new(before.iter().map(|p| p.map(|(p, seen)| if seen { Place { at: motion.point(p.at), ..p } } else { p })));
     let to = Places::new(bs.iter().map(|&j| place(b, draw(b, j)?)));

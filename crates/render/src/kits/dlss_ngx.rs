@@ -593,6 +593,9 @@ impl Dlss {
             p.set_i(c"DLSS.Denoise.Mode", DENOISE_DL_UNIFIED);
             p.set_ui(c"DLSS.Roughness.Mode", ROUGHNESS_PACKED);
             p.set_ui(c"DLSS.Use.HW.Depth", DEPTH_HW);
+        } else {
+            // (As it is where Ray Reconstruction has never been made: the map keeps its mode.)
+            p.set_i(c"DLSS.Denoise.Mode", 0);
         }
         for (name, default) in PRESET_DEFAULTS {
             if p.get_ui(name).is_none_or(|v| v == 0) {
@@ -686,6 +689,13 @@ impl Dlss {
         // (The pointers given are to this frame's resources: none is kept past it.)
         for name in [c"Color", c"Output", c"Depth", c"MotionVectors", c"DLSS.Input.Bias.Current.Color.Mask", c"ExposureTexture"] {
             p.set_ptr(name, std::ptr::null());
+        }
+        // (Nor Ray Reconstruction's: super resolution is made and run from the same map once that
+        // is off.)
+        if guides.is_some() {
+            for name in [c"DLSS.Input.DiffuseAlbedo", c"DLSS.Input.SpecularAlbedo", c"GBuffer.Normals", c"WorldToViewMatrix", c"ViewToClipMatrix"] {
+                p.set_ptr(name, std::ptr::null());
+            }
         }
         if failed(result) {
             return Err(format!("{} could not upscale: {}", feature_name(ready.denoise), said(result)));

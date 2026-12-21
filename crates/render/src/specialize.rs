@@ -141,20 +141,28 @@ struct Queue {
 
 /// The most specialised pipelines made at once: they come in the middle of play, where the game
 /// needs the processors. Generic ones come as the game starts, and take every thread there is.
-const SPECIALISING: usize = if cfg!(target_os = "linux") { 2 } else { 3 };
+const SPECIALISING: usize = if cfg!(any(target_os = "linux", target_os = "android")) { 2 } else { 3 };
 
 /// Linux: the memory one compilation takes while it runs, in bytes. (Mesa's driver for AMD's
 /// cards, RADV, takes some hundreds of megabytes for each pipeline of the uber shader, for a second
 /// or two.)
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const COMPILATION: u64 = 450 << 20;
 
 /// How many pipelines may be made at once where `available` bytes of memory are free: no more
 /// than a quarter of it for them all, and not more than four, which take 1.8 GB. Eight at once
 /// took 3.6 GB as the game started for the first time.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn at_once(available: u64) -> usize {
     (available / 4 / COMPILATION).clamp(1, 4) as usize
+}
+
+/// How many of `wanted` compilations that go on beside the threads' own may run at once: on Linux
+/// as many as there is memory for (see `at_once`).
+pub(crate) fn beside(wanted: usize) -> usize {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let wanted = wanted.min(sb4_perf::system::available_memory().map_or(4, at_once));
+    wanted.max(1)
 }
 
 /// Gives the system back the memory a compilation took. Linux's C library keeps what is freed for
@@ -192,7 +200,7 @@ pub struct Pool {
     shared: Arc<Shared>,
     threads: Vec<std::thread::JoinHandle<()>>,
     /// Linux: the threads as the system numbers them, each once it runs (0 before).
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     ids: Vec<Arc<std::sync::atomic::AtomicI32>>,
     /// macOS: what lifts the threads while the drawing thread waits for one of them (see
     /// `hurry`), to be given back: one for each thread, none while they are not hurried.
@@ -205,9 +213,9 @@ impl Pool {
     /// How many threads to have: half the processors, within reason, and on Linux no more than
     /// there is memory for (see `at_once`).
     pub fn threads() -> usize {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         let most = sb4_perf::system::available_memory().map_or(SPECIALISING, at_once);
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
         let most = usize::MAX;
         Self::threads_by_processors().min(most)
     }
@@ -221,17 +229,19 @@ impl Pool {
         let shared = Arc::new(Shared { queue: Mutex::new(Queue { jobs: Vec::new(), specialising: 0, stop: false }), wake: Condvar::new() });
         let (send, done) = std::sync::mpsc::channel();
         let build = Arc::new(build);
-        #[cfg(target_os = "linux")]
+        #[cfg(target_os = "android")]
+        priority::note_ordinary();
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         let ids: Vec<Arc<std::sync::atomic::AtomicI32>> = (0..threads).map(|_| Arc::default()).collect();
         let threads = (0..threads)
             .filter_map(|n| {
                 let (shared, send, build) = (shared.clone(), send.clone(), build.clone());
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "android"))]
                 let id = ids[n].clone();
                 std::thread::Builder::new()
                     .name(format!("pipelines {n}"))
                     .spawn(move || {
-                        #[cfg(target_os = "linux")]
+                        #[cfg(any(target_os = "linux", target_os = "android"))]
                         id.store(priority::this_thread(), Ordering::Release);
                         work(&shared, &send, &|job| build(job, cache))
                     })
@@ -241,7 +251,7 @@ impl Pool {
         Pool {
             shared,
             threads,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "android"))]
             ids,
             #[cfg(target_os = "macos")]
             lifted: Mutex::new(Vec::new()),
@@ -273,7 +283,7 @@ impl Pool {
             use windows_sys::Win32::System::Threading::{SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_BELOW_NORMAL};
             unsafe { SetThreadPriority(thread.as_raw_handle(), if on { THREAD_PRIORITY_ABOVE_NORMAL } else { THREAD_PRIORITY_BELOW_NORMAL }) };
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         for id in self.ids.iter().map(|id| id.load(Ordering::Acquire)).filter(|&id| id > 0) {
             priority::step_back(id, !on);
         }
@@ -309,7 +319,7 @@ impl Pool {
                 }
             }
         }
-        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+        #[cfg(not(any(windows, target_os = "linux", target_os = "android", target_os = "macos")))]
         let _ = on;
     }
 
@@ -396,7 +406,7 @@ fn work(shared: &Shared, send: &Sender<Done>, build: &dyn Fn(&Job) -> Result<vk:
 /// The compiling threads must not take the game's own work from it. One step down is enough for
 /// that: the lowest priority of all could leave one that holds a lock of the driver or of the
 /// memory allocator waiting for a processor for as long as the others are busy, with whoever needs that lock.
-fn lower_priority() {
+pub(crate) fn lower_priority() {
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
@@ -412,7 +422,7 @@ fn lower_priority() {
         // SAFETY: only the calling thread's own class is set.
         unsafe { pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0) };
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     priority::step_back(priority::this_thread(), true);
 }
 
@@ -420,7 +430,7 @@ fn lower_priority() {
 /// thread that runs, which anyone may ask for and take back. A lower share of the processors
 /// (its niceness, which Linux keeps for each thread) is only for who may raise it again: by
 /// default a program may not, and the game would wait for its one pipeline at the low share.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) mod priority {
     /// A third of an ordinary thread's share of a processor that both want.
     const NICE: i32 = 5;
@@ -432,9 +442,27 @@ pub(crate) mod priority {
     }
 
     /// The niceness of the program's ordinary threads (its first one's).
+    #[cfg(target_os = "linux")]
     fn ordinary() -> i32 {
         // SAFETY: only reads it.
         unsafe { libc::getpriority(libc::PRIO_PROCESS, libc::getpid() as libc::id_t) }
+    }
+
+    /// On Android the first thread is the app's own, which the system raises while the app is in
+    /// front: the compiling threads, set a step behind that, would be ahead of the game. The
+    /// niceness of the thread that starts them is taken (see [`note_ordinary`]).
+    #[cfg(target_os = "android")]
+    fn ordinary() -> i32 {
+        ORDINARY.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    #[cfg(target_os = "android")]
+    static ORDINARY: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+    /// The calling thread's niceness is an ordinary thread's.
+    #[cfg(target_os = "android")]
+    pub fn note_ordinary() {
+        // SAFETY: only reads the calling thread's.
+        ORDINARY.store(unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) }, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Whether a thread that is nicer may go back to niceness `to` (see `RLIMIT_NICE` in
@@ -534,6 +562,12 @@ impl Saved {
     }
 }
 
+/// How `data`, written to a file now, is known again as unchanged (see [`unchanged`]).
+#[cfg(target_os = "android")]
+pub fn guarded(data: &[u8]) -> (usize, u64) {
+    (data.len(), guard(data))
+}
+
 /// Whether `data` is what a file read with `guarded` (see [`Saved::guarded`]) held, so that
 /// writing it again would change nothing.
 pub fn unchanged(guarded: Option<(usize, u64)>, data: &[u8]) -> bool {
@@ -592,7 +626,7 @@ pub fn save_cache(path: &Path, shader: &[u8], data: &[u8]) -> std::io::Result<()
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn no_more_pipelines_are_made_at_once_than_there_is_memory_for() {
         assert_eq!([0, 2 << 30, 4 << 30, 8 << 30, 64 << 30].map(at_once), [1, 1, 2, 4, 4]);

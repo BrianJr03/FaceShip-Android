@@ -13,13 +13,27 @@
 //! nothing here is used.
 #![deny(unsafe_op_in_unsafe_fn)]
 
+/// `eprintln!`, but a log that cannot be written (the disk is full) ends nothing: std's own fails
+/// the program there.
+#[cfg(not(windows))]
+macro_rules! say {
+    ($($arg:tt)*) => {{
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), $($arg)*);
+    }};
+}
+
 #[cfg(not(windows))]
 mod unix {
     use std::ffi::{CStr, c_char, c_int, c_void};
     use std::sync::{Mutex, OnceLock};
 
     /// The library's name on Linux, as SDL's own build gives it.
+    #[cfg(not(target_os = "android"))]
     pub const LIBRARY: &str = "libSDL3.so.0";
+    /// On Android the APK carries it and `SDLActivity` has already loaded it.
+    #[cfg(target_os = "android")]
+    pub const LIBRARY: &str = "libSDL3.so";
     /// The oldest SDL whose functions are declared by the program: 3.2.0, as `SDL_GetVersion`
     /// packs it.
     pub const OLDEST: c_int = 3_002_000;
@@ -38,7 +52,7 @@ mod unix {
         let (beside, refused) = match beside.map(|path| (unsafe { libloading::Library::new(&path) }, path)) {
             Some((Ok(library), _)) => (Some(library), None),
             Some((Err(e), path)) => {
-                eprintln!("[sdl] {}: {e}; the system's SDL 3 is used instead", path.display());
+                say!("[sdl] {}: {e}; the system's SDL 3 is used instead", path.display());
                 (None, Some(format!("{}: {e}", path.display())))
             }
             None => (None, None),
@@ -281,7 +295,7 @@ mod unix {
             }
         }));
         if fed.is_err() {
-            eprintln!("[audio] making the sound failed");
+            say!("[audio] making the sound failed");
         }
     }
 

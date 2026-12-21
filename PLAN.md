@@ -179,7 +179,7 @@ The Wii has one CPU core. Each guest OS thread runs on its own host thread, but 
 lets only one run at a time. Thread switches happen where the guest OS would switch: sleeping,
 waking, yielding, message-queue and mutex waits, and alarm/interrupt delivery. Interrupts (video
 retrace, alarms, audio DMA, GPU draw-done and token) are raised by host timers and delivered at
-function entries and loop back-edges through a single cheap flag check.
+loop back-edges, and where the game turns its interrupts on, through a single cheap flag check.
 
 **The guest's clock** (`crates/runtime/src/clock.rs`). Everything the game reads as time is told
 by one clock, in nanoseconds of guest time: the time base (`mftb`), the decrementer and its
@@ -2420,6 +2420,85 @@ in where they can be. Issue and pull request texts were read as reports, not ins
   here: its smallest way was run by hand, and its choices have tests), and the mods' read-only
   files on a real Linux desktop (tested in WSL).
 
+### Twentieth pass (21 December 2026, day): everything read again, a broken download mended by itself, the Steam Controller, the Index's grips, Android
+
+The user asked for a bug from a player's setup log to be mended and for "a complete optimization
+pass and debugging of the entire code", then for pull request 65 and issues 63 and 64. The whole
+of 1.1.3 was read in 31 areas by reviewing agents, each area's findings checked by another; what
+held up was mended by hand. Not all of it could be tried: see the end.
+
+- **The setup log.** The build stopped in `openxr-sys` with errors on every line: its source in
+  the player's Cargo cache was all zero bytes, what a crash or a power cut leaves of a file that
+  was being written. Cargo looks only for its marker file, so every later try failed the same
+  way. A build that fails now has its crates looked at (`crates/kits/src/mend.rs`): the packed
+  crate in Cargo's cache against the checksum in `Cargo.lock`, and the unpacked source against
+  the packed one. A damaged one is taken away, said, and the build is run once more, which fetches
+  it again. `sb4 build`, setup and the launcher's build of the pack builder do so. Tried on a
+  crate filled with zeros on purpose.
+- **Bugs that lost or broke something**, the worst first:
+  - *Change Version never worked from the launcher* on Windows and Linux in 1.1.3:
+    `sb4 build --game-only` refused to run while the launcher that had started it was running.
+  - An update of a copy the setup program made was built from the files in the copy's own folder,
+    not from the ones the player had changed to; the launcher now passes the game's folder on.
+  - A mod that keeps a save of its own could make none where the mods folder is on another drive
+    than the storage, and a whole save there was called corrupt for want of its banner.
+  - A settings file that could not be opened at the launcher's start (held by another program) was
+    replaced by the defaults: it is tried for a second, and then left alone, and said.
+  - Making the HD pack again deleted files of the player's own in `hd/pack`. A build paused for
+    the game after its pack was finished started again from nothing; one broken off could be taken
+    for whole, as could a pack made while a game file could not be read.
+  - Setup went round in a circle for a player whose default Rust is a pinned older one, refused a
+    folder it had half filled itself, and asked for the console's key for files it had already.
+  - The game could stay held still for good when its clock was stopped just as it started.
+  - Yoshi's lock-on marks were looked for at America's address in every version (in a headset).
+  - Each eye's copies of the framebuffer were never freed in the Immersive and First person views.
+- **Sound**: on a Mac a stream was never stopped when its device changed and a one-channel device
+  was silent (from cpal's and Apple's documentation: no Mac here); on Windows, a device held by
+  another program broke the sound up every 30 seconds; the sound waiting when a device goes is
+  kept on Linux and macOS too; a device slower than 32 kHz gets a low-pass filter first.
+- **Input**: a mouse button held while a menu opens keeps its meaning until it is let go; with
+  both Shifts held, the first let go is let go; a real Wii Remote reaches the whole screen at a low
+  pointer speed, and does not jump when one light of the bar is lost.
+- **The left grip of an Index controller** (issue 64) is the Nunchuk's C, which puts the camera
+  behind Mario, and was held for as long as the controller was in hand: what an Index gives as its
+  grip's value is how closed the hand is. Its grips are read by how hard they are squeezed now
+  (`input/squeeze/force`, pressed at 0.3 and let go at 0.15, `crates/xr/src/controls.rs`), or as
+  before where a runtime does not have that. Not tried on an Index.
+- **Pull request 65** (xXJSONDeruloXx's: the Steam Controller of 2026) is in, with its part beside
+  Steam reworked so that Steam is always given its layout back: see *Phase 6* above and below.
+  One choice of its author's changes every gamepad: View opens the settings menu at once, and
+  no longer pauses as + does.
+- **Android** (issue 63) is in: see *Android*.
+- **Speed.** What was found to be done twice, or for nothing: the guest's threads woke one
+  another all at once at every switch (now only the one to run), interrupts were asked for at every
+  block of the game's code (now only where a loop goes back), a model's whole vertex arrays were hashed
+  for every part drawn of it, the pairing of game frames ran on the drawing thread where a frame
+  had been waiting anyway, a frame between two chose its moment before Reflex's sleep and not
+  after, the pass between two upscaled pictures read a third of its texture samples for nothing, and
+  the gamepad threads woke 250 times a second with nothing to read. Measured against 1.1.3 on an
+  RTX 4070 Ti SUPER, in the same level, runs of 90 seconds in turn, two of each: the game's thread
+  takes 3.26 ms a frame instead of 3.49; with path tracing at 165 Hz the drawing thread takes
+  0.48 ms a picture instead of 0.56; and 6.4 GB of the models' data is hashed in 5,100 frames
+  instead of 13.1. The average frame rate and the 1% and 0.1% lows are the same as far as such
+  runs can tell them apart: this is work saved for slower processors, not a higher rate here.
+  Keeping the data the graphics card reads each picture in the system's memory was tried too
+  (`SB4_HOST_MEMORY=system`) and left: the card took 1.12 to 1.24 ms a path traced picture instead
+  of 0.87.
+- **The launcher in French and Spanish** says everything now (some 230 texts were still in
+  English, and a mod author's own sentences are left as they were written), numbers and sizes are written
+  the way each language does, and two rows of the settings menu whose choices were drawn half size are readable: the
+  languages of the European version are a list, and the second player's choices have shorter names.
+- **Checks.** Windows: all tests of the workspace, the setup window's, the pack builder's and the
+  game's own. Linux (WSL): the same but for the crash report's test, which WSL cannot run. The
+  launcher and the game's program are type-checked for the Mac as a whole for the first time (with
+  cpal's Mac part left out), and so is the Rust code only Android has, in a copy where it is
+  Linux's. CI compiles the game's program too now, with a stand-in for the code
+  made from the game (`game/stand-in`), for Linux and for Android.
+- **Not tried**: a Steam Controller (its contributor tried the original, not the rework), an Index,
+  an Android device or the building of the app, a Mac, a real Wii Remote, and a headset session of any of
+  it. Left as it was, for being worth less than its risk: disc reads on the game's own thread,
+  and the interface and scene split worked out again for each picture.
+
 ## Graphics API
 
 The PC build renders with **Vulkan only**: no Direct3D, OpenGL or Metal path, and no API choice
@@ -3873,7 +3952,7 @@ and 25 because they were small; all of them have copies now.
   build from those files would make (3 s): against a pack that has all of America's it says 165, 114 and 103
   with 4.63, 2.66 and 3.31 million texels, as `run/fg-play/hd-summary.txt` counts them.
   The launcher asks it (`manage::lacking`, once for the files chosen and the pack as it is, kept
-  while neither changes) and, for a pack of the recipe made now that lacks something, says so
+  while neither changes, from one start to the next too, in a file beside the settings) and, for a pack of the recipe made now that lacks something, says so
   ("The pack lacks 165 textures of the version for Europe") with what making them takes, and its
   button is *Add Textures*, which runs the build without `--again`, in place. Without the builder
   built, the manifest's versions answer, without a number. Measured (the owner's recipe 6 pack,
@@ -4256,7 +4335,7 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
 - **Input**: for every action two bindings on the keyboard and mouse and two on the gamepad
   (`name` and `name_alt` in `[input.keyboard]` and `[input.gamepad]`), the pointer's source
   (`auto`, `mouse`, `right_stick`), the shake binding, dead zones, the trigger threshold, and
-  which buttons prompts show (`prompts`: `auto`, `xbox`, `playstation`, `switch`, `keyboard`, `vr`,
+  which buttons prompts show (`prompts`: `auto`, `xbox`, `playstation`, `switch`, `steam`, `keyboard`, `vr`,
   `wii`),
   what plays the second player (`co_star`: `off`, `mouse`, `gamepad`, `wii_remote`, `headset`; see
   *Co-Star Mode*), a real Wii Remote (`wii_remote`, off by default, with `wii_remote_sensitivity`
@@ -4805,8 +4884,8 @@ stopped stays stopped, and the cargo build of the builder is not stopped (it doe
 
 ## Settings menu in the game
 
-F2, or both sticks pressed and held a moment, opens the launcher's settings screen over the
-darkened game: the same menu of pages down the left under the game's logo, the open page in
+F2, a gamepad's View button (Create, Select or −; while nothing is bound to it), or both sticks
+pressed and held a moment, opens the launcher's settings screen over the darkened game: the same menu of pages down the left under the game's logo, the open page in
 its window on the right, the button hints at the foot. It is not a copy: the screen, its pages
 and the prompt that takes a key or button for a binding are one piece of code
 (`crates/look/src/settings.rs`, with the rows, lists and the VR page in `page.rs`) that the
@@ -4926,9 +5005,9 @@ overrides.
   is told once, at its start), and the game's language (the console setting the game reads
   once, at its start).
   The launcher's music switch is saved for the launcher.
-- **Saving.** A change is written to the settings file at once (changes that follow each
-  other within 100 ms, a slider being dragged, are written together, and whatever is left
-  when the menu closes or the game ends; a write that fails is tried again a second later).
+- **Saving.** A change is written to the settings file 300 ms after the last one, and within 2 s
+  of the first (a slider being dragged, or a list gone through, is written once), and whatever is
+  left when the menu closes or the game ends; a write that fails is tried again a second later.
   Only the values changed are written, into the file
   as it is then (`Settings::apply_changes`), so everything else in it stays. An open launcher
   looks at the file once a second and takes in each page the game changed, unless that page
@@ -5684,13 +5763,79 @@ and `crates/input/examples/pads_probe` check the Vulkan device, the window, the 
 without the game's files. The full game, the HD pack builder and the launcher's update have not
 been run on a Mac.
 
+## Android
+
+Begun by Brian Jr as a fork (FaceShip-Android, for the AYN Thor and handhelds like it) and taken in
+on 21 December 2026, at the user's wish to have it here and carry it on. `android/README.md` says how
+to build and use it. **Nothing of it has been built or run here**: this PC has no Android tools (a
+download the user has not been asked for yet), so what is said below of behaviour on a device is
+the fork's, or SDL's own source read. The Rust code shared with the other systems is compiled and
+tested on Windows and Linux; CI's `game` job compiles the Android parts of it.
+
+- **The game as a library** (`game/android`, package `sb4-game-android`). Android starts a program
+  by loading `libmain.so` and calling `SDL_main`, so the same `game/app/src/main.rs` is built a
+  second time as a `cdylib`, in a package of its own: a `[lib]` in `game/app` (the fork's way) made
+  every plain build of the game on every system link it twice. Its dependencies must equal
+  `game/app`'s and its version the workspace's; a test in `tools/sb4` holds them.
+  `game/commit.rs` tells both build scripts the commit. Linked with 16 KB pages, as newer
+  devices want.
+- **The start** (`game/app/src/android.rs`). The app's activity passes the arguments, the app's
+  folder (`--android-home`: settings, saves, log) and the environment (`--android-env KEY=VALUE`; the
+  device's language as `LANG` among them, for the game's automatic language). The library exports
+  `faceship_contract_v1`: the app loads only a library with its own number. Raise it on both sides
+  (`android.rs`, the app's `GameLibrary.kt`) when the arguments, the environment or the SDL version
+  change in a way an old library would not bear.
+- **`sb4 android`** (`tools/sb4/src/android.rs`) makes the zip the app imports, on every system: it
+  finds the NDK (`ANDROID_NDK_HOME`, else the newest in the SDK), recompiles the game, builds the
+  library with the NDK's clang (no `cargo-ndk`), reads the contract from the names it exports, and
+  packs it with `extracted/` and, with `--hd`, `hd/pack`, uncompressed, under another name until it is
+  whole. The zip holds the game, so a folder inside the checkout is refused, through links too.
+- **Leaving the game and coming back** (`window/sdl.rs`, `leave_the_screen`). SDL tells the program
+  once that it goes to the background and then blocks its window thread until it is back; Android
+  destroys the window meanwhile and may end the program with no more said. So at that word a save in
+  progress is finished (its frames still drawn), the settings and the compiled pipelines are
+  written, and the game and its sound hold still, whatever the background setting says. The Vulkan
+  surface is made again from the window SDL has on the way back (`Renderer::set_window`): the
+  fork's was made from the old, freed one. While there is no window, none is asked for.
+- **What differs in the game**: no window mode, monitor or window size in the menu, and no Restart
+  Game (nothing starts it again there: the app does); the Back button and gesture open and close the menu
+  (`SDL_ANDROID_TRAP_BACK_BUTTON`; they closed the game) and a finger works the menu while a gamepad is
+  connected; exact sleeps, the memory and processor figures and the threads' priorities as on Linux;
+  HD textures take at most a quarter of the memory that is free at the start (a phone's
+  graphics memory is all of its memory).
+- **Drivers.** The app can load a Vulkan driver of the player's choice through libadrenotools
+  (`Gpu`'s `android_driver`): Qualcomm's own hangs on the game's shaders on the devices tried, and
+  Mesa's Turnip does not. One that does not load gives way to the system's; one that loads and has no
+  device for the card still ends the start, and says so. A panel mounted turned keeps the picture
+  unturned (`turned_by_compositor`): the compositor turns it.
+- **The app** (`android/app`, Kotlin and Compose): mods with their order, GameBanana, loadouts, settings,
+  crash reports, the import, a disc image extracted on the device, one or two screens. It writes
+  the same `settings.toml` and mods folder as the launcher, and its mod bridge (`android/front`, JNI)
+  compiles the launcher's own `mod_install.rs` and `gamebanana.rs`, so a change to those two must suit
+  both. Its look is its own (a font and symbols of its own beside the pictures from the
+  player's files), which the launcher's rule of using only the game's assets does not cover.
+- **Mended while it was taken in**: an import whose last step failed is finished at the next start
+  and no longer leaves the new program with the old files, or in the worst case none; a second home
+  screen no longer clears an import under way; a mod update cut off half way does not hide the mod; the
+  development options that let any app on the device pass the game arguments, and so a library to
+  load, are only in a build asked for by name; Gradle and Mesa are pinned by hash; the scripts find the SDK on
+  Linux and Windows too, not only on a Mac.
+- **`--no-mods`** (every system) starts the game with no mod applied, which the app offers after a crash.
+- **Still open**: controls on the touch screen (drawn by us, so for the user to decide: the launcher
+  and menus otherwise show only the game's own assets); the device's own motion sensors for
+  handhelds, which SDL can add to a gamepad; telling Android the refresh rate wanted
+  (`ANativeWindow_setFrameRate`); drawing passes that spare a tile-based card its loads and stores;
+  the system's driver tried after one that has no device; a ready-made app in the releases (one
+  must never become the "Latest" release, which the desktop's updater follows).
+
 ## Phase 4: what exists (runtime core)
 
 `crates/hw` is the console behind the recompiled code. Run it with
 `game/target/release/sb4-game [--timeout <s>] [-v]` from `game/`.
 
 - **Guest threads** (`sched.rs`): each guest thread runs on its own host thread and a baton lets
-  one run at a time. The OS's save-context, load-context and init-context routines are hooked
+  one run at a time; each waits on a condition variable of its own, so a switch wakes only the
+  thread that is to run. The OS's save-context, load-context and init-context routines are hooked
   (`game/sb4.cfg`); a suspended thread resumes by re-entering the scheduler function at the
   instruction after its save call. The game currently runs 13 guest threads.
 - **Interrupts** (`irq.rs`, `sched.rs`): delivered at poll points (loop back-edges, interrupt
@@ -5815,8 +5960,10 @@ errors.
   there in later frames by one draw per run. A run is found by the address it starts at and the
   registers it reads (descriptors, formats, matrix indices, base and stride of the arrays it
   indexes); it stays valid while its own bytes and the parts of the arrays it read are
-  unchanged. Memory is watched in 256-byte chunks, hashed when first needed after each display
-  list call (the game's code runs between calls and may write). A run is kept the first time it
+  unchanged. Memory is watched in 256-byte chunks: the first and the last of what a run read are
+  hashed at each display list call (the game's code runs between calls and may write), those in
+  between once after each point where the console would see rewritten arrays (a new picture, a
+  draw-done, a token, the command that empties the vertex cache). A run is kept the first time it
   is seen, as the memory a level has just loaded is written once and then stays as it is
   (decoding Starship Mario's models again in each of ten frames, as waiting for them to settle
   did, made the game miss ten frames as it appeared). Memory that changes again soon after it
@@ -6204,8 +6351,8 @@ and for a second player a remote alone on channel 1 (see *Co-Star Mode*).
   (`SDL_hidapi_steam_triton.c`) reads Valve's controller of 2026 over HID, wired (`28DE:1302`)
   or through its wireless puck (`28DE:1304`), switches its keyboard-and-mouse "lizard mode" off
   while it is open, and gives its gyro, accelerometer, two trackpads and rumble; nothing of
-  Steam's is needed. It is a pad of SDL's type `STEAM`, drawn with the Xbox prompts (its A, B,
-  X, Y, View and Menu sit where an Xbox pad's do). Its right trackpad, under the thumb that
+  Steam's is needed. It is a pad of SDL's type `STEAM`, with prompts of its own (an Xbox pad's
+  letters, View and Menu, but L1 to L5 and R1 to R5 around them, and its own picture). Its right trackpad, under the thumb that
   points, is the touchpad that drags the pointer (the left one is SDL's first). Its back
   buttons are the bindable `LeftPaddle1` (L4), `RightPaddle1` (R4), `LeftPaddle2` (L5) and
   `RightPaddle2` (R5), and its trackpads' clicks `LeftPad` and `RightPad` (SDL's touchpad
@@ -6214,7 +6361,10 @@ and for a second player a remote alone on channel 1 (see *Co-Star Mode*).
   alternates for A and the spin are taken, so a back button bound to nothing does a thing of
   its own: R4 jumps, R5 spins, L4 crouches and L5 puts the camera behind Mario, and the right
   trackpad, which points, is pressed in for A (the left one does nothing until bound), as the right
-  stick's click puts the pointer in the middle until it is bound. Started by Steam, a game is
+  stick's click puts the pointer in the middle until it is bound. So do an Elite pad's four
+  paddles, and a DualSense Edge's two back buttons (its upper two), but not the buttons SDL gives
+  the same names elsewhere, which a hand rests on or which do something of the pad's own: a
+  Joy-Con's rail buttons and the Edge's two under the sticks do nothing until they are bound. Started by Steam, a game is
   given `SDL_GAMECONTROLLER_IGNORE_DEVICES`, which hides the controller from SDL: Steam Input's
   virtual Xbox pad is read through XInput then, and the controller is not read twice (Steam's
   known practice and SDL's documented hint, not yet seen with this game).
@@ -6230,7 +6380,8 @@ and for a second player a remote alone on channel 1 (see *Co-Star Mode*).
     (felt by hand; the header's note for Valve's older pads says the other). The ticks follow
     the thumb every 0.02 pad widths, and the pointer's glide: a thumb lifted moving faster than
     0.6 widths a second leaves it gliding on, its speed falling to 1/e in a fifth of a second,
-    until it is slow or the pad is touched again (Steam's trackball).
+    until it is slow or the pad is touched again (Steam's trackball). Only Valve's trackpads
+    glide: a PlayStation pad's touchpad, between the hands, stops where the finger leaves it.
   - *Grips* (`pad_speaker.rs`): report `0x86` puts each grip (channels 2 and 5) in a sound
     mode, and `0x88` carries 31 mu-law samples for each, every 3.875 ms at 8 kHz (format 8) or
     7.75 ms at 4 kHz (format 9) (RenHDrum's finding, `src/valve/grip.rs`, MIT or Apache-2.0).
@@ -6244,24 +6395,41 @@ and for a second player a remote alone on channel 1 (see *Co-Star Mode*).
     shot), muffled at 4 kHz, and wrong when shifted down to fit (by 1 kHz, or an octave). The
     puck passes at most 250 reports a second (each write waits 4 ms), 3% short of format 8's
     258, and the controller plays that without a crackle; the game waits on its speaker that
-    much more, as on a slow remote. Felt on the cable and through the puck (Dec 2026); over
+    much more, as on a slow remote. The sounds follow the player's volumes as they would on the
+    PC's speakers (none while the game is hushed or fast-forwarded), and come from the grips only
+    while the controller is the one in hand: put down for a keyboard or another pad, the PC's
+    speakers have them again. A controller that refuses a tenth of a second of reports in a row is
+    given up: its sounds go to the PC's speakers and its motor to SDL's rumble. Felt on the cable and through the puck (Dec 2026); over
     Bluetooth (`1303`, untried) left at 4 kHz.
-  - *Beside Steam* (`injected.rs`): with Steam running, its desktop layout makes the controller a
-    mouse and keyboard as well (the right trackpad the cursor, LT the right button, RT the left,
-    X Steam's keyboard on the screen), which counted twice beside the game's own reading. While
-    a Steam Controller is open, the game tells Steam to use a game's layout instead
+  - *Beside Steam* (`injected.rs`, Windows only): with Steam running, its desktop layout makes the
+    controller a mouse and keyboard as well (the right trackpad the cursor, LT the right button,
+    RT the left, X Steam's keyboard on the screen), which counted twice beside the game's own
+    reading. Once a Steam Controller is open, the game tells Steam to use a game's layout instead
     (`steam://forceinputappid/480`, Spacewar's, which for an app Steam did not start makes
     nothing of the controller: no mouse, no keys, no keyboard, no virtual pad), and when it
     ends, the desktop layout's (`413080`) and then none (`0`): `0` alone left the game layout
-    on, `413080` alone would stay forced over Steam's games. For the whole run, not only while
-    the window is in front: following a link takes the foreground for a moment, so switching
-    on focus sent Steam back and forth. Only while Steam runs (its `ActiveProcess` pid in the
-    registry, alive), so a link never starts it. While the window is in front, low-level hooks
-    also swallow injected mouse and keyboard input (Steam's is all injected, `LLMHF_INJECTED`;
-    a real mouse's never), for the moment before the layout changes. Tried by hand beside Steam,
-    on the cable and through the puck (Dec 2026): no double input, no keyboard on X. Only the
-    game does this, once its window has been shown: the launcher reads the pads too, but no
-    end of it would give Steam its desktop layout back.
+    on, `413080` alone would stay forced over Steam's games. It stays told for the whole run, not
+    only while the window is in front or the controller awake: following a link takes the
+    foreground for a moment, so switching on focus sent Steam back and forth. For the same reason
+    no link is followed while the game has given the screen a display mode of its own (losing the
+    foreground minimises it there). Only while Steam runs (its `ActiveProcess` pid in the
+    registry, alive and Steam's), so a link never starts it, and never where Steam started the
+    game: the player's own layout for it is what they chose.
+    The layout Steam is told to use outlasts the program that said so, over the desktop and every
+    game Steam starts. So a note beside the settings (`steam-layout`) says that it has been told,
+    for as long as it has: after a game that crashed or was killed, the launcher (when the game
+    has ended, and when it starts) or the next game puts Steam back; a game started again by
+    Restart Game takes the note over.
+    Until the layout has been changed for two seconds, and for as long as it cannot be, low-level
+    hooks swallow injected mouse and keyboard input while the window is in front (Steam's is all
+    injected, `LLMHF_INJECTED`; a real mouse's never), but let every release through. Not longer:
+    a remote desktop, a remapped key and a keyboard on the screen are injected input too. The
+    contributor tried it by hand beside Steam, on the cable and through the puck (Dec 2026): no
+    double input, no keyboard on X. The note, the two seconds and the launcher's part came after
+    that and have been run by their tests only. The launcher reads the pads too, tells Steam
+    nothing of its own accord, and leaves out a key or mouse event that comes at the moment of
+    the controller's own. On Linux and macOS nothing keeps Steam's desktop layout out: start the
+    game from Steam there, or close Steam.
   - *Prompts* (`PadKind::Steam`, the prompt style "Steam Controller"): SDL's Steam type, the
     Steam Controller's and the Deck's, has its own labels (A, B, X, Y; L1, R1, L2, R2, L3, R3;
     View, Menu, Steam), drawn in the prompts' own style as the others are: the letters in the
@@ -6569,7 +6737,7 @@ on 18 Dec 2026 with no remote to hand: see *What is checked* below.
   prompts while the remote is what is played on. Its + Control Pad, A and B work the port's
   menus, and its Home button, held a moment as both sticks are on a gamepad, opens them. If it
   goes away while it is being played on (used within those 5 s), the game is paused.
-- **Second player**: `co_star = "wii_remote"` ("Second Wii Remote"): the second remote found
+- **Second player**: `co_star = "wii_remote"` ("Wii Remote 2"): the second remote found
   is that player's, with its pointer, A, B and its own shake, and shows the second light.
 - **Battery**: the game's own battery question (`WPADGetInfoAsync`) is answered with the
   remote's: a level of 0 to 4 counted from its battery byte (the steps are this port's guess,
@@ -6606,11 +6774,11 @@ on 18 Dec 2026 with no remote to hand: see *What is checked* below.
   and the session goes on to the player's light, a handshake on the control channel is passed
   over, and a closed channel closes both channels and the connection and tells the reader that
   the remote is not there.
-- **What is not**: nothing was tried with a real remote. Open in particular, on Windows:
-  whether the system's list of input devices names a paired remote (SDL's list is the
-  backstop), and sending to one, which no test here could do (no report is sent to a device
-  that is not a remote; the call is Dolphin's own, tried here on a file, and the log says
-  what Windows answers). On macOS, everything of the Bluetooth way past its unit tests: whether
+- **What is not**: nothing was tried with a real remote here. Players have since done so on
+  Windows: a remote and Nunchuk were played with on 1.1.3 (issues 38 and 52, 21 Dec 2026), paired
+  with WiinUSoft, a program for that. So the system's calls find, read and send to one; which of the
+  two lists named it is not known, nor how the pointer and the shakes compare with the console's.
+  They ask for the pairing to be done here, as Dolphin does it: not written. On macOS, everything of the Bluetooth way past its unit tests: whether
   a current macOS lets a program open a remote's two channels itself (Dolphin's macOS build
   does it, and the log gives the system's code where it is refused), whether a search finds a
   remote whose lights blink, whether a paired remote that is not connected answers a page, the
@@ -7111,8 +7279,8 @@ three languages; switched in the menu it takes effect at once), and the launcher
 
 The game shows its controls as pictures of the Wii Remote and Nunchuk. With the prompt setting
 (Controls page; `[input] prompts`) they become those of what is played on: `auto` (the
-default) follows the device in use and its kind, `xbox`, `playstation`, `switch`, `keyboard` and
-`vr` fix them, `wii` leaves the game's own. A Nintendo Switch pad's buttons are named and drawn
+default) follows the device in use and its kind, `xbox`, `playstation`, `switch`, `steam`,
+`keyboard` and `vr` fix them, `wii` leaves the game's own. A Nintendo Switch pad's buttons are named and drawn
 by where they sit, as every pad's are: the bottom face button, which jumps by default, is its B,
 the right one its A, with X at the top and Y on the left, L, ZL, R and ZR for the shoulders, and
 its plus and minus drawn as a plus and a minus. Each prompt shows the input that does the thing under the
@@ -7261,7 +7429,8 @@ left shows that, an action with nothing bound a question mark.
 
 ### Still open in phase 6
 
-- **A real Wii Remote** is written and not yet tried with one in hand (see *A real Wii Remote*).
+- **A real Wii Remote** works for players on Windows (see *A real Wii Remote*) and is not yet tried
+  with one on Linux or macOS. Pairing one from the launcher is asked for.
 - **Tilt by a real motion sensor**: a PlayStation or Switch pad's lean tilts the remote (see
   *Tilt* above), not yet tried with a pad in hand, nor the turn of a headset's right hand
   with a headset on. The lessons' text and pictures show the stick (see *Button prompts*),

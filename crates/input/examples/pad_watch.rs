@@ -12,6 +12,11 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let seconds: u64 = args.iter().find_map(|a| a.parse().ok()).unwrap_or(30);
     let rumble = args.iter().any(|a| a == "--rumble");
+    // (Steam, where it runs, is told to leave a Steam Controller alone, as the game tells it: if
+    // this is broken off, the launcher finds the note and puts Steam back.)
+    if let Some(folder) = sb4_settings::Settings::default_path().parent() {
+        sb4_input::steam::keep_note_in(folder, true);
+    }
     sb4_input::focus(true);
     // The first read starts SDL on its own thread; it takes a moment to see the gamepads.
     for _ in 0..20 {
@@ -74,4 +79,5 @@ fn main() {
         std::thread::sleep(Duration::from_millis(16));
     }
     sb4_input::stop_rumble();
+    sb4_input::steam::give_back();
 }

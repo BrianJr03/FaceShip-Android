@@ -10,6 +10,7 @@ mod container;
 mod extract;
 mod fst;
 mod replaced;
+pub mod text;
 mod wia;
 mod wii;
 

@@ -159,6 +159,12 @@ fn device_lost(line: &str) -> bool {
     ["device is lost", "device lost", "devicelost", "device_lost", "device is poisoned"].iter().any(|said| line.contains(said))
 }
 
+/// Whether a line the build wrote says its graphics card had no memory left for a piece of work.
+fn out_of_memory(line: &str) -> bool {
+    let line = line.to_ascii_lowercase();
+    ["out of device memory", "out_of_device_memory", "out-of-memory", "out of memory"].iter().any(|said| line.contains(said))
+}
+
 /// The textures done, as a line of the build's says it (`[hd-pack] 120/3300 textures, ...`).
 fn textures_done(line: &str) -> Option<usize> {
     let rest = line.strip_prefix("[hd-pack] ")?;
@@ -168,8 +174,8 @@ fn textures_done(line: &str) -> Option<usize> {
 }
 
 /// Makes the pack in a process of this program's own and watches it: where its graphics device
-/// is lost (the driver reset), it is started again the next way of [`WAYS`], and the last way
-/// again while each try makes more textures. Anything else it ends with ends this too, its exit
+/// is lost (the driver reset) or its memory runs out, it is started again the next way of
+/// [`WAYS`], and the last way again while each try makes more textures. Anything else it ends with ends this too, its exit
 /// code passed on. Its input is this one's (`--watch-stdin`), and what it says is said as it is.
 fn supervise(args: &[String]) -> ExitCode {
     let Ok(me) = std::env::current_exe() else { return outcome(run(args)) };
@@ -192,13 +198,14 @@ fn supervise(args: &[String]) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        let (mut lost, mut done, mut ready) = (false, None::<usize>, None::<Instant>);
+        let (mut lost, mut short, mut done, mut ready) = (false, false, None::<usize>, None::<Instant>);
         if let Some(pipe) = child.stderr.take() {
             let mut reader = std::io::BufReader::new(pipe);
             let mut bytes = Vec::new();
             while reader.read_until(b'\n', &mut bytes).is_ok_and(|n| n > 0) {
                 let line = String::from_utf8_lossy(&bytes);
                 lost |= device_lost(&line);
+                short |= out_of_memory(&line);
                 if line.starts_with("[hd-pack] models ready") {
                     ready = Some(Instant::now());
                 }
@@ -221,7 +228,7 @@ fn supervise(args: &[String]) -> ExitCode {
         if status.success() {
             return ExitCode::SUCCESS;
         }
-        if !lost {
+        if !lost && !short {
             return ExitCode::from(status.code().and_then(|c| u8::try_from(c).ok()).filter(|&c| c != 0).unwrap_or(1));
         }
         let worked = ready.is_some_and(|at| at.elapsed() >= WORKED);
@@ -229,6 +236,12 @@ fn supervise(args: &[String]) -> ExitCode {
         best = best.max(done);
         if let Some((next_way, next_more)) = next {
             (way, more) = (next_way, next_more);
+        } else if !lost {
+            eprintln!(
+                "error: the graphics card's memory ran out again, with the smallest pieces of work; \
+                 the textures made are kept: close other programs that use the graphics card, then build again"
+            );
+            return ExitCode::FAILURE;
         } else {
             eprintln!(
                 "error: the graphics driver reset again (the device was lost), with the smallest pieces of work; \
@@ -238,8 +251,9 @@ fn supervise(args: &[String]) -> ExitCode {
         }
         let (tile, _, full) = WAYS[way];
         eprintln!(
-            "[hd-pack] the graphics driver reset as textures were made (the device was lost): going on where the build stopped, \
+            "[hd-pack] {} as textures were made: going on where the build stopped, \
              with tiles of {tile} texels and shorter pieces of work{}",
+            if lost { "the graphics driver reset (the device was lost)" } else { "the graphics card's memory ran out" },
             if full { ", in full precision" } else { "" }
         );
         std::thread::sleep(AFTER_RESET);
@@ -736,19 +750,22 @@ fn build(args: &[String]) -> Result<(), String> {
     if let Some(waiting) = pack::settle(pack_dir)? {
         return Err(waiting);
     }
-    let mut found = scan::scan(&root);
+    let (mut found, unread) = scan::scan_and_count(&root);
     let all = found.len();
     // (A build of some of the textures, a development aid, leaves the maps alone.)
     let whole = only.is_empty() && limit >= all;
     keep_only(&mut found, &only);
     found.truncate(limit);
-    let version = pack::For { game_id: game_id.as_deref(), whole: found.len() == all };
+    // (Nor is a pack told whole for a version some of whose files could not be read.)
+    let version = pack::For { game_id: game_id.as_deref(), whole: found.len() == all && unread == 0 };
     // Up to date: finished for these models with every texture there, each made the way the
     // review's list says.
     if let Some(m) = sb4_hd::read_manifest(pack_dir).filter(|_| !again) {
         let stamp = std::fs::read_to_string(pack_dir.join("build.txt")).unwrap_or_default();
         if m.model == set.label()
             && stamp == pack::stamp(&set)
+            // no build that added to it was cut off
+            && !pack::being_added_to(pack_dir)
             && found.iter().all(|f| pack::done(pack_dir, f.key) || !needs_file(f))
             // and nothing made another way than the review's list asks now
             && pack::changed(&found, pack_dir, &pack::asked(&found, &reviewed::action)).is_empty()
@@ -917,7 +934,11 @@ fn missing(args: &[String]) -> Result<(), String> {
     }
     let game = game.ok_or_else(|| USAGE.to_string())?;
     let root = scan::game_root(Path::new(&game)).ok_or_else(|| format!("no game files (sys/main.dol and files/) in {game}"))?;
-    let found = scan::scan(&root);
+    // (The launcher keeps the answer, so one that is not of all the files is not given.)
+    let (found, unread) = scan::scan_and_count(&root);
+    if unread > 0 {
+        return Err(format!("{unread} of the game's files and folders could not be read"));
+    }
     let (count, texels) = pack::lacking(&found, Path::new(&pack_dir), &|f| needs_file(f));
     println!("missing {count} of {} textures, {:.2} M texels, {}", found.len(), texels as f64 / 1e6, scan::game_id(&root).unwrap_or_else(|| "unknown".to_string()));
     Ok(())
@@ -934,6 +955,14 @@ mod supervise_tests {
         assert!(device_lost("error: ... ERROR_DEVICE_LOST ..."));
         assert!(!device_lost("[hd-pack] 12/3300 textures, 1.0/900.0 M texels, 1 min so far, about 2 h left"));
         assert!(!device_lost("error: no game files (sys/main.dol and files/) in x"));
+    }
+
+    #[test]
+    fn a_card_without_memory_left_is_known_by_what_the_build_said() {
+        assert!(out_of_memory("called `Result::unwrap()` on an `Err` value: out of device memory allocating 268435456 bytes"));
+        assert!(out_of_memory("wgpu error: Out of Memory"));
+        assert!(!out_of_memory("[hd-pack] 12/3300 textures, 1.0/900.0 M texels, 1 min so far, about 2 h left"));
+        assert!(!out_of_memory("error: No space left on device"));
     }
 
     #[test]

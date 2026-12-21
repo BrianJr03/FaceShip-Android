@@ -67,7 +67,7 @@ not started from a terminal, and exits.
 
 ## The same settings inside the game
 
-F2 in the game (or both sticks held a moment) opens this same Settings screen over the game:
+F2 in the game (or a gamepad's View, or both sticks held a moment) opens this same Settings screen over the game:
 the menu of pages, the open page in its window and the key hints are drawn by the same code
 (`crates/look/src/settings.rs`), from the same game files, so it looks and works as it does
 here. A normal game has Display, Graphics, Audio and Controls; the VR page is there only while
@@ -212,8 +212,9 @@ checkout.
    still there and works, with where the log is.
 6. When done, "Restart the Launcher" starts the new program with the same arguments and ends
    the old one. With "Install by Itself" on, that happens by itself after "Restarting in 5 s"
-   (with a way to stop it), only if the game is not running and nothing is open (a list, a
-   prompt, a message, a file dialog, a held mouse button). Without the extracted game folder in
+   (with a way to stop it), only if the game is not running, no disc image is
+   being extracted and no mod installed, and nothing is open (a list, a prompt, a message, a file
+   dialog, a held mouse button). Without the extracted game folder in
    the settings nothing is installed by itself: the window says to choose it first.
 
 Only one update runs at a time, also across two launchers: `update.lock` beside the settings is
@@ -221,8 +222,8 @@ made with "create new" and kept fresh by a thread of the running update (a lock 
 of a process that is gone, is a dead launcher's and is taken over). Closing the launcher during an update asks first (Keep
 Updating by default; left and right choose Close Anyway on keys and gamepad), and closing for
 real removes the lock; the build
-is ended with it (a Windows job object; on macOS, the build's process groups), and `update-state.toml` records what it was going from
-and to, so that the next start shows "Continue Update" and "Go Back" (`git reset --keep` and the
+is ended with it (a Windows job object; on macOS, the build's process groups), and `update-state.toml`, in the
+checkout's own `target` folder (the settings may be shared by several copies), records what it was going from and to, so that the next start shows "Continue Update" and "Go Back" (`git reset --keep` and the
 old programs back).
 
 On Home the glass plate shows one line while an update is there, being installed or ready.

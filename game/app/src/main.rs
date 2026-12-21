@@ -5,6 +5,8 @@
 #[macro_use(eprintln)]
 extern crate sb4_runtime;
 
+#[cfg(target_os = "android")]
+mod android;
 mod ctl;
 mod hooks;
 mod full_dive;
@@ -43,6 +45,8 @@ struct Options {
     nand: Option<PathBuf>,
     /// `--mod`: mod folders turned on for this run, in place of the settings' own.
     mods: Vec<PathBuf>,
+    /// `--no-mods`: no mods this run, whatever the settings turn on.
+    no_mods: bool,
     /// Stop after this many seconds and print where the guest is (for development).
     timeout: Option<u64>,
     verbosity: u32,
@@ -154,11 +158,21 @@ enum When {
     Frame(u64),
 }
 
+/// The program's arguments, without its own name. (On Android they are the app's to
+/// [`android::SDL_main`], not the process's.)
+fn arguments() -> Vec<String> {
+    #[cfg(target_os = "android")]
+    return android::arguments();
+    #[cfg(not(target_os = "android"))]
+    std::env::args().skip(1).collect()
+}
+
 fn parse_options() -> Result<Options, String> {
     let mut options = Options {
         disc: None,
         nand: None,
         mods: Vec::new(),
+        no_mods: false,
         timeout: None,
         verbosity: 1,
         headless: false,
@@ -227,13 +241,14 @@ fn parse_options() -> Result<Options, String> {
         from_launcher: None,
     };
     let (mut dump_every, mut dump_from, mut dump_to, mut dump_blend, mut dump_between) = (60, 0, None, None, 0u32);
-    let mut args = std::env::args().skip(1);
+    let mut args = arguments().into_iter();
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
         match arg.as_str() {
             "--disc" => options.disc = Some(PathBuf::from(value()?)),
             "--nand" => options.nand = Some(PathBuf::from(value()?)),
             "--mod" => options.mods.push(PathBuf::from(value()?)),
+            "--no-mods" => options.no_mods = true,
             "--timeout" => options.timeout = Some(value()?.parse().map_err(|_| "--timeout takes seconds".to_string())?),
             "--settings" => options.settings = Some(PathBuf::from(value()?)),
             "--press" => options.presses.push(parse_press(&value()?)?),
@@ -830,8 +845,21 @@ impl Sound {
 
     /// Fades the game's own sound out or back in, on the output open now and on any opened
     /// later.
+    /// Tells a gamepad whose grips play the remote's sounds how loud: as the PC's speakers would
+    /// (`Output::push_speaker`), at the effects volume times the volume, and not at all while the
+    /// game is hushed or fast-forwarded.
+    fn tell_grips(&self) {
+        let quiet = self.hushed.load(Ordering::Relaxed) || self.speed.load(Ordering::Relaxed) > 1;
+        let level = {
+            let wanted = self.wanted.lock().unwrap();
+            wanted.volume * wanted.effects
+        };
+        sb4_input::pad_speaker::set_volume(if quiet { 0.0 } else { level });
+    }
+
     fn hush(&self, hushed: bool) {
         self.hushed.store(hushed, Ordering::Relaxed);
+        self.tell_grips();
         if let Some(output) = &*self.output.lock().unwrap() {
             output.hush(hushed);
         }
@@ -841,6 +869,7 @@ impl Sound {
     /// of its sound (the one open now, and any opened later).
     fn set_speed(&self, speed: u32) {
         self.speed.store(speed, Ordering::Relaxed);
+        self.tell_grips();
         if let Some(output) = &*self.output.lock().unwrap() {
             output.set_speed(speed);
         }
@@ -860,6 +889,7 @@ impl Sound {
         if self.silent {
             return;
         }
+        self.tell_grips();
         if let Some(output) = &*self.output.lock().unwrap() {
             output.set_volume(audio.master_volume);
             output.set_effects_volume(audio.effects_volume);
@@ -1162,6 +1192,10 @@ impl sb4_render::MenuHost for MenuHost {
         sb4_hw::finish_saving();
     }
 
+    fn before_background(&self, draw: &mut dyn FnMut()) {
+        sb4_hw::finish_saving_while(draw);
+    }
+
     fn hush(&self, hushed: bool) {
         self.sound.hush(hushed);
     }
@@ -1250,6 +1284,7 @@ fn start_sound(options: &Options, audio: &sb4_settings::AudioSettings) -> Result
         speed: std::sync::atomic::AtomicU32::new(1),
     });
     let _ = SOUND.set(sound.clone());
+    sound.tell_grips();
     if !silent && sound.output.lock().unwrap().is_none() {
         sound.wait_for_device();
     }
@@ -1334,9 +1369,11 @@ impl Late {
     /// The renderer is there: its sink takes the frames from now on.
     fn install(&self, sink: sb4_hw::gx::FrameSink) {
         *self.sink.lock().unwrap_or_else(|e| e.into_inner()) = Some(sink);
-        self.ready.store(true, Ordering::Release);
+        // (Here and in `start_over`, each side writes one of the two marks and then reads the
+        // other's, which only this order keeps true on every processor.)
+        self.ready.store(true, Ordering::SeqCst);
         self.held_for_it.notify_all();
-        if self.holding.swap(false, Ordering::AcqRel) {
+        if self.holding.swap(false, Ordering::SeqCst) {
             sb4_hw::set_held(false);
         }
     }
@@ -1386,10 +1423,12 @@ impl Late {
         }
         sb4_render::boot_fast(false);
         if !self.ready.load(Ordering::Acquire) {
-            self.holding.store(true, Ordering::Release);
+            self.holding.store(true, Ordering::SeqCst);
             sb4_hw::set_held(true);
-            // (It may have come meanwhile, which nobody would let go of.)
-            if self.ready.load(Ordering::Acquire) && self.holding.swap(false, Ordering::AcqRel) {
+            // It may have come meanwhile, and let go before there was anything to let go of:
+            // whoever took the mark, the game is not left standing still.
+            if self.ready.load(Ordering::SeqCst) {
+                self.holding.store(false, Ordering::SeqCst);
                 sb4_hw::set_held(false);
             }
         }
@@ -1491,47 +1530,6 @@ impl Start {
     }
 }
 
-/// Writes the mods' `<memory>` patches into `mem`, each where it says, or, for a search, at the
-/// first place in the first 24 MiB that holds what it looks for (as Dolphin does). One whose
-/// place does not hold the bytes it says it changes is left out, as Riivolution leaves it. How
-/// many were written.
-fn write_mod_memory(mem: Mem) -> usize {
-    const MEM1: (u32, u32) = (0x8000_0000, 0x0180_0000);
-    let patches = sb4_hw::mods::memory();
-    let mut written = 0;
-    for patch in patches {
-        let len = patch.value.len().max(patch.original.len()) as u32;
-        // A search for nothing would find the start of memory, and a patch of nothing changes
-        // nothing: either is a mod written wrong.
-        if patch.search && (patch.original.is_empty() || patch.value.is_empty()) {
-            eprintln!("[mods] not applied: {}: a memory patch that searches for {}", patch.from, if patch.original.is_empty() { "nothing" } else { "bytes and puts nothing there" });
-            continue;
-        }
-        let at = if patch.search {
-            let look = patch.original.as_slice();
-            let all = mem.bytes(MEM1.0, MEM1.1).unwrap_or_default();
-            let step = patch.align.max(1) as usize;
-            (0..all.len().saturating_sub(look.len().max(patch.value.len()) - 1)).step_by(step).find(|&i| all[i..].starts_with(look)).map(|i| MEM1.0 + i as u32)
-        } else {
-            Some(patch.address)
-        };
-        let Some(at) = at.filter(|&at| Mem::is_ram(at, len)) else {
-            eprintln!("[mods] not applied: {}: a memory patch at {:#010x}, which {}", patch.from, patch.address, if patch.search { "looks for bytes the game's memory does not have" } else { "is not in the game's memory" });
-            continue;
-        };
-        if !patch.search && !patch.original.is_empty() && mem.bytes(at, patch.original.len() as u32) != Some(patch.original.as_slice()) {
-            eprintln!("[mods] not applied: {}: a memory patch at {at:#010x}, where the game's memory is not what the patch changes", patch.from);
-            continue;
-        }
-        mem.write_bytes(at, &patch.value);
-        written += 1;
-    }
-    if !patches.is_empty() {
-        eprintln!("[mods] {written} of the mods' {} memory patches written", patches.len());
-    }
-    written
-}
-
 fn main() -> ExitCode {
     // The system's language, for the settings' Automatic, before the game's is chosen.
     sb4_look::read_system_language();
@@ -1548,7 +1546,7 @@ fn main() -> ExitCode {
     let options = match parse_options() {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("error: {e}\nusage: sb4-game [--settings <file>] [--press <button>@<s>|<button>@f<frame> (button: A B 1 2 + - UP DOWN LEFT RIGHT Z C SPIN)]... [--point <x>,<y>@f<frame>]... [--stick <x>,<y>@f<frame>]... [--hold <button>:<frames>@f<frame>]... [--point2 <x>,<y>@f<frame>]... [--hold2 <button>:<frames>@f<frame>]... [--leave2 f<frame>] [--stage <galaxy>[:<scenario>][@f<main loop frame>]] [--place <x>,<y>,<z>@f<frame>]... [--peek f<frame>]... [--trace-mario <frame>[-<last>]] [--disc <folder with sys and files>] [--nand <dir>] [--mod <folder>]... [--timeout <s>] [--headless] [--mute] [--sound] [--dump-audio <file.wav>] [--scale <0.25-8>] [--vsync] [--dump-frames <dir> [--dump-every <n>] [--dump-from <frame>] [--dump-to <frame>] [--dump-blend <0-1>] [--dump-between <n>]] [--replay <folder|file.dff>] [--vk-validation] [--background] [--frame-log <file.csv>] [--trace-gx <frame>[-<last>]] [--trace-panes <frame>[-<last>]] [--aspect <w:h>] [--window <w>x<h>] [--overlay <off|fps|dev>] [--from-launcher <launcher's process id>] [-v|-vv|-q]");
+            eprintln!("error: {e}\nusage: sb4-game [--settings <file>] [--press <button>@<s>|<button>@f<frame> (button: A B 1 2 + - UP DOWN LEFT RIGHT Z C SPIN)]... [--point <x>,<y>@f<frame>]... [--stick <x>,<y>@f<frame>]... [--hold <button>:<frames>@f<frame>]... [--point2 <x>,<y>@f<frame>]... [--hold2 <button>:<frames>@f<frame>]... [--leave2 f<frame>] [--stage <galaxy>[:<scenario>][@f<main loop frame>]] [--place <x>,<y>,<z>@f<frame>]... [--peek f<frame>]... [--trace-mario <frame>[-<last>]] [--disc <folder with sys and files>] [--nand <dir>] [--mod <folder>]... [--no-mods] [--timeout <s>] [--headless] [--mute] [--sound] [--dump-audio <file.wav>] [--scale <0.25-8>] [--vsync] [--dump-frames <dir> [--dump-every <n>] [--dump-from <frame>] [--dump-to <frame>] [--dump-blend <0-1>] [--dump-between <n>]] [--replay <folder|file.dff>] [--vk-validation] [--background] [--frame-log <file.csv>] [--trace-gx <frame>[-<last>]] [--trace-panes <frame>[-<last>]] [--aspect <w:h>] [--window <w>x<h>] [--overlay <off|fps|dev>] [--from-launcher <launcher's process id>] [-v|-vv|-q]");
             return ExitCode::FAILURE;
         }
     };
@@ -1580,6 +1578,9 @@ fn main() -> ExitCode {
     // and an error the program ends itself over (the game's files are not there, the renderer
     // cannot go on). The guest's memory is added to it once it exists.
     let settings_file = options.settings.clone().unwrap_or_else(sb4_settings::Settings::default_path);
+    if let Some(folder) = settings_file.parent() {
+        sb4_input::steam::keep_note_in(folder, true);
+    }
     sb4_hw::diag::milestone("settings read");
     sb4_hw::crash::install(
         sb4_hw::crash::Config {
@@ -1657,8 +1658,11 @@ fn main() -> ExitCode {
             sb4_code::ENTRY_POINT
         ));
     }
-    // The mods turned on, before the disc's file table is read: `--mod`, else the settings'.
-    let mods = if options.mods.is_empty() {
+    // The mods turned on, before the disc's file table is read: `--mod`, else the settings'
+    // (none with `--no-mods`).
+    let mods = if options.no_mods {
+        Vec::new()
+    } else if options.mods.is_empty() {
         let dir = sb4_settings::Settings::mods_dir(&settings_file);
         settings
             .game
@@ -1717,7 +1721,7 @@ fn main() -> ExitCode {
     let image = boot::BootImage { boot_bin: &boot_bin, bi2_bin: &bi2_bin, fst_bin: &fst_bin, ios_version: ios.unwrap_or(56) };
     boot::setup(mem, &image);
     // What the mods write into memory before the game starts, as Riivolution does then.
-    let mod_memory = write_mod_memory(mem);
+    let mod_memory = sb4_hw::mods::write_memory(mem, sb4_hw::mods::memory());
 
     install_functions(&sb4_code::FUNCTIONS);
     // Code the mods changed or added runs from memory (only when a mod wrote any: without one,

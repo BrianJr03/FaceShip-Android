@@ -622,8 +622,7 @@ impl State {
         let dump_folder = self.texture_dump.clone();
         // The kits are Windows programs, but FSR's upscaler, which Linux has built from AMD's open
         // source: frame generation is offered on Windows only, and on a Mac no kit.
-        let kits = self.kits.as_deref().filter(|_| cfg!(any(windows, target_os = "linux")));
-        let windows_kits = kits.filter(|_| cfg!(windows));
+        let kits = self.kit_files();
         let host = settings::Host {
             monitors: &self.monitors,
             audio_devices: &self.audio_devices,
@@ -652,14 +651,14 @@ impl State {
                 own_low_latency: cfg!(target_os = "macos")
                     || (cfg!(target_os = "linux") && !self.gpus.iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce"))),
                 fsr: true,
-                fsr_kit: kits.is_some_and(|k| sb4_hd::upscaler_usable(k, "fsr")),
-                xess: kits.is_some_and(|k| sb4_hd::upscaler_usable(k, "xess")),
+                fsr_kit: kits.fsr,
+                xess: kits.xess,
                 // DLSS runs on NVIDIA's RTX cards only.
-                dlss: kits.is_some_and(|k| sb4_hd::upscaler_usable(k, "dlss")) && self.gpus.iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
+                dlss: kits.dlss && self.gpus.iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
                 // MetalFX is macOS's own (the game's menu checks MoltenVK hands over what it needs).
                 metalfx: cfg!(target_os = "macos"),
-                fsr_frame_generation: windows_kits.is_some_and(|k| sb4_hd::frame_generation_fetched(k, "fsr")),
-                dlss_frame_generation: windows_kits.is_some_and(|k| sb4_hd::frame_generation_fetched(k, "dlss"))
+                fsr_frame_generation: kits.fsr_frame_generation,
+                dlss_frame_generation: kits.dlss_frame_generation
                     && self.gpus.iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
                 // Path tracing, where a card traces rays (the game checks the one it draws with).
                 ray_tracing: self.ray_tracing,

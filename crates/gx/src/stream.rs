@@ -826,6 +826,8 @@ impl CommandStream {
 
     fn execute_now(&mut self, cmd: &[u8], mem: Mem, markers: &mut Vec<Marker>, top_level: bool) {
         match cmd[0] {
+            // (What the console needs before it sees arrays rewritten.)
+            op::INVALIDATE_CACHE => self.geometry.begin_epoch(),
             op::LOAD_CP => {
                 let (register, value) = (cmd[1] as usize, be32(&cmd[2..]));
                 if self.cp[register] != value {
@@ -919,10 +921,17 @@ impl CommandStream {
         match register {
             bp::DONE if value & 2 != 0 => {
                 self.stats.frames += 1;
+                // The game waits for what is drawn before it, here and at a token, to rewrite
+                // what that was drawn from.
+                self.geometry.begin_epoch();
                 markers.push(Marker::DrawDone);
             }
-            bp::TOKEN => markers.push(Marker::Token { value: value as u16, interrupt: false }),
+            bp::TOKEN => {
+                self.geometry.begin_epoch();
+                markers.push(Marker::Token { value: value as u16, interrupt: false });
+            }
             bp::TOKEN_INTERRUPT => {
+                self.geometry.begin_epoch();
                 self.token_at = Some(self.frame.commands.len());
                 markers.push(Marker::Token { value: value as u16, interrupt: true });
             }
@@ -1020,7 +1029,7 @@ impl CommandStream {
             viewport: viewport.map(f32::to_bits),
             scissor,
             depth_from_texture: self.depth_from_texture(),
-            cutout: self.bp[bp::BLEND_MODE] & 1 == 0 && cuts_out(self.bp[bp::ALPHA_TEST]),
+            cutout: self.draws_cut_out(),
         }
     }
 
@@ -1225,9 +1234,13 @@ impl CommandStream {
         }
         // (Only a cut-out asks it, as `emit_draw` decides from these same registers: every vertex
         // looked over for nothing, else.)
-        let cutout = self.bp[bp::BLEND_MODE] & 1 == 0 && cuts_out(self.bp[bp::ALPHA_TEST]);
-        let within_one = if cutout { coordinates_within_one(&self.frame.vertices[base as usize * VERTEX_SIZE..]) } else { 0 };
+        let within_one = if self.draws_cut_out() { coordinates_within_one(&self.frame.vertices[base as usize * VERTEX_SIZE..]) } else { 0 };
         self.emit_draw(mem, topology, first_index, index_count, 0, base as usize, within_one);
+    }
+
+    /// Whether what is drawn now is a cut-out: solid, with holes where its texture says so.
+    fn draws_cut_out(&self) -> bool {
+        self.bp[bp::BLEND_MODE] & 1 == 0 && cuts_out(self.bp[bp::ALPHA_TEST])
     }
 
     /// Stops textures wrapping round in a cut-out that shows one copy of them at most. Filtering at
@@ -1482,21 +1495,24 @@ impl CommandStream {
                 source_offset: run.source_offset as u32,
                 draws: run.draws,
                 vertices: run.vertices,
-                within_one: coordinates_within_one(&vertices),
+                within_one: 0,
             };
             let bytes = vertices.len() + 4 * index_count as usize;
+            // (A kept run may be a cut-out the next time it is drawn.)
+            let within_one = || coordinates_within_one(&vertices);
             let reference = || (vertices.clone(), indices.clone());
-            let kept = self.geometry.keep(mem, address, run.len as u32, &layout, &footprint, template, bytes, reference);
+            let kept = self.geometry.keep(mem, address, run.len as u32, &layout, &footprint, template, bytes, within_one, reference);
             match kept {
                 Some(kept) => {
                     self.frame.geometry_uploads.push(GeometryUpload { id: kept.id, vertices, indices });
                     self.emit_draw(mem, kept.topology, 0, kept.index_count, kept.id, 0, kept.within_one);
                 }
                 None => {
+                    let within_one = if self.draws_cut_out() { coordinates_within_one(&vertices) } else { 0 };
                     let (first_vertex, first_index) = (self.frame.vertices.len() / VERTEX_SIZE, self.frame.indices.len());
                     self.frame.vertices.extend_from_slice(&vertices);
                     self.frame.indices.extend(indices.iter().map(|i| i + first_vertex as u32));
-                    self.emit_draw(mem, run.topology, first_index as u32, index_count, 0, first_vertex, template.within_one);
+                    self.emit_draw(mem, run.topology, first_index as u32, index_count, 0, first_vertex, within_one);
                     vertices.clear();
                     indices.clear();
                     self.decoded = (vertices, indices);

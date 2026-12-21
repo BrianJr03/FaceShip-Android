@@ -131,12 +131,48 @@ struct Placed {
 /// Every model's joints as their animations have them at one moment: the same for both eyes,
 /// so worked out once a frame. For each of the scene's loaded models (empty for one nothing
 /// shows): its joints' local matrices, the joints' matrices in model space, and its draw
-/// matrices' values.
+/// matrices' values; and how it looks.
 struct Posed {
     frame_no: f64,
+    looks: Vec<Looks>,
     local: Vec<Vec<Mtx>>,
     world: Vec<Vec<Mtx>>,
     draws: Vec<Vec<Mtx>>,
+}
+
+/// What a model's animations change of how it looks at a moment: its materials' texture places,
+/// colours, textures and material colours, and its shapes that are not drawn.
+#[derive(Default)]
+struct Looks {
+    tex: Vec<(u16, u8, TexSrt)>,
+    colors: Vec<(u16, ColorReg, [i16; 4])>,
+    patterns: Vec<(u16, u8, u16)>,
+    material_colors: Vec<(u16, [u8; 4])>,
+    hidden: Vec<u16>,
+}
+
+impl Looks {
+    fn of(loaded: &Loaded, frame_no: f64) -> Looks {
+        // A list of looks is shown at the frame the game stops it on; motion runs.
+        let look = loaded.held.map_or(frame_no, f64::from);
+        let mut looks = Looks::default();
+        if let Some((anim, materials)) = &loaded.textures {
+            looks.tex.extend(anim.at(look).zip(materials).filter_map(|((_, slot, srt), m)| m.map(|m| (m, slot, srt))));
+        }
+        if let Some((anim, materials)) = &loaded.colors {
+            looks.colors.extend(anim.at(look).zip(materials).filter_map(|((_, reg, rgba), m)| m.map(|m| (m, reg, rgba))));
+        }
+        if let Some((anim, materials)) = &loaded.patterns {
+            looks.patterns.extend(anim.at(look).zip(materials).filter_map(|((_, map, texture), m)| m.map(|m| (m, map, texture))));
+        }
+        if let Some((anim, materials)) = &loaded.material_colors {
+            looks.material_colors.extend(anim.at(look).zip(materials).filter_map(|((_, rgba), m)| m.map(|m| (m, rgba))));
+        }
+        if let Some(visibility) = &loaded.visibility {
+            looks.hidden.extend(visibility.hidden(frame_no));
+        }
+        looks
+    }
 }
 
 impl Posed {
@@ -153,8 +189,9 @@ impl Posed {
                 needed[carrier.loaded] = true;
             }
         }
-        let mut posed = Posed { frame_no, local: Vec::new(), world: Vec::new(), draws: Vec::new() };
+        let mut posed = Posed { frame_no, looks: Vec::new(), local: Vec::new(), world: Vec::new(), draws: Vec::new() };
         for (loaded, needed) in scene.loaded.iter().zip(needed) {
+            posed.looks.push(if needed { Looks::of(loaded, frame_no) } else { Looks::default() });
             let (local, world, draws) = if needed {
                 let local = pose_of(loaded, frame_no);
                 let world = loaded.model.world_matrices(&local);
@@ -197,7 +234,6 @@ pub struct Room {
     failed: Option<Instant>,
     half: usize,
     started: Instant,
-    commands: Vec<u8>,
     /// The room's textures whose mip levels are painted (see [`with_small_levels`]).
     painted: HashSet<u64>,
     /// Starship Mario is seen from its helm (see [`HELM_SEAT`]), not its deck's seat.
@@ -237,7 +273,6 @@ impl Room {
             failed: None,
             half: 0,
             started: Instant::now(),
-            commands: Vec::new(),
             painted: HashSet::new(),
             helm: false,
         };
@@ -365,11 +400,9 @@ impl Room {
             self.posed = Some(posed);
         }
         let seat = self.placed.as_ref().filter(|p| self.helm && p.scene.theme == VrTheme::Starship).map(|_| (HELM_SEAT, HELM_YAW));
-        let picture = picture_posed(self.placed.as_ref().zip(self.posed.as_ref()), view, units, frame_no, seat);
-        self.commands.clear();
-        self.commands.extend_from_slice(&picture.bytes);
+        let picture = picture_posed(self.placed.as_ref().zip(self.posed.as_ref()), view, units, seat);
         let mut markers = Vec::new();
-        self.stream.write(&self.commands, self.mem, &mut markers);
+        self.stream.write(&picture.bytes, self.mem, &mut markers);
         let mut frame = None;
         while let Ok(f) = self.frames.try_recv() {
             frame = Some(f);
@@ -407,12 +440,12 @@ fn pose_normals(placed: &Placed, posed: &Posed, mem: Mem) {
 #[cfg(test)]
 fn picture(placed: Option<&Placed>, view: &sb4_xr::View, units: (u32, u32), frame_no: f64) -> feed::Commands {
     let posed = placed.map(|placed| Posed::of(placed, frame_no));
-    picture_posed(placed.zip(posed.as_ref()), view, units, frame_no, None)
+    picture_posed(placed.zip(posed.as_ref()), view, units, None)
 }
 
 /// [`picture`], with the scene's models as [`Posed`] at `frame_no`, from `seat` (a place and turn
 /// in place of the scene's own).
-fn picture_posed(placed: Option<(&Placed, &Posed)>, view: &sb4_xr::View, units: (u32, u32), frame_no: f64, seat: Option<([f32; 3], f32)>) -> feed::Commands {
+fn picture_posed(placed: Option<(&Placed, &Posed)>, view: &sb4_xr::View, units: (u32, u32), seat: Option<([f32; 3], f32)>) -> feed::Commands {
     let (eye_in_room, scale) = match placed.map(|(placed, _)| placed) {
         Some(p) => (eye_in_room(&p.scene, view, seat), p.scene.scale),
         None => (eye_in_room_default(view), 100.0),
@@ -428,36 +461,10 @@ fn picture_posed(placed: Option<(&Placed, &Posed)>, view: &sb4_xr::View, units: 
     if let Some((placed, posed)) = placed {
         let scene = &placed.scene;
         let eye_at = [eye_in_room[0][3], eye_in_room[1][3], eye_in_room[2][3]];
-        let mut hidden = Vec::new();
         for piece in &scene.pieces {
             let loaded = &scene.loaded[piece.loaded];
             let pose = &posed.local[piece.loaded];
-            // A list of looks is shown at the frame the game stops it on; motion runs.
-            let look = loaded.held.map_or(frame_no, f64::from);
-            let tex: Vec<(u16, u8, TexSrt)> = match &loaded.textures {
-                Some((anim, materials)) => {
-                    anim.at(look).zip(materials).filter_map(|((_, slot, srt), m)| m.map(|m| (m, slot, srt))).collect()
-                }
-                None => Vec::new(),
-            };
-            let colors: Vec<(u16, ColorReg, [i16; 4])> = match &loaded.colors {
-                Some((anim, materials)) => {
-                    anim.at(look).zip(materials).filter_map(|((_, reg, rgba), m)| m.map(|m| (m, reg, rgba))).collect()
-                }
-                None => Vec::new(),
-            };
-            let patterns: Vec<(u16, u8, u16)> = match &loaded.patterns {
-                Some((anim, materials)) => anim.at(look).zip(materials).filter_map(|((_, map, texture), m)| m.map(|m| (m, map, texture))).collect(),
-                None => Vec::new(),
-            };
-            let material_colors: Vec<(u16, [u8; 4])> = match &loaded.material_colors {
-                Some((anim, materials)) => anim.at(look).zip(materials).filter_map(|((_, rgba), m)| m.map(|m| (m, rgba))).collect(),
-                None => Vec::new(),
-            };
-            hidden.clear();
-            if let Some(visibility) = &loaded.visibility {
-                hidden.extend(visibility.hidden(frame_no));
-            }
+            let looks = &posed.looks[piece.loaded];
             let world = match piece.on {
                 // Carried: the carrier's place, its joint as it is posed now, then its own.
                 Some((carrier, joint)) => {
@@ -476,13 +483,13 @@ fn picture_posed(placed: Option<(&Placed, &Posed)>, view: &sb4_xr::View, units: 
                 world,
                 pose,
                 draw_matrices: Some(&posed.draws[piece.loaded]),
-                tex: &tex,
-                colors: &colors,
-                patterns: &patterns,
-                material_colors: &material_colors,
+                tex: &looks.tex,
+                colors: &looks.colors,
+                patterns: &looks.patterns,
+                material_colors: &looks.material_colors,
                 lighting: scene.lights.get(piece.light),
                 normals: placed.normals[piece.loaded].as_ref().map(|n| n.0),
-                hidden: &hidden,
+                hidden: &looks.hidden,
                 // The game draws a sky, see-through layers and all, before anything else.
                 sky: piece.sky,
             });
@@ -1057,7 +1064,8 @@ fn number(table: &Table, row: usize, column: &str) -> Option<f32> {
 /// sees them. None where the light data cannot be read.
 pub(crate) fn lights_with_camera(files: &Path) -> sb4_gx::hash::FastSet<[u32; 3]> {
     let mut with = sb4_gx::hash::FastSet::default();
-    let open = |path: PathBuf| std::fs::read(path).ok().and_then(Archive::open);
+    // (A mod's own light data, where one is on, as the game reads it.)
+    let open = |path: PathBuf| std::fs::read(sb4_look::gamefiles::replaced(path)).ok().and_then(Archive::open);
     let Some(data) = open(files.join("LightData/LightData.arc")).and_then(|arc| Table::decode(arc.bytes(arc.find_suffix("lightdata.bcsv")?))) else {
         return with;
     };

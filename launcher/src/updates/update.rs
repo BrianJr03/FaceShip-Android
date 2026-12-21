@@ -30,6 +30,32 @@ impl Files {
         let dir = settings.parent().map(Path::to_path_buf).unwrap_or_default();
         Files { log: dir.join("update.log"), lock: dir.join("update.lock"), state: dir.join("update-state.toml") }
     }
+
+    /// Those of `copy` (a checkout, or a folder the setup program made): the settings may be shared
+    /// by several copies, and what was broken off in one of them is no other's to go on with, so
+    /// its note is in the copy itself.
+    pub fn of(settings: &Path, copy: &Path) -> Files {
+        let shared = Files::beside(settings);
+        let files = Files { state: copy.join("target").join("update-state.toml"), ..shared.clone() };
+        // A launcher from before kept it beside the settings: taken in by the copy whose programs
+        // it names (or, where it names none, that has some aside).
+        if !files.state.exists()
+            && let Some(old) = Saved::read(&shared.state)
+            && !Lock::fresh(&files.lock, LOCK_STALE)
+        {
+            let its_own = match &old.asides {
+                Some(asides) => asides.iter().any(|aside| aside.original.starts_with(copy)),
+                None => !logic::find_aside(&Plan::program_dirs(copy)).is_empty(),
+            };
+            if its_own {
+                old.write(&files.state);
+                if files.state.exists() {
+                    let _ = std::fs::remove_file(&shared.state);
+                }
+            }
+        }
+        files
+    }
 }
 
 /// How long a lock goes without a sign of life before the update holding it counts as gone.
@@ -171,10 +197,18 @@ pub struct Saved {
     /// The release being installed, empty for a change of the main branch.
     #[serde(default)]
     pub tag: String,
+    /// The build has begun, so that what is said of the game's program may be of a new one (as it
+    /// may be where a launcher from before wrote the state, which does not say).
+    #[serde(default = "begun")]
+    pub built: bool,
     /// The programs moved aside so far, the way back; `None` in a state written by a launcher
     /// from before they were kept in it.
     #[serde(default)]
     pub asides: Option<Vec<Aside>>,
+}
+
+fn begun() -> bool {
+    true
 }
 
 impl Saved {
@@ -184,6 +218,7 @@ impl Saved {
 
     pub(super) fn write(&self, path: &Path) {
         if let Ok(text) = toml::to_string_pretty(self) {
+            let _ = path.parent().map(std::fs::create_dir_all);
             let _ = std::fs::write(path, text);
         }
     }
@@ -360,10 +395,13 @@ fn long_checkout(dir: &Path) -> bool {
 /// What a program that builds with `cargo` (found as [`git::find_cargo`] says) is started with:
 /// no colours or progress bars in what it prints, its folder first on the `PATH` (the project's
 /// own build command starts Cargo by its name, and it may have been found off the `PATH`), and
-/// a short folder for Cargo's files where the checkout's own is deep, and on Windows the Rust
-/// for Microsoft's tools where the default builds for the GNU ones (see [`msvc_toolchain`]).
+/// a short folder for Cargo's files where the checkout's own is deep, on Windows the Rust for
+/// Microsoft's tools where the default builds for the GNU ones (see [`msvc_toolchain`]), and the
+/// checkout's `target` folder for what is built, whatever the player's own Cargo settings say:
+/// the programs are looked for there.
 pub fn cargo_env(cargo: &Path, checkout: &Path) -> Vec<(String, String)> {
     let mut env = vec![("CARGO_TERM_COLOR".to_string(), "never".to_string()), ("CARGO_TERM_PROGRESS_WHEN".to_string(), "never".to_string())];
+    env.push(("CARGO_TARGET_DIR".into(), std::path::absolute(checkout).unwrap_or_else(|_| checkout.to_path_buf()).join("target").to_string_lossy().into_owned()));
     if let Some(dir) = cargo.parent() {
         let path = std::env::var_os("PATH").unwrap_or_default();
         if let Ok(with) = std::env::join_paths(std::iter::once(dir.to_path_buf()).chain(std::env::split_paths(&path))) {
@@ -490,7 +528,7 @@ impl Plan {
         Ok(Plan {
             checkout: checkout.to_path_buf(),
             follow,
-            files: Files::beside(settings),
+            files: Files::of(settings, checkout),
             no_hd,
             commands: vec![tool, build],
             programs,
@@ -508,7 +546,11 @@ impl Plan {
     ///
     /// Nothing but the programs is touched outside the folder: the shortcuts, the Steam entry
     /// and the desktop's menu entry stay as the player has them.
-    pub fn for_copy(root: &Path, settings: &Path, choices: &Choices, wanted: &Wanted) -> Plan {
+    ///
+    /// `game` is the folder of the game's files the launcher plays from. The setup program is told of
+    /// it: left to itself it takes what is in the copy's own folder, which may be another version
+    /// than the one the player has changed to since.
+    pub fn for_copy(root: &Path, settings: &Path, choices: &Choices, wanted: &Wanted, game: Option<&Path>) -> Plan {
         let release = root.join("target").join("release");
         // (The setup program finds Rust itself, and installs or renews it where it has to; told
         // of the Cargo found here, it builds with the one the launcher would.)
@@ -527,6 +569,9 @@ impl Plan {
         env.push(("SB4_NO_ADMIN".to_string(), "1".to_string()));
         let mut args: Vec<OsString> = ["setup", "--yes", "--no-start", "--no-shortcuts", "--no-steam", "--no-desktop", "--out"].map(OsString::from).to_vec();
         args.push(root.as_os_str().to_os_string());
+        if let Some(game) = game {
+            args.insert(1, game.as_os_str().to_os_string());
+        }
         for part in Part::ALL {
             if let Some(on) = choices.get(part) {
                 args.push(format!("--{}{}", if on { "" } else { "no-" }, part.id()).into());
@@ -541,7 +586,7 @@ impl Plan {
         Plan {
             checkout: root.to_path_buf(),
             follow: Follow::Releases,
-            files: Files::beside(settings),
+            files: Files::of(settings, root),
             no_hd: !wanted.hd,
             commands: vec![setup],
             programs,
@@ -611,6 +656,8 @@ pub(super) fn run_command(
 ) -> Result<(i32, String), UpdateError> {
     let mut process = Command::new(&command.program);
     process.args(&command.args).current_dir(&command.dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // (It would send what Cargo builds to a folder named for it, where nothing looks.)
+    process.env_remove("CARGO_BUILD_TARGET");
     for (name, value) in &command.env {
         process.env(name, value);
     }
@@ -725,6 +772,27 @@ pub(super) fn short_line(text: &str) -> String {
     }
 }
 
+/// Which programs are moved aside before the build: those that run, whose files it could not write
+/// over, and the game's in any case. (The build links the game before it is done: one that fails or
+/// is broken off after that would leave the new game to the old launcher.)
+pub(super) fn to_put_aside(plan: &Plan) -> impl Fn(&Path) -> bool + '_ {
+    |program| program == plan.game || (plan.in_use)(program)
+}
+
+/// Puts the programs moved aside back, and with the game's the note of what it was built from away,
+/// which is the new one's once a build has begun (`built`): the next try would take the old game
+/// for the new.
+pub(super) fn put_back(plan: &Plan, asides: &[Aside], built: bool) {
+    logic::put_back(asides);
+    if !built {
+        return;
+    }
+    let game = logic::program_files(&plan.checkout.join("game").join("target").join("release"), "sb4-game");
+    if let Some(program) = asides.iter().map(|aside| &aside.original).find(|program| **program == plan.game || Some(*program) == game.first()) {
+        sb4_settings::built::Programs::forget(program);
+    }
+}
+
 /// Keeps in the saved state which programs were moved aside: the way back, also for the next
 /// start should this launcher be ended now.
 pub(super) fn note_asides(plan: &Plan, saved: &mut Saved, moved: Vec<Aside>, log: &mut Log) {
@@ -751,7 +819,7 @@ fn apply(
 ) -> Result<Option<String>, UpdateError> {
     // The running program (and a running game) holds its file: Windows lets it be renamed but not
     // written over, so a new one is linked into the place it leaves.
-    let moved = logic::put_aside(&plan.programs, plan.in_use).map_err(|e| UpdateError::Refused(format!("A running program could not be moved out of the way: {e}. Nothing was changed.")))?;
+    let moved = logic::put_aside(&plan.programs, to_put_aside(plan)).map_err(|e| UpdateError::Refused(format!("A running program could not be moved out of the way: {e}. Nothing was changed.")))?;
     note_asides(plan, saved, moved, log);
     progress.at(2, "Getting the new version");
     report(progress);
@@ -773,6 +841,10 @@ pub(super) fn run_commands(
     progress: &mut Progress,
     report: &mut dyn FnMut(&Progress),
 ) -> Result<Option<String>, UpdateError> {
+    if !commands.is_empty() {
+        saved.built = true;
+        saved.write(&plan.files.state);
+    }
     // The game's program files, which are moved aside too when the game is started meanwhile, from
     // the old program: else the new one could not be put in its place.
     let of_the_game: Vec<&PathBuf> = plan.programs.iter().filter(|p| plan.game.parent().is_some_and(|dir| p.starts_with(dir))).collect();
@@ -817,24 +889,30 @@ pub fn run_update(plan: &Plan, report: &mut dyn FnMut(&Progress)) -> Result<Done
     progress.at(1, "Checking this copy");
     report(&progress);
 
-    let (from, target, tag) = match &plan.resume {
-        Some(saved) => (saved.from.clone(), saved.to.clone(), saved.tag.clone()),
-        None => {
-            let checked = git::check(&git, plan.follow).map_err(plain_failure)?;
-            match checked.found {
-                Found::Release { release, .. } => (checked.installed.commit, release.commit, release.tag),
-                Found::Change { commit, .. } => (checked.installed.commit, commit, String::new()),
-                Found::UpToDate | Found::NoRelease => return Err(plain_failure(UpdateError::Refused("There is nothing new to install.".into()))),
-            }
-        }
-    };
     let head = git.ok(&["rev-parse", "HEAD"]).map_err(plain_failure)?.trim().to_string();
-    if plan.resume.is_some() && head != from && head != target {
+    // One that was broken off and is still on record is what is gone on with, also when it was not
+    // asked for as that: starting afresh would throw away its way back, the old programs.
+    let broken_off = plan.resume.clone().or_else(|| Saved::read(&plan.files.state)).filter(|saved| head == saved.from || head == saved.to);
+    if plan.resume.is_some() && broken_off.is_none() {
         let _ = std::fs::remove_file(&plan.files.state);
         return Err(plain_failure(UpdateError::Refused("This copy has moved on since the update was broken off, so it is left as it is.".into())));
     }
-    git::refuse_unsafe(&git, plan.resume.is_some()).map_err(plain_failure)?;
-    let asides = match &plan.resume {
+    let (from, target, tag) = match &plan.resume {
+        Some(saved) => (saved.from.clone(), saved.to.clone(), saved.tag.clone()),
+        None => {
+            // The newest there is, from where the broken-off one began.
+            let checked = git::check(&git, plan.follow).map_err(plain_failure)?;
+            let from = broken_off.as_ref().map_or(checked.installed.commit, |saved| saved.from.clone());
+            match (checked.found, &broken_off) {
+                (Found::Release { release, .. }, _) => (from, release.commit, release.tag),
+                (Found::Change { commit, .. }, _) => (from, commit, String::new()),
+                (Found::UpToDate | Found::NoRelease, Some(saved)) => (from, saved.to.clone(), saved.tag.clone()),
+                (Found::UpToDate | Found::NoRelease, None) => return Err(plain_failure(UpdateError::Refused("There is nothing new to install.".into()))),
+            }
+        }
+    };
+    git::refuse_unsafe(&git, broken_off.is_some()).map_err(plain_failure)?;
+    let asides = match &broken_off {
         // With a state that does not say, they are looked for beside the programs.
         Some(saved) => saved.asides.clone().unwrap_or_else(|| logic::find_aside(&Plan::program_dirs(&plan.checkout))),
         // Old programs of an update that went through are no way back from this one.
@@ -843,7 +921,8 @@ pub fn run_update(plan: &Plan, report: &mut dyn FnMut(&Progress)) -> Result<Done
             Vec::new()
         }
     };
-    let mut saved = Saved { from: from.clone(), to: target.clone(), tag: tag.clone(), asides: Some(asides) };
+    let built = broken_off.as_ref().is_some_and(|saved| saved.built);
+    let mut saved = Saved { from: from.clone(), to: target.clone(), tag: tag.clone(), built, asides: Some(asides) };
     saved.write(&plan.files.state);
     log.line(&format!("update from {from} to {target} {tag}"));
 
@@ -856,7 +935,7 @@ pub fn run_update(plan: &Plan, report: &mut dyn FnMut(&Progress)) -> Result<Done
         }
         Err(error) => {
             log.line(&format!("failed: {}", error.plain()));
-            logic::put_back(saved.asides.as_deref().unwrap_or_default());
+            put_back(plan, saved.asides.as_deref().unwrap_or_default(), saved.built);
             let moved = git.ok(&["rev-parse", "HEAD"]).map(|h| h.trim() != from).unwrap_or(true);
             let back = if !moved {
                 let _ = std::fs::remove_file(&plan.files.state);
@@ -896,7 +975,7 @@ fn go_back_in(plan: &Plan, saved: &Saved, dirs: &[PathBuf]) -> Result<(), Update
     }
     git::go_back_to(&git, &saved.from)?;
     let asides = saved.asides.clone().unwrap_or_else(|| logic::find_aside(dirs));
-    logic::put_back(&asides);
+    put_back(plan, &asides, saved.built);
     let _ = std::fs::remove_file(&plan.files.state);
     Ok(())
 }
@@ -1031,6 +1110,32 @@ mod tests {
     }
 
     #[test]
+    fn what_fails_before_the_build_leaves_the_games_note_of_its_sources() {
+        let (f, first, _) = two_releases("early");
+        std::fs::create_dir_all(f.root.join("settings")).unwrap();
+        let (game, note) = (f.root.join("sb4-game.exe"), f.root.join("sources.txt"));
+        std::fs::write(&game, "old game").unwrap();
+        std::fs::write(&note, "of the old game").unwrap();
+        // The new version has a file that is the player's own here, which git does not write over.
+        std::fs::write(f.work.join("new.txt"), "new\n").unwrap();
+        git_in(&f.work, &["add", "new.txt"]);
+        git_in(&f.work, &["commit", "--quiet", "-m", "third"]);
+        f.tag("v1.2.0", "Third");
+        f.push();
+        std::fs::write(f.clone.join("new.txt"), "mine\n").unwrap();
+        let mut plan = plan(&f, fake_build(&f.root, "bad", 3, None), vec![game.clone()]);
+        plan.game = game.clone();
+        run_update(&plan, &mut |_| {}).unwrap_err();
+        assert_eq!((head(&f), std::fs::read_to_string(&game).unwrap()), (first.clone(), "old game".to_string()));
+        assert_eq!(std::fs::read_to_string(&note).unwrap(), "of the old game", "nothing was built");
+        // Once the build has begun, it may be of the new one.
+        std::fs::remove_file(f.clone.join("new.txt")).unwrap();
+        run_update(&plan, &mut |_| {}).unwrap_err();
+        assert_eq!((head(&f), std::fs::read_to_string(&game).unwrap()), (first, "old game".to_string()));
+        assert!(!note.exists());
+    }
+
+    #[test]
     fn a_build_that_cannot_start_goes_back_too() {
         let (f, first, _) = two_releases("nostart");
         std::fs::create_dir_all(f.root.join("settings")).unwrap();
@@ -1147,7 +1252,7 @@ mod tests {
         // aside and a new half-made one, the state saved, no lock held.
         git_in(&f.clone, &["fetch", "--quiet", "--tags"]);
         git_in(&f.clone, &["merge", "--quiet", "--ff-only", &second]);
-        let saved = Saved { from: first.clone(), to: second.clone(), tag: "v1.1.0".into(), asides: None };
+        let saved = Saved { from: first.clone(), to: second.clone(), tag: "v1.1.0".into(), built: true, asides: None };
         saved.write(&plan.files.state);
         std::fs::rename(&program, f.root.join("sb4-launcher.exe.old")).unwrap();
         std::fs::write(&program, "half made").unwrap();
@@ -1198,10 +1303,61 @@ mod tests {
         std::fs::write(&program, "new program").unwrap();
         let build = fake_build(&f.root, "bad", 3, Some(&program));
         let mut plan = plan(&f, build, vec![program.clone()]);
-        plan.resume = Some(Saved { from: first.clone(), to: second, tag: "v1.1.0".into(), asides: Some(vec![Aside { original: program.clone(), aside }]) });
+        plan.resume = Some(Saved { from: first.clone(), to: second, tag: "v1.1.0".into(), built: true, asides: Some(vec![Aside { original: program.clone(), aside }]) });
         assert_eq!(run_update(&plan, &mut |_| {}).unwrap_err().back, Back::Done);
         assert_eq!(head(&f), first);
         assert_eq!(std::fs::read_to_string(&program).unwrap(), "old program");
+    }
+
+    #[test]
+    fn a_broken_off_update_is_gone_on_with_though_it_was_not_asked_for_as_that() {
+        let (f, first, second) = two_releases("resume-unasked");
+        std::fs::create_dir_all(f.root.join("settings")).unwrap();
+        let game = f.root.join("sb4-game.exe");
+        git_in(&f.clone, &["fetch", "--quiet", "--tags"]);
+        git_in(&f.clone, &["merge", "--quiet", "--ff-only", &second]);
+        let aside = f.root.join("sb4-game.exe.old");
+        std::fs::write(&aside, "old game").unwrap();
+        std::fs::write(&game, "new game").unwrap();
+        std::fs::write(f.root.join("sources.txt"), "of the new game").unwrap();
+        let mut plan = plan(&f, fake_build(&f.root, "bad", 3, None), vec![game.clone()]);
+        plan.game = game.clone();
+        plan.in_use = |_| false;
+        let saved = Saved { from: first.clone(), to: second.clone(), tag: "v1.1.0".into(), built: true, asides: Some(vec![Aside { original: game.clone(), aside }]) };
+        saved.write(&plan.files.state);
+        // Refused (a file changed by hand): what was broken off stays on record.
+        std::fs::write(f.clone.join("file.txt"), "by hand").unwrap();
+        assert!(matches!(run_update(&plan, &mut |_| {}).unwrap_err().error, UpdateError::Refused(_)));
+        assert_eq!(interrupted(&plan.files), Some(saved));
+        git_in(&f.clone, &["checkout", "--quiet", "--", "file.txt"]);
+        // Asked for as an update of a copy whose source is the newest: it is built all the same, and
+        // what does not work goes back to where the first one began, with the game from then.
+        assert_eq!(run_update(&plan, &mut |_| {}).unwrap_err().back, Back::Done);
+        assert_eq!(head(&f), first);
+        assert_eq!(std::fs::read_to_string(&game).unwrap(), "old game");
+        assert!(!f.root.join("sources.txt").exists(), "the note was of the new game");
+    }
+
+    #[test]
+    fn what_was_broken_off_is_kept_in_the_copy_it_is_of() {
+        let root = std::env::temp_dir().join(format!("sb4-updates-note-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let settings = root.join("settings").join("settings.toml");
+        std::fs::create_dir_all(root.join("settings")).unwrap();
+        let (one, two) = (root.join("one"), root.join("two"));
+        let program = one.join("target").join("release").join("a.exe");
+        let saved = Saved { from: "a".into(), to: "b".into(), tag: String::new(), built: true, asides: Some(vec![Aside { aside: program.with_extension("exe.old"), original: program }]) };
+        // Kept beside the settings by an earlier launcher: the other copy leaves it alone, and the
+        // one whose programs it names takes it.
+        let shared = Files::beside(&settings);
+        saved.write(&shared.state);
+        assert_eq!(interrupted(&Files::of(&settings, &two)), None);
+        assert!(shared.state.exists());
+        assert_eq!(interrupted(&Files::of(&settings, &one)), Some(saved.clone()));
+        assert!(!shared.state.exists());
+        assert_eq!(interrupted(&Files::of(&settings, &one)), Some(saved));
+        assert_eq!(interrupted(&Files::of(&settings, &two)), None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1216,7 +1372,7 @@ mod tests {
         std::fs::write(release.join("sb4-launcher.exe.old"), "old program").unwrap();
         std::fs::write(&program, "new program").unwrap();
         let mut plan = plan(&f, fake_build(&f.root, "bad", 3, Some(&program)), vec![program.clone()]);
-        plan.resume = Some(Saved { from: first.clone(), to: second, tag: "v1.1.0".into(), asides: None });
+        plan.resume = Some(Saved { from: first.clone(), to: second, tag: "v1.1.0".into(), built: true, asides: None });
         assert_eq!(run_update(&plan, &mut |_| {}).unwrap_err().back, Back::Done);
         assert_eq!(std::fs::read_to_string(&program).unwrap(), "old program");
     }
@@ -1268,7 +1424,8 @@ mod tests {
         run_update(&plan, &mut |_| {}).unwrap();
         starts.join().unwrap();
         let log = std::fs::read_to_string(&plan.files.log).unwrap();
-        assert_eq!(log.matches("moved aside").count(), 1, "{log}");
+        // (Once before the build, as always, and again when it started from the copy left there.)
+        assert_eq!(log.matches("moved aside").count(), 2, "{log}");
         assert_eq!(std::fs::read_to_string(&program).unwrap(), "old game", "and a copy stays in its place");
     }
 
@@ -1346,7 +1503,7 @@ mod tests {
         assert!(release.join("a.exe.old").exists());
         drop(lock);
         // Broken off: the old one is kept as a way back.
-        Saved { from: "a".into(), to: "b".into(), tag: String::new(), asides: None }.write(&files.state);
+        Saved { from: "a".into(), to: "b".into(), tag: String::new(), built: true, asides: None }.write(&files.state);
         settle_at_start(&root, &files);
         assert!(release.join("a.exe.old").exists());
         // Finished (no state): it goes.

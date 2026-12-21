@@ -577,6 +577,26 @@ fn an_install_can_be_cancelled_and_leaves_nothing_behind() {
 }
 
 #[test]
+fn an_install_under_way_is_asked_about_before_the_launcher_closes() {
+    let mut h = Harness::new("mods-gamebanana-close");
+    assert!(h.state.may_quit() && !h.state.mods.busy());
+    assert!(h.state.pretend_mods("installing:104"));
+    assert!(h.state.mods.busy());
+    assert!(!h.state.may_quit());
+    // The question stays up for as long as the install goes on.
+    h.frame(vec![]);
+    h.frame(vec![]);
+    assert!(h.state.updates.ask_quit);
+    h.click(Id::new("update_quit_keep"));
+    assert!(!h.state.updates.ask_quit && !h.state.want_quit && h.state.mods.busy());
+    // It ends while the question is up: there is nothing to ask about.
+    assert!(!h.state.may_quit());
+    h.state.stop_pretending_for_tests();
+    h.frame(vec![]);
+    assert!(!h.state.updates.ask_quit && h.state.may_quit());
+}
+
+#[test]
 fn a_mod_installed_from_gamebanana_is_uninstalled_from_its_page_and_its_row() {
     let mut h = Harness::new("mods-gamebanana-uninstall");
     h.state.mods.source = source();

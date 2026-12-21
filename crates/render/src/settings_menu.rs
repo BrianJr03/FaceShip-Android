@@ -675,8 +675,9 @@ impl SettingsMenu {
         } else {
             self.chord = None;
         }
-        // A gamepad's View, bound to nothing: open or close at once, once per press.
-        if nav.menu && !self.menu_held {
+        // A gamepad's View, bound to nothing: open or close at once, once per press. (Not while a
+        // binding waits for a press: it is what is being bound.)
+        if nav.menu && !self.menu_held && self.screen.capture.is_none() {
             self.toggle(world.current);
         }
         self.menu_held = nav.menu;
@@ -1604,6 +1605,20 @@ mod tests {
         menu.update(Nav::default(), at, &World { pad: Some(pad), ..world(&current) });
         assert!(menu.screen.capture.is_none());
         assert_eq!(menu.settings.input.gamepad.get(action), Some(GamepadBind::Button(PadButton::North)));
+        // View, bound to nothing, opens and closes the menu; at a prompt it is what is bound.
+        at += Duration::from_millis(20);
+        press(&mut menu, Nav::default(), &mut at, &current);
+        press(&mut menu, ACCEPT, &mut at, &current);
+        assert!(menu.screen.capture.is_some());
+        let mut pad = sb4_input::Pad::default();
+        pad.set_button(PadButton::Select, true);
+        let view = Nav { menu: true, ..Nav::default() };
+        menu.update(view, at, &World { pad: Some(pad), ..world(&current) });
+        assert!(menu.is_open() && menu.screen.capture.is_none());
+        assert_eq!(menu.settings.input.gamepad.get(action), Some(GamepadBind::Button(PadButton::Select)));
+        at += Duration::from_millis(20);
+        menu.update(view, at, &World { pad: Some(pad), ..world(&current) });
+        assert!(menu.is_open(), "still held after the prompt took it: not a press of its own");
         // Closing the menu ends a prompt.
         at += Duration::from_millis(20);
         press(&mut menu, Nav::default(), &mut at, &current);

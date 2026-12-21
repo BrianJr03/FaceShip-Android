@@ -425,6 +425,8 @@ struct Menu {
     /// When the file is next written, if there is something to write; and whether the last
     /// try failed (it is tried again, and said once).
     next_save: Instant,
+    /// When the first of the changes not yet written was made.
+    unsaved_since: Option<Instant>,
     save_failed: bool,
     /// Development aid, `SB4_MENU_KEYS`: presses to make, each so long after the menu first
     /// opened; and when that was.
@@ -495,9 +497,11 @@ fn tone_settings(d: &sb4_settings::DisplaySettings) -> (u32, u32, u32, u32, u32,
 
 /// How often the settings menu reads the controls.
 const MENU_POLL: Duration = Duration::from_millis(5);
-/// Changes made in the menu are written to the settings file at most this often while they
-/// keep coming, and when the menu closes.
-const MENU_SAVE: Duration = Duration::from_millis(100);
+/// Changes made in the menu are written to the settings file when none has come for this long,
+/// and when the menu closes.
+const MENU_SAVE_AFTER: Duration = Duration::from_millis(300);
+/// The longest a change waits to be written while others keep coming.
+const MENU_SAVE_AT_LAST: Duration = Duration::from_secs(2);
 /// A write that failed (the launcher was writing the file just then) is tried again after this.
 const MENU_SAVE_AGAIN: Duration = Duration::from_secs(1);
 /// How often the menu asks how the sound is doing while it is open.
@@ -565,6 +569,7 @@ impl Menu {
             dump_steps: options.settings.dump.as_ref().map(|d| d.steps.clone()).unwrap_or_default(),
             unsaved: None,
             next_save: now,
+            unsaved_since: None,
             save_failed: false,
             script: std::env::var("SB4_MENU_KEYS").map(|text| Script::new(&text)).unwrap_or_default(),
             script_said: None,
@@ -666,7 +671,7 @@ impl Menu {
             match (held.still, self.still_since.take()) {
                 (true, since) => {
                     self.still_since = since.or_else(|| Some(Instant::now()));
-                    eprintln!("[hold] the game holds still ({})", if self.hold.menu { "the settings menu is open" } else { "its window is in the background" });
+                    eprintln!("[hold] the game holds still ({})", if self.hold.suspended { "it is off the screen" } else if self.hold.menu { "the settings menu is open" } else { "its window is in the background" });
                 }
                 (false, Some(since)) => eprintln!("[hold] the game goes on after {:.2} s", since.elapsed().as_secs_f64()),
                 (false, None) => {}
@@ -675,6 +680,17 @@ impl Menu {
                 eprintln!("[hold] the game's sound is {}", if held.hushed { "off while its window is in the background" } else { "on" });
             }
         }
+    }
+
+    /// Android: the app left the screen (`suspended`), and the game holds still, or it is back.
+    #[cfg(target_os = "android")]
+    fn suspend(&mut self, suspended: bool) {
+        self.hold.suspended = suspended;
+        if suspended {
+            // (A save being finished let the game go on, menu or not: it is asked again.)
+            self.hold.forget();
+        }
+        self.settle(true);
     }
 
     /// A window opened only for the HDR calibration has nothing left to show: it closes.
@@ -755,6 +771,11 @@ impl Menu {
                     let from = self.unsaved.take().map_or(*before, |(first, _)| first);
                     self.settings = *after;
                     self.unsaved = Some((from, self.settings.clone()));
+                    // Once they have stopped, or every so often in a long row of them: the write
+                    // waits for the disk, on the thread that draws, and a slider held in the
+                    // headset would lose a picture to each.
+                    let since = *self.unsaved_since.get_or_insert(now);
+                    self.next_save = self.next_save.max((now + MENU_SAVE_AFTER).min(since + MENU_SAVE_AT_LAST));
                 }
                 Effect::Recenter => {
                     if let Some(vr) = vr.as_deref_mut() {
@@ -917,7 +938,7 @@ impl Menu {
     /// again a little later.
     fn save(&mut self, vr: Option<&mut Vr>) {
         let Some((before, after)) = self.unsaved.take() else { return };
-        self.next_save = Instant::now() + MENU_SAVE;
+        self.unsaved_since = None;
         let Some(file) = &self.file else { return };
         let written = match Settings::load_from(file) {
             Ok(settings) => Ok(settings),
@@ -1055,6 +1076,8 @@ struct Pace {
     /// and the blocks of the picture shown before the one being drawn.
     shown_at: Option<f32>,
     shown_frame: Option<Arc<Frame>>,
+    /// How the camera moved up to `shown_frame`, drawn as it came (see [`camera_before`]).
+    came_camera: Option<Motion>,
     /// `shown_frame` came whole and was drawn as it came: it is the one drawn again under the
     /// settings menu, `whole` being empty then (see [`App::draw_again`]).
     shown_whole: bool,
@@ -1078,9 +1101,12 @@ struct Pace {
 }
 
 /// How the camera moved between the two game frames `pairing` is of, which carries over to the next
-/// for things with no partner there.
+/// for things with no partner there, and tells a camera that goes on as it went from a cut. (That
+/// of a cut too: a flight that starts at full speed looks like one, and without its movement every
+/// frame of it did, drawn with none between and its upscaler started over. What a true cut makes
+/// of it, no small movement after it goes on from.)
 fn camera_before(pairing: &Option<Pairing>) -> Option<Motion> {
-    pairing.as_ref().filter(|p| !p.cut).and_then(|p| p.camera)
+    pairing.as_ref().and_then(|p| p.camera)
 }
 
 /// The draws' register blocks of `current` as the game made them.
@@ -1135,6 +1161,7 @@ impl Pace {
             whole: None,
             shown_at: None,
             shown_frame: None,
+            came_camera: None,
             shown_whole: false,
             motion_blocks: Vec::new(),
             behind: false,
@@ -1270,7 +1297,12 @@ impl Pace {
     /// A frame of the game is there to draw again: the one being blended towards, or the last
     /// drawn as it came (kept as `whole`, or, with an upscaler, as `shown_frame`).
     fn has_picture(&self) -> bool {
-        self.current.is_some() || self.whole.is_some() || (self.shown_whole && self.shown_frame.is_some())
+        self.latest().is_some()
+    }
+
+    /// The frame of the game there to draw again (see [`Pace::has_picture`]).
+    fn latest(&self) -> Option<&Arc<Frame>> {
+        self.current.as_ref().or(self.whole.as_ref()).or(self.shown_frame.as_ref().filter(|_| self.shown_whole))
     }
 
     /// When to start drawing towards `frame`, which came at `received`: as long before the
@@ -1380,10 +1412,33 @@ const PROBE_SETTLE: u32 = 20;
 /// the game back to 36 frames a second while each try lasted).
 const PROBE_MOST: f64 = 2.5;
 
+/// Android: `SB4_PACE_PROBES=1` turns [`Pace::probes`] on, `0` off, to compare runs on a device
+/// without rebuilding (the app passes it as `--android-env SB4_PACE_PROBES=1`).
+const PACE_PROBES_ENV: &str = "SB4_PACE_PROBES";
+
+/// Whether frames between are probed for (see [`PROBE_SETTLE`]): on a Mac and on Linux; on
+/// Android only where `switch` (from [`PACE_PROBES_ENV`]) says so, off until measured there.
+fn pace_probes(switch: Option<&str>) -> bool {
+    if cfg!(target_os = "android") { probes_switch(switch).unwrap_or(false) } else { cfg!(any(target_os = "macos", target_os = "linux")) }
+}
+
+/// What [`PACE_PROBES_ENV`] says: on, off, or nothing it knows.
+fn probes_switch(switch: Option<&str>) -> Option<bool> {
+    match switch?.trim().to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" | "yes" => Some(true),
+        "0" | "off" | "false" | "no" => Some(false),
+        _ => None,
+    }
+}
+
 /// The window's messages are looked at, input first, at least this often: game frames that come
 /// as fast as they are drawn would otherwise keep it from them (and Windows, after five seconds,
 /// takes the game for hung and closes it), and from the settings menu's steps between them.
 const MESSAGES_EVERY: Duration = Duration::from_millis(50);
+/// In VR the headset has its frame at least this often: fast-forwarded, a card that cannot draw the
+/// game's frames as fast as they come always has another waiting, and the headset stood still for as
+/// long as that went on, with the stick that ends it unread.
+const VR_MESSAGES_EVERY: Duration = Duration::from_millis(8);
 
 /// Game frames start this share of the latest ones later than they came (see
 /// [`Pace::start_time`]), counting this many.
@@ -1435,6 +1490,7 @@ fn shutdown(code: i32) -> ! {
         if let Some(host) = HOST.get() {
             host.before_exit();
         }
+        sb4_input::steam::give_back();
         std::process::exit(code);
     }
     sb4_perf::closing("the window is closing");
@@ -1471,7 +1527,11 @@ fn shutdown(code: i32) -> ! {
         app => {
             // With it goes the end the game sends its frames to, so the game does not wait for a
             // frame to be taken while it finishes what must not be cut off. (Where drawing
-            // failed, the app is in use further up and stays.)
+            // failed, the app is in use further up and stays.) Its window is gone from the screen
+            // at once here too: pipelines half made are waited for.
+            if let Some(app) = &app {
+                app.platform.hide();
+            }
             drop(app);
             sb4_perf::closing("the renderer is let go");
             if let Some(host) = host {
@@ -1480,6 +1540,11 @@ fn shutdown(code: i32) -> ! {
         }
     }
     sb4_perf::closing("the save is whole on disk");
+    // (Started again, the game goes on with Steam's controls as they are.)
+    if restart {
+        sb4_input::steam::leave_alone();
+    }
+    sb4_input::steam::give_back();
     let code = host.filter(|_| restart).map_or(code, |host| host.restart());
     // Everything is on disk, so the libraries are not told that the program ends (the graphics
     // driver's took a tenth of a second): the process is over at once.
@@ -1585,7 +1650,7 @@ impl App {
             // waiting for room, posted no other, and nothing drew them; the game stood still
             // for good, its frames waiting (seen at a level's start with path tracing and the
             // driver's shader cache cold, a pipeline taking half a second).
-            if began.elapsed() >= MESSAGES_EVERY {
+            if began.elapsed() >= if self.in_vr { VR_MESSAGES_EVERY } else { MESSAGES_EVERY } {
                 if waiting() > 0 {
                     wake(Wake::Frames);
                 }
@@ -1616,9 +1681,13 @@ impl App {
             let as_it_comes = (!pace.interpolate || pace.behind) && !self.in_vr;
             let blending = pace.interpolate && pace.current.is_some();
             if (blending || as_it_comes) && !pace.fast && !pace.split && !modal && !minimised && shows(&frame) && start > Instant::now() {
+                let for_motion = self.renderer.wants_motion();
                 let pace = &mut self.pace;
                 if let Some(current) = &pace.current {
                     pace.pairer.ask(current, &frame, camera_before(&pace.pairing));
+                } else if for_motion && let Some(shown) = &pace.shown_frame {
+                    // (Drawn as it comes, it is matched with the one shown before it.)
+                    pace.pairer.ask(shown, &frame, pace.came_camera);
                 }
                 pace.held = Some((frame, start, received));
                 break;
@@ -1734,11 +1803,19 @@ impl App {
         self.pace.next_show.checked_duration_since(Instant::now()).filter(|wait| !wait.is_zero())
     }
 
+    /// Nothing of the window shows, or something does again: the last picture is then drawn anew,
+    /// as a game held still draws no other.
+    #[cfg(target_os = "macos")]
+    fn see(&mut self, unseen: bool) {
+        self.renderer.set_unseen(unseen);
+        self.menu.stale |= !unseen;
+    }
+
     /// Draws the game frame being shown, as far towards it from the one before as the time
     /// says, and shows it if `show`; if not, it is drawn as it is (only so that it is drawn).
     fn draw_current(&mut self, show: bool) {
         // The picture shows the moment it can be begun, not the one it began to wait at.
-        if show {
+        if show && self.pace.current.is_some() {
             self.renderer.wait_for_place();
         }
         self.draw_current_at(show, Instant::now());
@@ -1912,7 +1989,9 @@ impl App {
         let moving = show && shows(&frame) && self.renderer.wants_motion();
         if moving {
             let pace = &mut self.pace;
-            let pairing = pace.shown_frame.as_ref().map(|before| Pairing::new(before, &frame, None));
+            let camera = pace.came_camera.take();
+            let pairing = pace.shown_frame.as_ref().map(|before| pace.pairer.take(before, &frame).unwrap_or_else(|| Pairing::new(before, &frame, camera.as_ref())));
+            pace.came_camera = camera_before(&pairing);
             let result = match (pace.shown_frame.as_ref(), pairing.as_ref()) {
                 (Some(before), Some(pairing)) => {
                     let mut between = Between { pairing, before, current: &frame, t: None, shown: None };
@@ -2069,19 +2148,25 @@ impl App {
             }
             sb4_xr::Status::Running { .. } => {}
         }
-        vr.follow_settings(&mut self.renderer);
+        // (Not while a change made here is still to be written: the file has it as it was.)
+        if self.menu.unsaved.is_none() {
+            vr.follow_settings(&mut self.renderer);
+        }
         vr.see_world_map(sb4_input::vr_world_map());
         // (What the headset shows goes to black before it is changed for another view, and comes
         // back once there is a picture of that.)
-        let ready = if vr.immersive { self.pace.current.is_some() } else { vr.room.settled() && self.pace.has_picture() };
-        vr.fade_on(&mut self.renderer, ready, self.pace.current.as_ref().map_or(0, |f| f.number));
+        let ready = self.pace.has_picture() && (vr.immersive || vr.room.settled());
+        vr.fade_on(&mut self.renderer, ready, self.pace.latest().map_or(0, |f| f.number));
         self.renderer.third_person_window = sb4_input::vr_third_person();
         let frame = vr.session.wait()?;
         // Game frames that came while waiting.
         self.draw_pending();
         if !frame.draw {
+            // (The headset taken off, say: the game is held in the background if the player asked.)
             sb4_input::vr(None);
             self.menu.vr_fast_forward = false;
+            let picture = self.pace.has_picture();
+            self.menu.settle(picture);
             vr.session.end(&frame, None, None)?;
             return Ok(VrStep::Drew);
         }
@@ -2093,16 +2178,20 @@ impl App {
         // Full dive: the game's camera turns with the head (so Mario moves the way the head faces),
         // and the pointer meets the panel as the head was when the picture was made.
         vr.see_head(views.as_ref());
-        let head = self.pace.current.as_ref().and_then(|f| f.vr_head).filter(|_| vr.dive);
+        // (The game's frame the eyes see: the one drawn towards, or, with no pictures drawn between
+        // the game's frames or while it is fast-forwarded, the last that came.)
+        let head = self.pace.latest().and_then(|f| f.vr_head).filter(|_| vr.dive);
         let panel = vr.pointer_screen();
         // (The settings menu, while open, is on the panel straight ahead of the seat.)
         let menu_open = self.menu.menu.is_open();
         let pointed = panel;
-        vr.session.set_pointer_turn(head.filter(|_| !menu_open));
+        // (In full dive the interface's panel is ahead of the head, wherever that is.)
+        let from = views.as_ref().filter(|_| vr.dive && !menu_open).map_or([0.0; 3], crate::vr::between_eyes);
+        vr.session.set_pointer_from(from, head.filter(|_| !menu_open));
         let mut reading = vr.session.controls(&frame, &pointed, sb4_input::rumbling());
         // While the game's pointer aims at the world, the right hand points through the game's
         // camera, and the first player's cursor is drawn where it points (not in the window).
-        let lens = self.pace.current.as_ref().and_then(|current| crate::renderer::world_lens(current));
+        let lens = self.pace.latest().and_then(|frame| crate::renderer::world_lens(frame));
         let aiming = vr.immersive && !menu_open && sb4_input::vr_aiming();
         self.renderer.cursor_in_world = aiming && lens.is_some();
         let mut cursor_at = None;
@@ -2132,7 +2221,7 @@ impl App {
         // (A cut of the game's camera, the camera passing to or from Mario's own, the headset
         // having the game back: covered by the picture coming back from black.)
         let cut = self.pace.pairing.as_ref().is_some_and(|p| p.cut);
-        vr.see_frame(self.pace.current.as_ref().map_or(0, |f| f.number), cut, head.is_some(), status == sb4_xr::Status::Running { focused: true });
+        vr.see_frame(self.pace.latest().map_or(0, |f| f.number), cut, head.is_some(), status == sb4_xr::Status::Running { focused: true });
         let fade = vr.fade();
         self.menu.step(&mut self.renderer, Some(vr), reading.nav, &mut self.pace);
         // The game's picture, as far towards the next game frame as when this one is seen.
@@ -2162,8 +2251,8 @@ impl App {
                 // The immersive view: the game's own frame, seen from this eye.
                 if vr.immersive {
                     let screen_image = if eye == 0 && menu_open { screen_image } else { None };
-                    match self.pace.current.as_ref() {
-                        Some(current) => self.renderer.render_immersive_eye(current, eye, image, crate::vr::immersive_eye(view, vr.dive, crate::vr::between_eyes(views), &panel, head, lens, cursor_at, pointer_place, vr.units_per_metre), screen_image, Some((vignette, crate::vr::lens_middle(view))), fade)?,
+                    match self.pace.latest() {
+                        Some(latest) => self.renderer.render_immersive_eye(latest, eye, image, crate::vr::immersive_eye(view, vr.dive, crate::vr::between_eyes(views), &panel, head, lens, cursor_at, pointer_place, vr.units_per_metre), screen_image, Some((vignette, crate::vr::lens_middle(view))), fade)?,
                         None => both = false,
                     }
                     continue;
@@ -2420,7 +2509,7 @@ fn key_event(key: sb4_settings::Key, down: bool, repeat: bool) {
     sb4_input::key(key, down);
     // F2 opens and closes the settings menu (not when it repeats).
     if down && !repeat && key == sb4_settings::Key::F2 {
-        with_app(|app| app.menu.toggle(app.vr.as_mut(), &app.renderer));
+        toggle_menu();
     }
     // F3 steps the performance overlay through off, on and dev (not when it repeats).
     if down && !repeat && key == sb4_settings::Key::F3 {
@@ -2432,19 +2521,40 @@ fn key_event(key: sb4_settings::Key, down: bool, repeat: bool) {
     }
 }
 
+/// Opens the settings menu, or closes it.
+fn toggle_menu() {
+    with_app(|app| app.menu.toggle(app.vr.as_mut(), &app.renderer));
+}
+
 /// A mouse button went down or up with the cursor at `at`, in pixels of the client area, which
 /// is `client` pixels across and high. Returns whether any button is still held, for the back end
 /// to keep receiving the mouse (the release may happen outside the window) while one is.
 fn mouse_button(button: sb4_settings::MouseButton, down: bool, at: (i32, i32), client: (u32, u32)) -> bool {
-    use sb4_settings::MouseButton;
     sb4_input::mouse_button(button, down);
-    let bit = 1u8 << MouseButton::ALL.iter().position(|&b| b == button).unwrap_or(0);
+    let bit = mouse_bit(button);
     let held = MOUSE_HELD.with(|m| {
         let v = if down { m.get() | bit } else { m.get() & !bit };
         m.set(v);
         v
     });
-    // In the settings menu a right click clears a binding.
+    menu_button(button, down, at, client);
+    held != 0
+}
+
+/// A mouse button's place in [`MOUSE_HELD`].
+fn mouse_bit(button: sb4_settings::MouseButton) -> u8 {
+    1 << sb4_settings::MouseButton::ALL.iter().position(|&b| b == button).unwrap_or(0)
+}
+
+/// Whether [`mouse_button`] was told that this one went down, and not yet that it went up.
+#[cfg(target_os = "android")]
+fn mouse_held(button: sb4_settings::MouseButton) -> bool {
+    MOUSE_HELD.with(|m| m.get()) & mouse_bit(button) != 0
+}
+
+/// The settings menu's share of [`mouse_button`]: in it a right click clears a binding.
+fn menu_button(button: sb4_settings::MouseButton, down: bool, at: (i32, i32), client: (u32, u32)) {
+    use sb4_settings::MouseButton;
     let menu = match button {
         MouseButton::Left => Some(egui::PointerButton::Primary),
         MouseButton::Right => Some(egui::PointerButton::Secondary),
@@ -2453,7 +2563,6 @@ fn mouse_button(button: sb4_settings::MouseButton, down: bool, at: (i32, i32), c
     if let Some(button) = menu {
         menu_pointer(Pointer::Button { at: page_point(client, at.0, at.1), button, down });
     }
-    held != 0
 }
 
 /// The cursor moved to `at`, in pixels of the client area, which is `client` pixels across and high.
@@ -2631,7 +2740,16 @@ fn finish_create(
     // With frame generation the swapchain makes the pictures between the game's: not
     // FaceShip's own interpolation too.
     let mut pace = pace;
-    pace.probes = cfg!(any(target_os = "macos", target_os = "linux"));
+    pace.probes = pace_probes(std::env::var(PACE_PROBES_ENV).ok().as_deref());
+    #[cfg(target_os = "android")]
+    eprintln!(
+        "[render] pacing: {} Hz, cap {:?}, vsync {:?}, interpolation {}, probes {} ({PACE_PROBES_ENV})",
+        refresh_rate.map_or("unknown".to_string(), |hz| hz.to_string()),
+        settings.frame_cap,
+        settings.vsync,
+        pace.interpolate,
+        pace.probes,
+    );
     if renderer.generates_frames() {
         pace.left_to_generation = pace.interpolate;
         pace.interpolate = false;
@@ -2991,6 +3109,7 @@ mod tests {
         // Without an upscaler: kept as `whole`.
         pace.keep_drawn(Arc::default(), true, false);
         assert!(pace.has_picture() && pace.whole.is_some() && !pace.shown_whole);
+        assert!(pace.latest().is_some_and(|latest| Arc::ptr_eq(latest, pace.whole.as_ref().unwrap())));
         // With one: kept for the next frame's motion, and drawn again from there.
         pace.keep_drawn(Arc::default(), true, true);
         assert!(pace.has_picture() && pace.whole.is_none() && pace.shown_whole && pace.shown_frame.is_some());
@@ -3080,6 +3199,21 @@ mod tests {
         assert_eq!(PreviewStep::parse("inf,-5").turn_degrees, d.turn_degrees);
         assert_eq!(PreviewStep::parse("3e38,40,-3e38").turn_degrees, 3600.0);
         assert_eq!(PreviewStep::parse("3e38,40,-3e38").first_degrees, -3600.0);
+    }
+
+    #[test]
+    fn the_probes_switch_is_read_on_android_and_ignored_elsewhere() {
+        assert_eq!(probes_switch(Some("1")), Some(true));
+        assert_eq!(probes_switch(Some(" On ")), Some(true));
+        assert_eq!(probes_switch(Some("0")), Some(false));
+        assert_eq!(probes_switch(Some("off")), Some(false));
+        assert_eq!(probes_switch(Some("2")), None);
+        assert_eq!(probes_switch(None), None);
+        let desktop = cfg!(any(target_os = "macos", target_os = "linux"));
+        for switch in [None, Some("1"), Some("0"), Some("maybe")] {
+            let expected = if cfg!(target_os = "android") { switch == Some("1") } else { desktop };
+            assert_eq!(pace_probes(switch), expected, "{switch:?}");
+        }
     }
 
     /// On a Mac, frames between come back after the wait behind whatever a picture cost then (a

@@ -139,12 +139,12 @@ fn system_candidates(preferred: VrServer) -> Vec<Candidate> {
         }
         match available.iter().find(|m| server_of(m).is_some_and(|o| o.setting == s.setting) && m.is_file()) {
             Some(m) => push(list, m.clone(), s.name),
-            None => eprintln!("VR: {} runs, but its runtime is not among the system's", s.name),
+            None => say!("VR: {} runs, but its runtime is not among the system's", s.name),
         }
     };
     if let Some(s) = SERVERS.iter().find(|s| s.setting == preferred) {
         if !runs(s) {
-            eprintln!("VR: the chosen {} does not run: as Auto", s.name);
+            say!("VR: the chosen {} does not run: as Auto", s.name);
         }
         add_server(&mut list, s);
     }
@@ -230,13 +230,13 @@ fn system_candidates(preferred: VrServer) -> Vec<Candidate> {
     if let Some(s) = SERVERS.iter().find(|s| s.setting == preferred)
         && !running.iter().any(|(at, _)| *at == s.setting)
     {
-        eprintln!("VR: the chosen {} does not run: as Auto", s.name);
+        say!("VR: the chosen {} does not run: as Auto", s.name);
     }
     for s in in_order(&SERVERS, preferred) {
         let Some(&(_, pid)) = running.iter().find(|(at, _)| *at == s.setting) else { continue };
         match server_manifest(pid, s) {
             Some(m) => push(&mut list, m, s.name),
-            None => eprintln!("VR: {} runs, but its runtime's manifest was not found", s.name),
+            None => say!("VR: {} runs, but its runtime's manifest was not found", s.name),
         }
     }
     if let Some(m) = active_runtime() {
@@ -284,7 +284,9 @@ fn server_manifest(pid: u32, s: &Server) -> Option<PathBuf> {
         return at.is_file().then_some(at);
     }
     let mut manifests: Vec<PathBuf> = std::fs::read_dir(&at).ok()?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json")).collect();
-    manifests.sort();
+    // (The server's own by its name: two installed in one place have theirs side by side.)
+    let of = s.name.to_lowercase();
+    manifests.sort_by_key(|m| (!m.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase().contains(&of)), m.clone()));
     manifests.into_iter().next()
 }
 
@@ -299,12 +301,15 @@ fn server_folder(exe: &Path, up: usize) -> Option<&Path> {
 }
 
 /// Where the library a manifest names is: as given if absolute, beside the manifest if it has
-/// folders, or found the way the system finds libraries if it is a bare name.
+/// folders, or found the way the system finds libraries if it is a bare name. (Beside the manifest
+/// itself: the active runtime's is often a link to it.)
 fn library_location(manifest: &Path, library: &str) -> PathBuf {
     let path = Path::new(library);
     if path.is_absolute() || path.components().count() <= 1 {
         return path.to_path_buf();
     }
+    #[cfg(not(windows))]
+    let manifest = &std::fs::canonicalize(manifest).unwrap_or_else(|_| manifest.to_path_buf());
     manifest.parent().map_or_else(|| path.to_path_buf(), |dir| dir.join(path))
 }
 

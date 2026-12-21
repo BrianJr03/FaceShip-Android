@@ -67,10 +67,13 @@ pub fn command(program: impl AsRef<OsStr>) -> std::process::Command {
 
 /// Runs a program in `dir`, with its output going where this program's does, failing with
 /// `what` if it does not succeed.
-pub fn run_step(what: &str, dir: &Path, program: &str, args: &[&OsStr]) -> AnyResult<()> {
+pub fn run_step(what: &str, dir: &Path, program: &str, args: &[&OsStr], extra_env: &[(&str, String)]) -> AnyResult<()> {
     let mut command = command(program);
-    command.args(args).current_dir(dir);
+    command.args(args).current_dir(dir).env_remove("CARGO_BUILD_TARGET");
     for (name, value) in child_env(dir, program) {
+        command.env(name, value);
+    }
+    for (name, value) in extra_env {
         command.env(name, value);
     }
     let status = command.status().map_err(|e| format!("{what}: could not start {program}: {e}"))?;
@@ -79,11 +82,13 @@ pub fn run_step(what: &str, dir: &Path, program: &str, args: &[&OsStr]) -> AnyRe
 
 /// What a build's programs are started with beyond what they inherit: the short build folder
 /// for a checkout in a deep folder, cargo's own folder on the path where cargo is not found on
-/// it, and on Windows rustup's toolchain for Microsoft's tools where the Rust found builds for
-/// the GNU one (see [`GnuRust`]).
-fn child_env(dir: &Path, program: &str) -> Vec<(OsString, OsString)> {
+/// it, on Windows rustup's toolchain for Microsoft's tools where the Rust found builds for the
+/// GNU one (see [`GnuRust`]), and the `target` folder of the workspace `dir` for what is built:
+/// a player's own Cargo settings may send it elsewhere, where nothing here looks for the programs.
+pub(crate) fn child_env(dir: &Path, program: &str) -> Vec<(OsString, OsString)> {
     let mut env = Vec::new();
     if program == "cargo" {
+        env.push(("CARGO_TARGET_DIR".into(), target_dir(dir).into()));
         if long_checkout(dir) && std::env::var_os("CARGO_BUILD_BUILD_DIR").is_none() {
             // Cargo's own files for a crate sit about 120 characters below the build folder, and
             // the linker cannot open paths past Windows' 260: from a deep checkout they go to a
@@ -99,6 +104,53 @@ fn child_env(dir: &Path, program: &str) -> Vec<(OsString, OsString)> {
         }
     }
     env
+}
+
+/// The folder Cargo builds the workspace `dir` in.
+fn target_dir(dir: &Path) -> PathBuf {
+    std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf()).join("target")
+}
+
+/// The program `name` of the workspace `dir`, and those of the same name in folders named for a
+/// target of this system's kind that are newer. (A folder of another system's is a build of that
+/// kind asked for by hand.)
+fn newer_elsewhere(dir: &Path, name: &str) -> (PathBuf, Vec<PathBuf>) {
+    let (target, file) = (target_dir(dir), format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    let made = |path: &Path| path.metadata().and_then(|m| m.modified()).ok();
+    let here = target.join("release").join(&file);
+    let system = if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS };
+    let folders = std::fs::read_dir(&target).into_iter().flatten().flatten().filter(|entry| {
+        let folder = entry.file_name().to_string_lossy().into_owned();
+        folder.starts_with(std::env::consts::ARCH) && folder.contains(system)
+    });
+    let newer = folders.map(|entry| entry.path().join("release").join(&file)).filter(|there| made(there) > made(&here)).collect();
+    (here, newer)
+}
+
+/// Before `name` of the workspace `dir` is built: one that an earlier build put elsewhere (see
+/// [`built_in_place`]) is dated long ago. Cargo then makes it again if that is still where it
+/// goes, and leaves it so if not: only the first is an error after the build.
+fn before_building(dir: &Path, name: &str) {
+    for there in newer_elsewhere(dir, name).1 {
+        let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        let _ = std::fs::File::options().write(true).open(there).and_then(|file| file.set_modified(long_ago));
+    }
+}
+
+/// Fails where Cargo built `name` of the workspace `dir`, but not where the programs are looked
+/// for: with a `build.target` of the player's own (in a `config.toml` of Cargo's) they go to a
+/// folder named for that target, and an old program would be taken for the new one.
+fn built_in_place(dir: &Path, name: &str) -> Result<(), String> {
+    let (here, elsewhere) = newer_elsewhere(dir, name);
+    match elsewhere.first() {
+        Some(there) => Err(format!(
+            "Cargo put the program in {}, not in {}: a `build.target` in your own Cargo settings (`config.toml` in the `.cargo` folder of your home folder, or of a folder above this one) sends it there. Take that line out, then build again",
+            there.display(),
+            here.display()
+        )),
+        None if !here.is_file() => Err(format!("Cargo built it, but there is no {}", here.display())),
+        None => Ok(()),
+    }
 }
 
 /// The path builds start Rust's programs with: cargo's own folder in front where it is needed
@@ -248,7 +300,7 @@ fn ensure_msvc_rust(root: &Path) -> AnyResult<()> {
 /// The path with cargo's own folder (`~/.cargo/bin`) in front, when cargo is not found on the path
 /// as it is but is there: a terminal opened before Rust was installed has no such entry.
 fn path_with_cargo() -> Option<OsString> {
-    let home = std::env::var_os("CARGO_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?).join(".cargo")))?;
+    let home = sb4_kits::mend::cargo_home()?;
     rustup_first(&home.join("bin"), &std::env::var_os("PATH").unwrap_or_default())
 }
 
@@ -320,7 +372,7 @@ fn ensure_rust(root: &Path) -> AnyResult<()> {
         return Ok(());
     }
     let oldest = oldest_rust_text();
-    let home = std::env::var_os("CARGO_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?).join(".cargo")));
+    let home = sb4_kits::mend::cargo_home();
     let cargo = find_on_path("cargo", std::env::var_os("PATH").as_deref()).or_else(|| find_on_path("cargo", home?.join("bin").as_os_str().into()));
     let rustup = cargo.and_then(|cargo| find_on_path("rustup", cargo.parent()?.as_os_str().into()));
     let Some(rustup) = rustup else {
@@ -428,13 +480,50 @@ impl Tail {
     }
 }
 
+/// A program of the build that failed.
+#[derive(Debug)]
+struct Failed {
+    /// What the player is told.
+    words: String,
+    /// The last of what it printed.
+    output: String,
+}
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.words)
+    }
+}
+
+impl Error for Failed {}
+
+impl From<String> for Failed {
+    fn from(words: String) -> Failed {
+        Failed { words, output: String::new() }
+    }
+}
+
+/// Runs a Cargo build as `run_tagged` does, with nothing else of the build running beside it, and
+/// once more where it failed on crates that are damaged on this drive (see [`sb4_kits::mend`]):
+/// `workspace` is the folder with its `Cargo.lock`.
+fn run_cargo(tag: &str, what: &str, dir: &Path, workspace: &Path, args: &[OsString], env: &[(&str, String)]) -> Result<(), Failed> {
+    let run = || run_tagged(tag, what, dir, "cargo", args, env);
+    run().or_else(|failed| if mend(workspace, &failed) { run() } else { Err(failed) })
+}
+
+/// Puts right the crates of `workspace` that are damaged, if its build failed on one.
+fn mend(workspace: &Path, failed: &Failed) -> bool {
+    sb4_kits::mend::mend(workspace, &failed.output, &mut |line| println!("{line}"))
+}
+
 /// Runs a program as `run_step` does, but with its output taken in line by line and printed
 /// with `tag` before each, so that programs run together stay readable; on failure the words
 /// of the build's own say what to do about it.
-fn run_tagged(tag: &str, what: &str, dir: &Path, program: &str, args: &[OsString], extra_env: &[(&str, String)]) -> Result<(), String> {
+fn run_tagged(tag: &str, what: &str, dir: &Path, program: &str, args: &[OsString], extra_env: &[(&str, String)]) -> Result<(), Failed> {
     use std::process::Stdio;
     let mut command = command(program);
     command.args(args).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    command.env_remove("CARGO_BUILD_TARGET");
     for (name, value) in child_env(dir, program) {
         command.env(name, value);
     }
@@ -472,7 +561,7 @@ fn run_tagged(tag: &str, what: &str, dir: &Path, program: &str, args: &[OsString
     let hint = explain_failure(&tail).map(|hint| format!(". {hint}")).unwrap_or_default();
     let cause = compiler_cause(&tail);
     let cause = if cause.is_empty() { String::new() } else { format!("\nWhat the compiler said:\n{}", cause.join("\n")) };
-    Err(format!("{what} failed ({status}){hint}{cause}"))
+    Err(Failed { words: format!("{what} failed ({status}){hint}{cause}"), output: tail })
 }
 
 /// The lines of a failed build's output that say what went wrong, as the compiler printed them
@@ -528,6 +617,11 @@ pub fn explain_failure(output: &str) -> Option<&'static str> {
         Some("The C++ build tools are missing: install the Visual Studio Build Tools with its \"Desktop development with C++\" part, then run `sb4 build` again")
     } else if has(&["failed to download", "failed to get", "Could not resolve host", "unable to update registry", "spurious network error", "failed to fetch"]) {
         Some("Cargo could not get its crates: check the network connection, then run `sb4 build` again (what was downloaded is kept)")
+    } else if has(&["unknown start of token: \\u{0}", "failed to unpack package"]) {
+        // (What `mend` could not put right.)
+        Some("A part of the build that Cargo fetched is damaged on this drive, as a PC that went off or crashed while it was written leaves it: delete the folder `registry` in the folder `.cargo` of your user folder, then run `sb4 build` again")
+    } else if has(&["found invalid metadata files for crate"]) {
+        Some("A file of an earlier build is damaged, as a PC that went off or crashed while it was written leaves it: delete the folders `target` and `game/target` in FaceShip's folder, then run `sb4 build` again")
     } else {
         None
     }
@@ -668,9 +762,34 @@ const REBUILD_GB: f64 = 1.0;
 const FSR_GB: f64 = 0.1;
 const XESS_GB: f64 = 0.1;
 const DLSS_GB: f64 = 0.8;
-/// What the HD texture pack adds: the pack, the models (276 MB) and, until it is built, the pack
-/// builder's own build folder (see `sb4_hd::manage::BUILDER_ROOM_GB`).
-const MODELS_GB: f64 = 0.28;
+/// What the HD texture pack adds: what is still to be made of it, the models that are not there
+/// and, until it is built, the pack builder's own build folder (see `sb4_hd::manage::takes`). A
+/// finished pack that this version's builder would make no differently adds nothing, and one that
+/// it only adds to (recipe 7's) little.
+fn pack_gb(root: &Path) -> f64 {
+    use sb4_hd::manage;
+    let there = manage::inspect(root);
+    match (&there.finished, &there.partial) {
+        (Some(finished), None) if finished.up_to_date() => 0.0,
+        (Some(finished), None) if finished.recipe == Some(manage::PACK_RECIPE - 1) => manage::takes(root, &there).room_gb - manage::PACK_ROOM_GB + PAINTED_GB,
+        _ => manage::takes(root, &there).room_gb,
+    }
+}
+
+/// What recipe 8 adds to a pack of recipe 7, with a margin: the copies of the painted mip levels.
+const PAINTED_GB: f64 = 0.3;
+
+/// Whether the drive has room for this build, but not for its HD texture pack too: the pack is
+/// left as it is then, and the programs are built.
+fn no_room_for_pack(root: &Path, wanted: &Wanted) -> Option<String> {
+    if !wanted.hd {
+        return None;
+    }
+    let (needed, without) = (needed_gb(root, wanted), needed_gb(root, &Wanted { hd: false, ..*wanted }));
+    let free = free_space_gb(root)?;
+    (free < needed && free >= without)
+        .then(|| format!("there is not enough room on the drive for the HD texture pack: {free:.1} GB free, and this build needs about {needed:.1} GB with it"))
+}
 
 /// What the drive must have free for this build: only what is not on it yet, so that a build that
 /// changes little is not refused for room that it does not use.
@@ -680,8 +799,7 @@ pub fn needed_gb(root: &Path, wanted: &Wanted) -> f64 {
         && root.join("game").join("target").join("release").join(format!("sb4-game{suffix}")).is_file();
     let kits = root.join("hd").join("kits");
     let missing = |wanted: bool, id: &str, gb: f64| if wanted && !kits.join(id).is_dir() { gb } else { 0.0 };
-    let builder = if sb4_hd::manage::builder_in_checkout(root).is_file() { 0.0 } else { sb4_hd::manage::BUILDER_ROOM_GB };
-    let pack = if wanted.hd && !root.join("hd").join("pack").is_dir() { sb4_hd::manage::PACK_ROOM_GB + MODELS_GB + builder } else { 0.0 };
+    let pack = if wanted.hd { pack_gb(root) } else { 0.0 };
     (if built { REBUILD_GB } else { CLEAN_BUILD_GB })
         + missing(wanted.fsr, "fsr", FSR_GB)
         + missing(wanted.xess, "xess", XESS_GB)
@@ -720,8 +838,8 @@ pub fn longest_path(root: &Path) -> usize {
 }
 
 /// The checks that save a player a long wait for an error that does not say what to do: cargo,
-/// the game's files, room on the drive, the folder's depth, and programs of the checkout that
-/// are still running. Fails with what to do; says what to be careful about otherwise.
+/// the game's files, room on the drive and the folder's depth ([`none_running`] is the one for
+/// programs still running). Fails with what to do; says what to be careful about otherwise.
 pub fn preflight(root: &Path, game: &Path, wanted: &Wanted) -> AnyResult<()> {
     let cargo = command("cargo").arg("--version").envs(child_env(root, "cargo")).output();
     if !cargo.is_ok_and(|out| out.status.success()) {
@@ -771,20 +889,29 @@ pub fn preflight(root: &Path, game: &Path, wanted: &Wanted) -> AnyResult<()> {
         crate::toolchain::allows_programs(root)?;
         crate::toolchain::ensure(root)?;
     }
-    let running = running_programs(root);
-    if !running.is_empty() {
-        let names: Vec<String> = running.iter().filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
-        return Err(format!("{} of this checkout is running, and a running program's file cannot be replaced. Close the launcher and the game, then run `sb4 build` again", names.join(" and ")).into());
-    }
     Ok(())
 }
 
-/// The programs of this checkout that a build would replace and that cannot be written to, which
-/// is so while they run (the launcher's updater moves them aside first, and finds none).
-pub fn running_programs(root: &Path) -> Vec<PathBuf> {
-    let suffix = std::env::consts::EXE_SUFFIX;
-    let programs = [root.join("target").join("release").join(format!("sb4-launcher{suffix}")), root.join("game").join("target").join("release").join(format!("sb4-game{suffix}"))];
-    programs.into_iter().filter(|p| p.is_file() && std::fs::OpenOptions::new().write(true).open(p).is_err()).collect()
+/// The launcher's program.
+fn launcher_program(root: &Path) -> PathBuf {
+    root.join("target").join("release").join(format!("sb4-launcher{}", std::env::consts::EXE_SUFFIX))
+}
+
+/// Fails where one of `programs`, which this build would replace, is running.
+fn none_running(programs: &[PathBuf]) -> Result<(), String> {
+    let running = running_programs(programs);
+    if running.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<String> = running.iter().filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
+    let are = if programs.len() > 1 { "the launcher and the game" } else { "the game" };
+    Err(format!("{} of this checkout is running, and a running program's file cannot be replaced. Close {are}, then run `sb4 build` again", names.join(" and ")))
+}
+
+/// Those of `programs` that cannot be written to, which is so while they run (the launcher's
+/// updater moves them aside first, and finds none).
+pub fn running_programs(programs: &[PathBuf]) -> Vec<PathBuf> {
+    programs.iter().filter(|p| p.is_file() && std::fs::OpenOptions::new().write(true).open(p).is_err()).cloned().collect()
 }
 
 /// The free space, in gigabytes, on the drive that holds `dir`; none where it cannot be told.
@@ -843,7 +970,7 @@ pub fn game_sources(root: &Path) -> Option<String> {
     }
     let mut hash = Sha256::new();
     let game = root.join("game");
-    for part in [root.join("Cargo.toml"), root.join("Cargo.lock"), root.join("crates"), game.join("Cargo.toml"), game.join("Cargo.lock"), game.join("sb4.cfg"), game.join("regions"), game.join("app")] {
+    for part in [root.join("Cargo.toml"), root.join("Cargo.lock"), root.join("crates"), game.join("Cargo.toml"), game.join("Cargo.lock"), game.join("sb4.cfg"), game.join("regions"), game.join("commit.rs"), game.join("app")] {
         add(&mut hash, root, &part).ok()?;
     }
     if let Ok(rustc) = command("rustc").arg("--version").envs(child_env(root, "cargo")).output() {
@@ -858,7 +985,7 @@ pub fn game_programs(root: &Path) -> Programs {
 }
 
 /// Makes `game/code` from the player's game files, or finds that it holds what they give already.
-fn recompile_for(root: &Path, game: &Path) -> AnyResult<()> {
+pub(crate) fn recompile_for(root: &Path, game: &Path) -> AnyResult<()> {
     let (code, config) = (root.join("game").join("code"), root.join("game").join("sb4.cfg"));
     let stamp = recompile_stamp(&dol_file(game)?, &config, RECOMPILE_PARTS);
     if stamp.is_some() && code_is_current(&code, stamp.as_deref()) {
@@ -877,7 +1004,7 @@ fn recompile_for(root: &Path, game: &Path) -> AnyResult<()> {
 /// Takes away the note of what `code` was made from, before it is made again: a recompile that is
 /// stopped half way leaves some files of the new version among those of the old one, and the old
 /// note would then say that all of it is the old version's.
-fn forget_stamp(code: &Path) {
+pub(crate) fn forget_stamp(code: &Path) {
     let _ = std::fs::remove_file(code.join(CODE_STAMP));
 }
 
@@ -911,6 +1038,8 @@ fn put_back(programs: &Programs, region: Region, sources: Option<&str>) -> AnyRe
 fn build_game_only(root: &Path, game: &Path) -> AnyResult<()> {
     let started = Instant::now();
     preflight(root, game, &Wanted::default())?;
+    // (Not the launcher's: it is not built here, and is the one that runs this.)
+    none_running(&[game_programs(root).program()])?;
     let region = region_of(root, game)?;
     let (programs, sources) = (game_programs(root), game_sources(root));
     let steps = 1 + usize::from(APP_BUNDLE);
@@ -922,7 +1051,10 @@ fn build_game_only(root: &Path, game: &Path) -> AnyResult<()> {
         recompile_for(root, game)?;
         println!("\n==> [2/{steps}] Building the game for {} (game/target/release)", region.name());
         programs.begin();
-        run_tagged("game", "building the game", &root.join("game"), "cargo", &["build".into(), "--release".into()], &game_jobs_env(cores()))?;
+        let dir = root.join("game");
+        before_building(&dir, "sb4-game");
+        run_cargo("game", "building the game", &dir, &dir, &["build".into(), "--release".into()], &game_jobs_env(cores()))?;
+        built_in_place(&dir, "sb4-game")?;
         keep_program(root, region, sources.as_deref());
     }
     #[cfg(target_os = "macos")]
@@ -932,6 +1064,17 @@ fn build_game_only(root: &Path, game: &Path) -> AnyResult<()> {
     }
     println!("\nThe game is the one for {} now ({}).", region.name(), seconds(started.elapsed()));
     Ok(())
+}
+
+/// The game as Android's library (`game/android`), built for `target` with `env`: where it is.
+pub(crate) fn android_library(root: &Path, target: &str, env: &[(&str, String)]) -> AnyResult<PathBuf> {
+    let dir = root.join("game");
+    let args = ["build", "--release", "-p", "sb4-game-android", "--target", target].map(OsString::from);
+    let mut all = game_jobs_env(cores());
+    all.extend(env.iter().map(|(name, value)| (*name, value.clone())));
+    run_cargo("game", "building the game for Android", &dir, &dir, &args, &all)?;
+    let library = target_dir(&dir).join(target).join("release").join("libmain.so");
+    if library.is_file() { Ok(library) } else { Err(format!("the build ended without {}", library.display()).into()) }
 }
 
 /// What the generated code depends on: the game's executable, the recompiler's configuration and
@@ -1031,7 +1174,14 @@ pub fn step_count(wanted: &Wanted) -> usize {
 /// `sb4 hd-pack`: builds the pack builder, then the pack. The builder skips the work when the
 /// pack is up to date and resumes where an earlier run stopped.
 pub fn hd_pack(root: &Path, game: &Path, model: Option<&str>, limit: Option<&str>) -> AnyResult<()> {
-    let manifest = root.join("tools").join("hd-pack").join("Cargo.toml");
+    let tool = root.join("tools").join("hd-pack");
+    let manifest = tool.join("Cargo.toml");
+    // The builder first, on its own: what the compiler says of a build that fails is told, and a
+    // crate damaged on this drive is put right.
+    let build: Vec<OsString> = vec!["build".into(), "--release".into(), "--manifest-path".into(), manifest.clone().into()];
+    // (Cargo runs in the checkout, whose own `target` folder is not the builder's.)
+    let env = [("CARGO_TARGET_DIR", target_dir(&tool).to_string_lossy().into_owned())];
+    run_cargo("hd-pack", "building the HD texture pack's builder", root, &tool, &build, &env)?;
     let (pack, models) = (root.join("hd").join("pack"), root.join("hd").join("models"));
     let mut args: Vec<&OsStr> = ["run", "--release", "--quiet", "--manifest-path"].into_iter().map(OsStr::new).collect();
     args.extend([manifest.as_os_str(), OsStr::new("--"), OsStr::new("build"), game.as_os_str()]);
@@ -1042,7 +1192,7 @@ pub fn hd_pack(root: &Path, game: &Path, model: Option<&str>, limit: Option<&str
     if let Some(limit) = limit {
         args.extend([OsStr::new("--limit"), OsStr::new(limit)]);
     }
-    run_step("the HD texture pack", root, "cargo", &args)
+    run_step("the HD texture pack", root, "cargo", &args, &env)
 }
 
 /// The kits that are wanted, as the table has them.
@@ -1090,10 +1240,11 @@ pub fn summary(root: &Path, wanted: &Wanted, hd_failed: bool, kits_failed: &[Str
         let there = sb4_hd::kit_fetched(&sb4_hd::kits_dir_in_checkout(root), part.id());
         let state = if !kit_here(part) {
             format!("no ({})", not_here_why(part))
+        } else if kits_failed.iter().any(|id| id == part.id()) {
+            let had = if there { "the one fetched before stays in use; this one could not be fetched" } else { "not fetched (it could not be)" };
+            format!("{had}: run `sb4 build --{}` to try again", part.id())
         } else if there {
             "yes".to_string()
-        } else if kits_failed.iter().any(|id| id == part.id()) {
-            format!("not fetched (it could not be): run `sb4 build --{}` to try again", part.id())
         } else {
             format!("no. Add it with `sb4 build --{}` ({} to download)", part.id(), kit.map(|k| k.download_words()).unwrap_or_default())
         };
@@ -1137,7 +1288,9 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
         println!("(a dry run: nothing was built or kept)");
         return Ok(());
     }
-    preflight(root, game, &wanted)?;
+    let no_room_for_pack = no_room_for_pack(root, &wanted);
+    preflight(root, game, &Wanted { hd: wanted.hd && no_room_for_pack.is_none(), ..wanted })?;
+    none_running(&[launcher_program(root), game_programs(root).program()])?;
     // Kept once the build can begin: a build that stops at once (no game files, say) has not
     // used the answers, and asks again.
     if changed {
@@ -1177,7 +1330,11 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
     if wanted.hd {
         heading("HD texture pack (hd/pack)");
         let t = Instant::now();
-        if let Err(e) = hd_pack(root, game, options.model.as_deref(), None) {
+        let made = match no_room_for_pack {
+            Some(why) => Err(why.into()),
+            None => hd_pack(root, game, options.model.as_deref(), None),
+        };
+        if let Err(e) = made {
             println!("{}", hd_note(&*e));
             hd_failed = true;
         }
@@ -1197,8 +1354,10 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
     let game_args: Vec<OsString> = vec![os("build"), os("--release")];
     let kits = wanted_kits(&wanted);
     let mut kits_failed: Vec<String> = Vec::new();
-    let mut launcher_built: Result<(), String> = Ok(());
-    let mut code_built: Result<(), String> = Ok(());
+    let mut launcher_built: Result<(), Failed> = Ok(());
+    let mut code_built: Result<(), Failed> = Ok(());
+    before_building(root, "sb4-launcher");
+    before_building(&game_dir, "sb4-game");
     // The launcher is the smaller job: beside the game it takes a share of the cores, so
     // that the game, which is not, keeps most of them.
     let launcher_env = if together { vec![("CARGO_BUILD_JOBS", (cores() / 4).max(2).to_string())] } else { Vec::new() };
@@ -1208,15 +1367,26 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
             let launcher = scope.spawn(|| run_tagged("launcher", "building the launcher", root, "cargo", &launcher_args, &launcher_env));
             let fetch = (!kits.is_empty()).then(|| scope.spawn(|| fetch_kits(root, &kits)));
             code_built = if kept { Ok(()) } else { run_tagged("game", "building the game", &game_dir, "cargo", &game_args, &game_env) };
-            launcher_built = launcher.join().unwrap_or_else(|_| Err("building the launcher stopped unexpectedly".to_string()));
+            launcher_built = launcher.join().unwrap_or_else(|_| Err("building the launcher stopped unexpectedly".to_string().into()));
             if let Some(fetch) = fetch {
                 kits_failed = fetch.join().unwrap_or_default();
             }
         });
+        // Crates damaged on this drive are put right once neither build runs (they share Cargo's
+        // folder, so that one's repair is the other's), and what failed is built again.
+        let mended = [(&launcher_built, root), (&code_built, &game_dir)].map(|(built, dir)| built.as_ref().is_err_and(|failed| mend(dir, failed)));
+        if mended.contains(&true) {
+            if launcher_built.is_err() {
+                launcher_built = run_cargo("launcher", "building the launcher", root, root, &launcher_args, &launcher_env);
+            }
+            if code_built.is_err() && launcher_built.is_ok() {
+                code_built = run_cargo("game", "building the game", &game_dir, &game_dir, &game_args, &game_env);
+            }
+        }
     } else {
-        launcher_built = run_tagged("launcher", "building the launcher", root, "cargo", &launcher_args, &launcher_env);
+        launcher_built = run_cargo("launcher", "building the launcher", root, root, &launcher_args, &launcher_env);
         if launcher_built.is_ok() && !kept {
-            code_built = run_tagged("game", "building the game", &game_dir, "cargo", &game_args, &game_env);
+            code_built = run_cargo("game", "building the game", &game_dir, &game_dir, &game_args, &game_env);
         }
         kits_failed = fetch_kits(root, &kits);
     }
@@ -1225,6 +1395,10 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
     }
     launcher_built?;
     code_built?;
+    built_in_place(root, "sb4-launcher")?;
+    if !kept {
+        built_in_place(&game_dir, "sb4-game")?;
+    }
     timings.add("launcher and game", t);
 
     if ICONS {
@@ -1253,9 +1427,10 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
             println!("note: {e}; {kept}");
             sdl_failed = true;
         }
-        // A Mac with no Vulkan loader runs the game from here on MoltenVK alone, beside it.
+        // A Mac with no Vulkan loader, or no MoltenVK for it to load, runs the game from here on
+        // MoltenVK alone, beside it (and the app is made with the one downloaded).
         #[cfg(target_os = "macos")]
-        if crate::bundle::homebrew_library("vulkan-loader", "libvulkan.1.dylib").is_none()
+        if (crate::bundle::homebrew_library("vulkan-loader", "libvulkan.1.dylib").is_none() || crate::bundle::homebrew_library("molten-vk", "libMoltenVK.dylib").is_none())
             && let Err(e) = sdl::place_moltenvk(&root.join("sdl"), &crate::sdl_dirs(root))
         {
             println!("note: {e}");
@@ -1357,15 +1532,15 @@ fn icons(
     // the program file it has.
     heading("Building the game and the launcher again, with their icons");
     let t = Instant::now();
-    let mut relaunched: Result<(), String> = Ok(());
-    let built: Result<(), String>;
+    let mut relaunched: Result<(), Failed> = Ok(());
+    let built: Result<(), Failed>;
     // The program put back has its icon in it, and cargo would build it again for sources it takes to be new.
     let build_game = || if game_kept { Ok(()) } else { run_tagged("game", "building the game", game_dir, "cargo", game_args, game_env) };
     if together && launcher_icon {
         built = std::thread::scope(|scope| {
             let launcher = scope.spawn(|| run_tagged("launcher", "building the launcher again", root, "cargo", launcher_args, launcher_env));
             let built = build_game();
-            relaunched = launcher.join().unwrap_or_else(|_| Err("building the launcher stopped unexpectedly".to_string()));
+            relaunched = launcher.join().unwrap_or_else(|_| Err("building the launcher stopped unexpectedly".to_string().into()));
             built
         });
     } else {
@@ -1476,7 +1651,7 @@ mod tests {
             std::fs::write(path, text).unwrap();
         };
         assert_eq!(game_sources(&root), None, "nothing is there");
-        for file in ["Cargo.toml", "Cargo.lock", "crates/a/src/lib.rs", "game/Cargo.toml", "game/Cargo.lock", "game/sb4.cfg", "game/regions/SB4E01.map", "game/app/src/main.rs"] {
+        for file in ["Cargo.toml", "Cargo.lock", "crates/a/src/lib.rs", "game/Cargo.toml", "game/Cargo.lock", "game/sb4.cfg", "game/regions/SB4E01.map", "game/commit.rs", "game/app/src/main.rs"] {
             write(file, file);
         }
         let sum = game_sources(&root).unwrap();
@@ -1658,6 +1833,7 @@ mod tests {
         assert!(explain_failure("error: No space left on device (os error 28)").unwrap().contains("drive is full"));
         assert!(explain_failure("error: failed to download `x`\n  Could not resolve host: index.crates.io").unwrap().contains("network"));
         assert!(explain_failure("error: linker `link.exe` not found").unwrap().contains("Build Tools"));
+        assert!(explain_failure("error: unknown start of token: \\u{0}\n --> x\\openxr-sys-0.15.0\\src\\lib.rs:1:1").unwrap().contains("damaged on this drive"));
         assert_eq!(explain_failure("error[E0308]: mismatched types"), None);
     }
 
@@ -1701,14 +1877,14 @@ mod tests {
         assert!(run_tagged("test", "a step", &here, program, &script, &[]).is_ok());
         // Failing, with what a full drive prints: the error says what to do.
         let (program, args) = if cfg!(windows) { shell("echo error: No space left on device (os error 112) 1>&2& exit 3") } else { shell("echo 'error: No space left on device (os error 28)' >&2; exit 3") };
-        let error = run_tagged("test", "building the game", &here, program, &args, &[]).unwrap_err();
+        let error = run_tagged("test", "building the game", &here, program, &args, &[]).unwrap_err().words;
         assert!(error.starts_with("building the game failed") && error.contains("drive is full"), "{error}");
         // Failing for another reason: no advice that does not fit.
         let (program, args) = if cfg!(windows) { shell("echo error[E0308]: mismatched types 1>&2& exit 1") } else { shell("echo 'error[E0308]: mismatched types' >&2; exit 1") };
-        let error = run_tagged("test", "building the launcher", &here, program, &args, &[]).unwrap_err();
+        let error = run_tagged("test", "building the launcher", &here, program, &args, &[]).unwrap_err().words;
         assert!(error.starts_with("building the launcher failed") && !error.contains("Free some") && !error.contains("close the launcher"), "{error}");
         // A program that is not there.
-        let error = run_tagged("test", "a step", &here, "sb4-no-such-program", &[], &[]).unwrap_err();
+        let error = run_tagged("test", "a step", &here, "sb4-no-such-program", &[], &[]).unwrap_err().words;
         assert!(error.contains("could not start sb4-no-such-program"), "{error}");
         // What it is given in its environment reaches it.
         let (program, args) = if cfg!(windows) { shell("if \"%SB4_TEST_JOBS%\"==\"3\" (exit 0) else (exit 9)") } else { shell("test \"$SB4_TEST_JOBS\" = 3") };
@@ -1902,14 +2078,54 @@ mod tests {
         std::fs::create_dir_all(&release).unwrap();
         let exe = release.join(format!("sb4-launcher{}", std::env::consts::EXE_SUFFIX));
         std::fs::write(&exe, b"x").unwrap();
-        assert!(running_programs(&root).is_empty(), "a file that can be written is not running");
+        let game = game_programs(&root).program();
+        std::fs::create_dir_all(game.parent().unwrap()).unwrap();
+        std::fs::write(&game, b"x").unwrap();
+        assert_eq!(launcher_program(&root), exe);
+        let both = [exe.clone(), game.clone()];
+        assert!(running_programs(&both).is_empty(), "a file that can be written is not running");
+        assert_eq!(none_running(&both), Ok(()));
         #[cfg(windows)]
         {
             // Windows holds a running program's file; opening it without sharing does the same.
             use std::os::windows::fs::OpenOptionsExt;
             let _held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&exe).unwrap();
-            assert_eq!(running_programs(&root), [exe.clone()]);
+            assert_eq!(running_programs(&both), [exe.clone()]);
+            assert!(none_running(&both).unwrap_err().contains("Close the launcher and the game"));
+            // The launcher runs while it has the game built for another version of the game.
+            assert_eq!(none_running(std::slice::from_ref(&game)), Ok(()));
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_program_cargo_put_elsewhere_is_not_taken_for_built() {
+        let root = dir("elsewhere");
+        let file = format!("sb4-game{}", std::env::consts::EXE_SUFFIX);
+        assert!(built_in_place(&root, "sb4-game").unwrap_err().contains("there is no"));
+        let write = |folder: &str, age: u64| {
+            let path = root.join("target").join(folder).join(&file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"x").unwrap();
+            let when = std::time::SystemTime::now() - Duration::from_secs(age);
+            std::fs::File::options().write(true).open(&path).unwrap().set_modified(when).unwrap();
+        };
+        write("release", 100);
+        assert_eq!(built_in_place(&root, "sb4-game"), Ok(()));
+        // Another system's, built by hand, says nothing; this one's own folder does.
+        write("riscv64-unknown-none/release", 10);
+        assert_eq!(built_in_place(&root, "sb4-game"), Ok(()));
+        let system = if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS };
+        write(&format!("{}-any-{system}/release", std::env::consts::ARCH), 10);
+        assert!(built_in_place(&root, "sb4-game").unwrap_err().contains("build.target"));
+        // Before the next build it is made old: one that Cargo does not make again there says nothing.
+        before_building(&root, "sb4-game");
+        assert_eq!(built_in_place(&root, "sb4-game"), Ok(()));
+        write(&format!("{}-any-{system}/release", std::env::consts::ARCH), 0);
+        assert!(built_in_place(&root, "sb4-game").is_err());
+        // Whatever the player's own settings say, what is built goes to the workspace's own folder.
+        let env = child_env(&root, "cargo");
+        assert!(env.iter().any(|(name, value)| name == "CARGO_TARGET_DIR" && Path::new(value) == root.join("target")));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1947,9 +2163,25 @@ mod tests {
         assert!(needed_gb(&root, &dlss) > rebuild + 0.5);
         assert!(needed_gb(&root, &hd) >= rebuild + 4.5, "the pack, the models and the builder's own build");
         std::fs::create_dir_all(root.join("hd").join("kits").join("dlss")).unwrap();
-        std::fs::create_dir_all(root.join("hd").join("pack")).unwrap();
         assert_eq!(needed_gb(&root, &dlss), rebuild);
+        // A pack only begun still takes its room, less what it holds; a finished one takes none,
+        // and one the recipe before made a little.
+        let pack = sb4_hd::pack_dir_in_checkout(&root);
+        std::fs::create_dir_all(&pack).unwrap();
+        assert!(needed_gb(&root, &hd) >= rebuild + 4.5);
+        let note = |recipe: u32| std::fs::write(pack.join(sb4_hd::BUILD_NOTE), format!("recipe = {recipe}\n")).unwrap();
+        note(sb4_hd::manage::PACK_RECIPE);
+        let manifest = sb4_hd::Manifest { version: sb4_hd::PACK_VERSION, model: "m".into(), textures: 1, versions: Vec::new() };
+        std::fs::write(pack.join(sb4_hd::MANIFEST), manifest.to_text()).unwrap();
         assert_eq!(needed_gb(&root, &hd), rebuild);
+        let builder = sb4_hd::manage::builder_in_checkout(&root);
+        std::fs::create_dir_all(builder.parent().unwrap()).unwrap();
+        std::fs::write(&builder, b"x").unwrap();
+        note(sb4_hd::manage::PACK_RECIPE - 1);
+        let added = needed_gb(&root, &hd) - rebuild;
+        assert!((0.2..0.8).contains(&added), "{added}");
+        note(1);
+        assert!(needed_gb(&root, &hd) >= rebuild + 1.9, "made anew, beside it");
         let _ = std::fs::remove_dir_all(&root);
     }
 

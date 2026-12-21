@@ -513,8 +513,18 @@ fn game_files_that_go_missing_are_what_play_says_first() {
 
 #[test]
 fn the_language_row_shows_the_languages_of_the_version_and_writes_nothing_over() {
+    // The languages offered: side by side, or, of Europe's five, in the list the row opens.
     let labels = |h: &mut Harness| -> Vec<&'static str> {
-        let said = texts(h);
+        // (Two, as egui still answers for what the frame before the last drew.)
+        h.frame(vec![]);
+        h.frame(vec![]);
+        if h.ctx.read_response(Id::new("language")).is_some() {
+            h.click(Id::new("language"));
+        }
+        let said = match h.state.popup.take() {
+            Some(list) => list.items.clone(),
+            None => texts(h),
+        };
         Language::ALL.iter().map(|l| l.label()).filter(|label| said.iter().any(|t| t == label)).collect()
     };
     let mut h = harness_for("language", Region::NorthAmerica);
@@ -528,7 +538,9 @@ fn the_language_row_shows_the_languages_of_the_version_and_writes_nothing_over()
     h.state.refresh_checks_now();
     assert_eq!(labels(&mut h), ["English", "Français", "Español", "Deutsch", "Italiano"]);
     let german = 1 + Region::Europe.languages().iter().position(|l| *l == Language::German).unwrap();
-    h.click(Id::new("language").with(german));
+    h.click(Id::new("language"));
+    assert!(h.state.popup.is_some(), "clicking the field opens the list");
+    h.click(Id::new("language").with(("item", german)));
     assert_eq!(h.state.settings.play.language, Language::German);
     // North America has no German: the row shows English, and German is not written over.
     make_files_of(&h.game, Region::NorthAmerica);

@@ -11,8 +11,10 @@
 //! switches the monitor to the settings' mode, where the desktop allows it (Wayland's
 //! compositors scale a mode they do not switch to).
 
-use super::{APP, App, FOCUSED, MESSAGES_EVERY, Placed, VrStep, Wake, WindowShape, cursor_hidden, fail, finish_create, focus, key_event, mouse_button};
+use super::{APP, App, FOCUSED, MESSAGES_EVERY, Placed, VR_MESSAGES_EVERY, VrStep, Wake, WindowShape, cursor_hidden, fail, finish_create, focus, key_event, mouse_button};
 use super::{mouse_leave, mouse_move, settle_now, shutdown, waiting, wheel, with_app};
+#[cfg(target_os = "android")]
+use super::{menu_button, mouse_held, toggle_menu};
 use crate::Options;
 use crate::gpu::NativeWindow;
 use sb4_gx::FrameSink;
@@ -41,6 +43,10 @@ const VULKAN: u64 = 0x1000_0000;
 fn centred_on(display: u32) -> c_int {
     (0x2FFF_0000 | display) as c_int
 }
+
+/// `SDL_SCANCODE_AC_BACK`: Android's Back.
+#[cfg(target_os = "android")]
+const ANDROID_BACK: u32 = 282;
 
 /// `SDL_EventType`s handled.
 mod event {
@@ -482,6 +488,13 @@ fn surface_of(window: SdlWindow) -> Result<NativeWindow, String> {
     let api = api();
     let props = unsafe { (api.get_window_properties)(window) };
     let pointer = |name: &std::ffi::CStr| unsafe { (api.get_pointer_property)(props, name.as_ptr(), std::ptr::null_mut()) };
+    #[cfg(target_os = "android")]
+    {
+        let window = pointer(c"SDL.window.android.window");
+        if !window.is_null() {
+            return Ok(NativeWindow::Android { window: window as usize });
+        }
+    }
     let (display, surface) = (pointer(c"SDL.window.wayland.display"), pointer(c"SDL.window.wayland.surface"));
     if !display.is_null() && !surface.is_null() {
         return Ok(NativeWindow::Wayland { display: display as usize, surface: surface as usize });
@@ -491,7 +504,7 @@ fn surface_of(window: SdlWindow) -> Result<NativeWindow, String> {
     if !display.is_null() && window != 0 {
         return Ok(NativeWindow::Xlib { display: display as usize, window: window as u64 });
     }
-    Err("SDL's window is neither a Wayland nor an X11 one: Vulkan cannot draw on it".into())
+    Err(if cfg!(target_os = "android") { "the app's window has nothing to draw on yet" } else { "SDL's window is neither a Wayland nor an X11 one: Vulkan cannot draw on it" }.into())
 }
 
 /// Opens the window (framed, borderless or fullscreen, on the monitor the settings choose), starts
@@ -516,6 +529,10 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
     }
     sb4_sdl::hint(c"SDL_VIDEO_ALLOW_SCREENSAVER", c"1");
     sb4_sdl::hint(c"SDL_MOUSE_FOCUS_CLICKTHROUGH", c"1");
+    // Android: Back (a key, or a swipe from the screen's edge) comes as a key, and opens the
+    // settings menu (see `handle`); by itself it would end the game on the spot.
+    #[cfg(target_os = "android")]
+    sb4_sdl::hint(c"SDL_ANDROID_TRAP_BACK_BUTTON", c"1");
     if options.background {
         sb4_sdl::hint(c"SDL_WINDOW_ACTIVATE_WHEN_SHOWN", c"0");
     }
@@ -574,7 +591,12 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
     }
     let flags = unsafe { (api.get_window_flags)(window) };
     let on = unsafe { (api.get_display_for_window)(window) };
-    let driver = if matches!(surface, NativeWindow::Wayland { .. }) { "Wayland" } else { "X11" };
+    let driver = match surface {
+        NativeWindow::Wayland { .. } => "Wayland",
+        #[cfg(target_os = "android")]
+        NativeWindow::Android { .. } => "Android",
+        _ => "X11",
+    };
     eprintln!("[window] SDL {} on {driver}, on {}", sb4_sdl::words(version), sb4_sdl::text_of(unsafe { (api.get_display_name)(on) }));
     // The desktop tells a window when it gets the focus and loses it, not that it opened without:
     // the player may be working in another program by now.
@@ -594,6 +616,21 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
     })).flatten().filter(|&(w, h)| w > 0 && h > 0).map(|(w, h)| (w as u32, h as u32));
     let made = finish_create(&options, Platform { window, surface, user, covers }, framed, fullscreen.is_some(), refresh_rate, "")?;
     Ok((Display { aspect: made.aspect, refresh_rate, vr: made.vr }, made.sink))
+}
+
+/// Android: the app left the screen (see `handle`).
+#[cfg(target_os = "android")]
+fn leave_the_screen() {
+    if let Some(host) = with_app(|app| app.menu.host.clone()).flatten() {
+        host.before_background(&mut || {
+            with_app(App::draw_pending);
+        });
+    }
+    with_app(|app| {
+        app.menu.suspend(true);
+        app.menu.save(app.vr.as_mut());
+        app.renderer.save_pipelines();
+    });
 }
 
 /// Handles one of SDL's events, or one of the game's own (`user`).
@@ -647,11 +684,20 @@ fn handle(event: &Event, user: u32) {
         // Nothing is shown while nothing can be seen (a Wayland compositor holds a window's
         // pictures back meanwhile). Minimised or hidden, the window has no size, as on Windows.
         event::WINDOW_MINIMIZED | event::WINDOW_HIDDEN => {
-            UNSEEN.with(|u| u.set(true));
+            let was_unseen = UNSEEN.with(|u| u.replace(true));
             with_app(|app| {
                 app.renderer.set_unseen(true);
                 tell_size(app, (0, 0));
             });
+            // Android: once this is handled SDL holds this thread until the app is back, and the
+            // system may end the program before it is: a save being written is finished first,
+            // the game held still, and what must outlive it written.
+            #[cfg(target_os = "android")]
+            if !was_unseen {
+                leave_the_screen();
+            }
+            #[cfg(not(target_os = "android"))]
+            let _ = was_unseen;
         }
         // Covered whole, or on a workspace that does not show: it keeps its swapchain, to be
         // there again at once.
@@ -660,6 +706,22 @@ fn handle(event: &Event, user: u32) {
             with_app(|app| app.renderer.set_unseen(true));
         }
         event::WINDOW_RESTORED | event::WINDOW_SHOWN | event::WINDOW_EXPOSED | event::WINDOW_MAXIMIZED => {
+            // Android: the surface the window had went as the app left the screen, and it has
+            // another now; while it has none yet nothing can be shown, and a later one of these
+            // events tells of it.
+            #[cfg(target_os = "android")]
+            if UNSEEN.with(|u| u.get()) {
+                let taken = with_app(|app| {
+                    let surface = surface_of(app.platform.window).ok()?;
+                    app.platform.surface = surface;
+                    app.renderer.set_window(surface);
+                    app.menu.suspend(false);
+                    Some(())
+                });
+                if taken.flatten().is_none() {
+                    return;
+                }
+            }
             let was_unseen = UNSEEN.with(|u| u.replace(false));
             with_app(|app| {
                 if was_unseen {
@@ -702,6 +764,13 @@ fn handle(event: &Event, user: u32) {
         }
         event::KEY_DOWN | event::KEY_UP => {
             // SDL_KeyboardEvent: scancode @24 (a USB usage), down @36, repeat @37.
+            #[cfg(target_os = "android")]
+            if event.u32(24) == ANDROID_BACK {
+                if event.u8(36) != 0 && event.u8(37) == 0 {
+                    toggle_menu();
+                }
+                return;
+            }
             if let Some(key) = sb4_input::scancode::usb(event.u32(24)) {
                 key_event(key, event.u8(36) != 0, event.u8(37) != 0);
             }
@@ -728,6 +797,14 @@ fn handle(event: &Event, user: u32) {
             // (SDL holds on to the mouse while a button is held, so the release outside the
             // window comes too.)
             let (size, x, y) = pixel_point(event.f32(28), event.f32(32));
+            // (Android: a finger is also a mouse, its left button down while it touches, which is
+            // the game's B. With a gamepad to play on it only points, and works the settings menu:
+            // nobody means to shoot with each touch. `which` @20 is `SDL_TOUCH_MOUSEID` for one.
+            // A finger that was down before the gamepad was there is let go as it was put down.)
+            #[cfg(target_os = "android")]
+            if event.u32(20) == u32::MAX && sb4_input::pad_name().is_some() && (down || !mouse_held(button)) {
+                return menu_button(button, down, (x, y), size);
+            }
             mouse_button(button, down, (x, y), size);
         }
         event::MOUSE_WHEEL => {
@@ -807,7 +884,7 @@ impl Display {
 /// The window thread's sleeps end as exactly as the system's timers allow (by default a sleep
 /// may end 50 millionths of a second late, so that wakes can be gathered): it sleeps the last
 /// part of a millisecond before each frame is due.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn exact_sleeps() {
     // SAFETY: the call only sets how exactly the calling thread's sleeps end, in nanoseconds.
     unsafe {
@@ -819,7 +896,7 @@ fn run(vr: bool) -> ! {
     let api = api();
     let user = user_event();
     let mut event = Event::new();
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     exact_sleeps();
     if vr {
         run_vr(user);
@@ -881,8 +958,12 @@ fn run_vr(user: u32) -> ! {
     let api = api();
     let mut event = Event::new();
     loop {
+        let began = Instant::now();
         while unsafe { (api.poll_event)(&mut event) } {
             handle(&event, user);
+            if began.elapsed() >= VR_MESSAGES_EVERY {
+                break;
+            }
         }
         // Quitting and failing release the app, so they come after it is let go.
         match with_app(App::vr_frame) {

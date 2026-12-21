@@ -788,7 +788,12 @@ impl Hub {
             say(format_args!("Bluetooth: a search found {} device(s), {} of them named as Wii Remotes{stopped}", found.len(), remotes.len()));
         }
         for (device, name, address) in remotes {
-            if self.waiting() < self.want && !self.busy_with(&address, now) {
+            // (One left alone after connections that failed is not left alone now: it answers, for
+            // the twenty seconds its lights blink.)
+            if self.waiting() < self.want && !self.remotes.iter().any(|remote| remote.address == address) {
+                if self.quiet(&address) {
+                    say(format_args!("Bluetooth: {name} at {address} answers again: opening a connection"));
+                }
                 self.connect(device, address, name, "found by the search", now);
             }
         }

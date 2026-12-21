@@ -11,7 +11,8 @@ pub mod motion;
 #[cfg(all(any(windows, target_os = "macos"), not(test)))]
 mod other;
 pub mod scancode;
-#[cfg(all(windows, not(test)))]
+#[cfg(windows)]
+#[cfg_attr(test, allow(dead_code))]
 mod injected;
 pub mod pad_speaker;
 mod sdl;
@@ -434,7 +435,7 @@ const BUTTONS: [(Action, u32); 12] = [
 /// action counts by whichever of its bindings is pushed furthest.
 #[cfg(test)]
 fn map(settings: &InputSettings, desk: &Desk, pad: Option<&Pad>) -> Remote {
-    map_picking(settings, desk, pad, false)
+    map_picking(settings, desk, pad, [false; 2])
 }
 
 /// What the buttons on a gamepad's back do while the player has bound them to nothing (a Steam
@@ -454,10 +455,25 @@ pub const BACK_BUTTONS: [(PadButton, Action); 5] = [
 
 /// Whether a button that is bound to nothing ([`BACK_BUTTONS`]) holds `action`.
 fn back_button_held(settings: &InputSettings, pad: &Pad, action: Action) -> bool {
-    BACK_BUTTONS.iter().any(|&(button, does)| {
-        let bind = GamepadBind::Button(button);
-        does == action && pad.button(button) && settings.gamepad.user_of(bind).is_none() && settings.fast_forward_button.0 != Some(bind)
-    })
+    BACK_BUTTONS.iter().any(|&(button, does)| does == action && pad.button(button) && unbound(settings, button))
+}
+
+/// Neither an action nor fast-forward has `button`.
+fn unbound(settings: &InputSettings, button: PadButton) -> bool {
+    let bind = GamepadBind::Button(button);
+    settings.gamepad.user_of(bind).is_none() && settings.fast_forward_button.0 != Some(bind)
+}
+
+/// Whether `button` is where [`BACK_BUTTONS`] has it on a pad of this kind, under a finger that
+/// rests beside it. SDL gives the same names to other buttons elsewhere: the rail's on a Joy-Con,
+/// which a hand holding it alone squeezes, and the two under the sticks on a DualSense Edge, which
+/// change its profile. Those do something once they are bound, and nothing until then.
+fn on_the_back(kind: PadKind, button: PadButton) -> bool {
+    match kind {
+        PadKind::Steam | PadKind::Xbox => true,
+        PadKind::PlayStation => matches!(button, PadButton::RightPaddle1 | PadButton::LeftPaddle1),
+        PadKind::Switch => false,
+    }
 }
 
 /// The mouse's left and right buttons.
@@ -495,12 +511,12 @@ pub fn menu_prompts() -> bool {
     MENU_PROMPTS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// [`map`], and with `picking` ([`set_menu_pick`]) the mouse's left button A and its right one
-/// B, and nothing else.
-fn map_picking(settings: &InputSettings, desk: &Desk, pad: Option<&Pad>, picking: bool) -> Remote {
+/// [`map`], and with `picking` ([`set_menu_pick`]) the mouse's left button A (the first) and its
+/// right one B (the second), and nothing else.
+fn map_picking(settings: &InputSettings, desk: &Desk, pad: Option<&Pad>, picking: [bool; 2]) -> Remote {
     let mouse = settings.co_star != CoStar::Mouse;
     let key = |a: Action| {
-        settings.keyboard.both(a).into_iter().filter(|&b| !(picking && (b == LEFT_CLICK || b == RIGHT_CLICK))).map(|b| keyboard_value(desk, b, mouse)).fold(0.0, f32::max)
+        settings.keyboard.both(a).into_iter().filter(|&b| !(picking[0] && b == LEFT_CLICK || picking[1] && b == RIGHT_CLICK)).map(|b| keyboard_value(desk, b, mouse)).fold(0.0, f32::max)
     };
     let padv = |a: Action| {
         let back = pad.is_some_and(|p| back_button_held(settings, p, a));
@@ -515,10 +531,10 @@ fn map_picking(settings: &InputSettings, desk: &Desk, pad: Option<&Pad>, picking
             remote.buttons |= bit;
         }
     }
-    if picking && keyboard_value(desk, LEFT_CLICK, mouse) > 0.5 {
+    if picking[0] && keyboard_value(desk, LEFT_CLICK, mouse) > 0.5 {
         remote.buttons |= button::A;
     }
-    if picking && keyboard_value(desk, RIGHT_CLICK, mouse) > 0.5 {
+    if picking[1] && keyboard_value(desk, RIGHT_CLICK, mouse) > 0.5 {
         remote.buttons |= button::B;
     }
     remote.shake = key(Action::Shake) > 0.5 || padv(Action::Shake) >= settings.trigger_threshold;
@@ -644,6 +660,9 @@ enum Pointing {
 struct Host {
     settings: InputSettings,
     desk: Desk,
+    /// Whether the mouse's left and right buttons are the menus' A and B, each since it went down
+    /// last (see [`set_menu_pick`]).
+    picking: [bool; 2],
     /// Buttons pressed by [`tap`], for the next sample only.
     tapped: u32,
     /// A shake of the remote asked for by [`tap_shake`], for the next sample only.
@@ -718,6 +737,7 @@ impl Host {
         Self {
             settings: InputSettings::default(),
             desk: Desk::default(),
+            picking: [false; 2],
             tapped: 0,
             tapped_shake: false,
             held: 0,
@@ -832,6 +852,16 @@ impl Host {
             self.pad_gone = None;
             if !self.menu_open {
                 self.tapped |= button::PLUS;
+            }
+        }
+        if take {
+            // (Another read is a menu's, which may be binding one of these.)
+            for c in &mut pads {
+                for (button, _) in BACK_BUTTONS {
+                    if !on_the_back(c.kind, button) && unbound(&self.settings, button) {
+                        c.pad.set_button(button, false);
+                    }
+                }
             }
         }
         pads.iter().map(|c| c.pad).reduce(|a, b| a.merge(&b))
@@ -994,10 +1024,21 @@ impl Host {
         self.real_used.is_some_and(|used| self.tracker.touched().is_none_or(|touched| used + device::HANDOVER >= touched))
     }
 
+    /// What the mouse's left and right buttons are (with `menu`, A and B; else as bound) is settled
+    /// as each goes down: one held as a menu opens or closes is not a press of the other.
+    fn settle_picks(&mut self, menu: bool) {
+        for (picks, button) in self.picking.iter_mut().zip([MouseButton::Left, MouseButton::Right].map(mouse_index)) {
+            if !self.desk.mouse[button] || self.desk.tapped_mouse[button] {
+                *picks = menu;
+            }
+        }
+    }
+
     fn sample(&mut self) -> Remote {
         let now = Instant::now();
         let dt = self.last_sample.map_or(0.0, |t| (now - t).as_secs_f32().min(0.1));
         self.last_sample = Some(now);
+        self.settle_picks(menu_pick());
         // (Read whatever follows: what the remote did while a menu was open is not for later.)
         let real = self.real(0);
         if real.is_none() {
@@ -1041,18 +1082,16 @@ impl Host {
         }
         let pad = self.read_pad(true);
         let felt = self.feel.read(self.motion.as_ref(), dt);
-        // The remote's sounds come from the gamepad's grips while it is played on (on one that can
-        // play them).
-        pad_speaker::set_wanted(self.settings.pad_speaker && self.tracker.on_gamepad());
-        // The thumb drawn across the trackpad, or the pointer gliding on after it, ticks under
-        // the thumb (on a pad with haptics there: a Steam Controller's).
+        // The remote's sounds come from the grips of the gamepad in the player's hands, where they
+        // can play them; and the thumb drawn across its trackpad, or the pointer gliding on after
+        // it, ticks under the thumb, where there are haptics (a Steam Controller has both).
+        pad_speaker::set_wanted(self.settings.pad_speaker);
         #[cfg(not(test))]
-        if self.settings.touchpad_pointer
-            && let Some(Pads { others: Others::Sdl(sdl), .. }) = self.pads.as_ref()
-        {
-            sdl.trackpad_travel(felt.travel);
+        if let Some(Pads { others: Others::Sdl(sdl), .. }) = self.pads.as_ref() {
+            let name = self.tracker.pad_name().filter(|_| self.tracker.on_gamepad() && !self.real_leads());
+            sdl.in_hand(name, if self.settings.touchpad_pointer { felt.travel } else { 0.0 });
         }
-        let mut remote = map_picking(&self.settings, &self.desk, pad.as_ref(), menu_pick());
+        let mut remote = map_picking(&self.settings, &self.desk, pad.as_ref(), self.picking);
         remote.buttons |= std::mem::take(&mut self.tapped) | self.held;
         remote.shake |= std::mem::take(&mut self.tapped_shake) || felt.shake && self.settings.motion_shake;
         // The mouse's taps are the second player's to use up, if that player's remote is
@@ -1381,7 +1420,7 @@ impl Host {
             CoStar::Mouse => Prompts::KeyboardMouse,
             CoStar::Gamepad => match style {
                 // The setting names the make of pad whose pictures are shown.
-                PromptStyle::Xbox | PromptStyle::PlayStation | PromptStyle::Switch => style.shown(Device::Gamepad(PadKind::Xbox)),
+                PromptStyle::Xbox | PromptStyle::PlayStation | PromptStyle::Switch | PromptStyle::Steam => style.shown(Device::Gamepad(PadKind::Xbox)),
                 _ => Prompts::Gamepad(self.second.kind.unwrap_or_else(|| self.tracker.pad_kind())),
             },
             CoStar::Headset => Prompts::Vr(self.second.hands.map_or_else(VrPad::default, |(_, kind)| kind)),
@@ -1600,9 +1639,6 @@ pub fn rumble_second(on: bool) {
 /// before the program exits, as a pad read through SDL goes on shaking when the order to stop
 /// never reaches it.
 pub fn stop_rumble() {
-    // (The program is ending: Steam goes back to its desktop layout for the controller.)
-    #[cfg(all(windows, not(test)))]
-    injected::leaving();
     with_host(|h| {
         (h.rumbling, h.rumbling_second) = (false, false);
         h.update_rumble();
@@ -1616,11 +1652,49 @@ pub fn stop_rumble() {
         }
     });
 }
+
+/// Steam's own controls for a Steam Controller, kept out of the game while it runs (Windows, where
+/// `injected.rs` says how; on the other systems none of these does anything).
+pub mod steam {
+    use std::path::Path;
+
+    /// At the program's start: where the settings are, beside which it is noted that Steam has
+    /// been told to use another layout. The launcher (`game` false) puts Steam back at once if a
+    /// game that crashed or was killed left it changed; the game does a while after its window is
+    /// there, if it has no use for the change itself.
+    pub fn keep_note_in(folder: &Path, game: bool) {
+        #[cfg(all(windows, not(test)))]
+        super::injected::keep_note_in(folder, game);
+        #[cfg(not(all(windows, not(test))))]
+        let _ = (folder, game);
+    }
+
+    /// The game gave the screen a display mode of its own (`true`), or the desktop's back.
+    pub fn display_mode_taken(taken: bool) {
+        #[cfg(all(windows, not(test)))]
+        super::injected::set_own_mode(taken);
+        #[cfg(not(all(windows, not(test))))]
+        let _ = taken;
+    }
+
+    /// The program ends and Steam is not told: Windows is shutting down, or the game starts again
+    /// at once. [`give_back`] does nothing after it.
+    pub fn leave_alone() {
+        #[cfg(all(windows, not(test)))]
+        super::injected::leave_alone();
+    }
+
+    /// The program ends: Steam has its desktop controls again. Called last, when nothing is left
+    /// to do, as it takes a third of a second where Steam had been told (and three at most).
+    pub fn give_back() {
+        #[cfg(all(windows, not(test)))]
+        super::injected::leaving();
+    }
+}
+
 /// [`stop_rumble`] for the end after a crash, where the thread that crashed may hold the input
 /// in use: then nothing is done, rather than waiting for ever.
 pub fn stop_rumble_now() {
-    #[cfg(all(windows, not(test)))]
-    injected::leaving();
     let Ok(mut host) = HOST.try_lock() else { return };
     if let Some(h) = host.as_mut() {
         (h.rumbling, h.rumbling_second) = (false, false);
@@ -2002,21 +2076,74 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_click_held_as_a_menu_opens_or_closes_stays_what_it_was() {
+        let mut h = Host::new();
+        let left = mouse_index(MouseButton::Left);
+        let buttons = |h: &Host| map_picking(&h.settings, &h.desk, None, h.picking).buttons;
+        // Star bits shot (B) as a talk opens: B until it is let go, then A.
+        (h.desk.mouse[left], h.desk.tapped_mouse[left]) = (true, true);
+        h.settle_picks(false);
+        assert_eq!(buttons(&h), button::B);
+        h.desk.clear_taps();
+        h.settle_picks(true);
+        assert_eq!(buttons(&h), button::B, "still the press it was");
+        h.desk.mouse[left] = false;
+        h.settle_picks(true);
+        (h.desk.mouse[left], h.desk.tapped_mouse[left]) = (true, true);
+        h.settle_picks(true);
+        assert_eq!(buttons(&h), button::A);
+        // The click that closes it shoots nothing while it is held; the next one does, also one
+        // let go and made again between two reads.
+        h.desk.clear_taps();
+        h.settle_picks(false);
+        assert_eq!(buttons(&h), button::A);
+        h.desk.tapped_mouse[left] = true;
+        h.settle_picks(false);
+        assert_eq!(buttons(&h), button::B);
+    }
+
+    #[test]
+    fn buttons_named_as_a_back_ones_elsewhere_do_nothing_until_they_are_bound() {
+        let all = |kind| {
+            let mut pad = Pad::default();
+            BACK_BUTTONS.iter().for_each(|&(b, _)| pad.set_button(b, true));
+            plugged(kind, pad)
+        };
+        let mut h = Host::new();
+        // A Joy-Con's rail, squeezed by the hand that holds it.
+        h.test_pads = vec![all(PadKind::Switch)];
+        let r = h.sample();
+        assert_eq!((r.buttons, r.shake), (0, false));
+        assert!(h.read_pad(false).unwrap().button(PadButton::RightPaddle1), "a menu that binds one sees it");
+        h.settings.gamepad.set(Action::One, Some(GamepadBind::Button(PadButton::RightPaddle1)));
+        assert_eq!(h.sample().buttons, button::ONE);
+        // A DualSense Edge's two on the back do as a Steam Controller's upper ones; the two under
+        // its sticks change its profile.
+        h.settings = InputSettings::default();
+        h.test_pads = vec![all(PadKind::PlayStation)];
+        let r = h.sample();
+        assert_eq!((r.buttons, r.shake), (button::A | button::Z, false));
+        h.test_pads = vec![all(PadKind::Steam)];
+        let r = h.sample();
+        assert_eq!((r.buttons, r.shake), (button::A | button::Z | button::C, true));
+    }
+
+    #[test]
     fn in_a_menu_the_left_button_picks_and_does_not_go_back() {
         let s = InputSettings::default();
         let click = desk(&[], &[MouseButton::Left]);
         // In play it shoots star bits (B), as bound.
-        assert_eq!(map_picking(&s, &click, None, false).buttons, button::B);
+        assert_eq!(map_picking(&s, &click, None, [false; 2]).buttons, button::B);
         // In a menu, it is A and nothing else.
-        assert_eq!(map_picking(&s, &click, None, true).buttons, button::A);
+        assert_eq!(map_picking(&s, &click, None, [true; 2]).buttons, button::A);
         // The right button spins in play, and goes back (B) in a menu.
         let right = desk(&[], &[MouseButton::Right]);
-        assert!(map_picking(&s, &right, None, false).shake);
-        let back = map_picking(&s, &right, None, true);
+        assert!(map_picking(&s, &right, None, [false; 2]).shake);
+        let back = map_picking(&s, &right, None, [true; 2]);
         assert_eq!((back.buttons, back.shake), (button::B, false));
         // The keys keep their bindings: Space is A, Backspace still goes back.
-        assert_eq!(map_picking(&s, &desk(&[Key::Space], &[]), None, true).buttons, button::A);
-        assert_eq!(map_picking(&s, &desk(&[Key::Backspace], &[]), None, true).buttons, button::B);
+        assert_eq!(map_picking(&s, &desk(&[Key::Space], &[]), None, [true; 2]).buttons, button::A);
+        assert_eq!(map_picking(&s, &desk(&[Key::Backspace], &[]), None, [true; 2]).buttons, button::B);
     }
 
     #[test]
@@ -2349,7 +2476,7 @@ mod tests {
     fn the_second_players_motion_outlasts_a_poll_between_the_two_reads() {
         let mut h = Host::new();
         h.settings.co_star = CoStar::Gamepad;
-        let turning = Motion { gyro: Some([0.0, -2.0, 0.0]), accel: Some([0.0, 1.0, 0.0]), touch: None };
+        let turning = Motion { gyro: Some([0.0, -2.0, 0.0]), accel: Some([0.0, 1.0, 0.0]), touch: None, trackball: false };
         let named = |name: &str, motion| Connected { name: name.into(), motion, ..plugged(PadKind::PlayStation, Pad::default()) };
         h.test_pads = vec![named("One", None), named("Two", Some(turning))];
         h.sample();
@@ -2412,7 +2539,7 @@ mod tests {
     fn the_second_players_gamepad_points_by_its_own_turning() {
         let mut h = Host::new();
         h.settings.co_star = CoStar::Gamepad;
-        let turning = Motion { gyro: Some([0.0, -2.0, 0.0]), accel: Some([0.0, 1.0, 0.0]), touch: None };
+        let turning = Motion { gyro: Some([0.0, -2.0, 0.0]), accel: Some([0.0, 1.0, 0.0]), touch: None, trackball: false };
         let named = |name: &str, motion| Connected { name: name.into(), motion, ..plugged(PadKind::PlayStation, Pad::default()) };
         h.test_pads = vec![named("One", None), named("Two", Some(turning))];
         h.sample();
@@ -2524,6 +2651,8 @@ mod tests {
         assert_eq!(h.second_prompts(), Some(Prompts::Gamepad(PadKind::PlayStation)));
         h.settings.prompts = PromptStyle::Switch;
         assert_eq!(h.second_prompts(), Some(Prompts::Gamepad(PadKind::Switch)));
+        h.settings.prompts = PromptStyle::Steam;
+        assert_eq!(h.second_prompts(), Some(Prompts::Gamepad(PadKind::Steam)));
         // The keyboard's pictures for the first player are no reason to show them for a pad.
         h.settings.prompts = PromptStyle::Keyboard;
         assert_eq!(h.second_prompts(), Some(Prompts::Gamepad(PadKind::PlayStation)));

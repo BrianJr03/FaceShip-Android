@@ -453,12 +453,13 @@ pub fn dev_graph(art: &Art, view: &View, frames: &[f32], refresh_ms: Option<f32>
     if let Some(r) = refresh_ms.filter(|r| (r - sixty).abs() > sixty * 0.04 && *r < top) {
         lines.push((r, [214, 176, 255, 255]));
     }
-    // The labels are pushed apart where two lines are close, the 60 frames one up.
+    // The labels are pushed apart where two lines are close, the upper one up.
     let label_height = font.cell_height * scale;
     let ys: Vec<f32> = lines.iter().map(|(ms, _)| (y1 - (ms / top).clamp(0.0, 1.0) * h - thickness / 2.0).round()).collect();
     let mut label_ys = ys.clone();
-    if ys.len() == 2 && ys[1] - ys[0] < label_height {
-        label_ys[0] = ys[1] - label_height;
+    if ys.len() == 2 && (ys[1] - ys[0]).abs() < label_height {
+        let (upper, lower) = if ys[0] <= ys[1] { (0, 1) } else { (1, 0) };
+        label_ys[upper] = ys[lower] - label_height;
     }
     for (i, (ms, color)) in lines.into_iter().enumerate() {
         let y = ys[i];

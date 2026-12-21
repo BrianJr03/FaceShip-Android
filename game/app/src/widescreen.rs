@@ -409,7 +409,9 @@ pub fn hle_cull_aspect(c: &mut Cpu) {
 pub fn hle_cull_frustum(c: &mut Cpu) {
     let planes = c.r[4];
     orig_fn_80231210(c);
-    let margin = CULL_MARGIN.load(Ordering::Relaxed).max(immersive_margin());
+    // (Path tracing can be on in the settings of a card that traces nothing.)
+    let traced = if sb4_render::traces_light() { CULL_MARGIN.load(Ordering::Relaxed) } else { 0 };
+    let margin = traced.max(immersive_margin());
     if margin > 0 {
         for plane in 0..6 {
             let distance = planes + plane * 16 + 12;

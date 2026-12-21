@@ -926,8 +926,7 @@ pub fn list_item(
 }
 
 /// A value between the game's two arrows: the left one lowers it, the right one raises it.
-/// Returns how many steps to move: holding an arrow repeats, and the mouse wheel over the value
-/// steps too.
+/// Returns how many steps to move: holding an arrow repeats.
 #[track_caller]
 pub fn stepper(ui: &Ui, cx: &Cx, rect: Rect, id: Id, text: &str, enabled: bool) -> i32 {
     let side = rect.height();
@@ -989,13 +988,8 @@ pub fn stepper(ui: &Ui, cx: &Cx, rect: Rect, id: Id, text: &str, enabled: bool) 
             });
         }
     }
-    let response = ui.interact(middle, id.with("value"), Sense::hover());
-    if enabled && response.hovered() {
-        let wheel = ui.input(|i| i.raw_scroll_delta.y);
-        if wheel != 0.0 {
-            delta += wheel.signum() as i32;
-        }
-    }
+    // (The wheel scrolls the page: it stepped the value too, of whichever stepper came under the
+    // pointer on the way.)
     centered_text(ui, cx, middle, text, TEXT * cx.s, fade(color::TEXT, alpha));
     delta
 }

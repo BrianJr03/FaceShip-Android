@@ -303,9 +303,41 @@ impl Settings {
         std::fs::copy(path, &copy).ok().map(|_| copy)
     }
 
-    /// Writes `path` through a temporary file, so a crash never leaves half a file behind.
+    /// Why a settings file that is there cannot be opened at all, tried for a second: another program
+    /// (a backup, a virus scanner) can hold it for a moment, and a drive can fail. A program that
+    /// starts asks this first: with the defaults in place of what it holds, the next change would be
+    /// written over it. `None` when it can be opened, whatever is in it, or there is none.
+    pub fn held(path: &Path) -> Option<std::io::Error> {
+        for tries in 0.. {
+            match std::fs::File::open(path) {
+                Err(e) if path.is_file() => {
+                    if tries >= 10 {
+                        return Some(e);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                _ => break,
+            }
+        }
+        None
+    }
+
+    /// Writes `path` through a temporary file, so a crash never leaves half a file behind. A link
+    /// (to a file kept with others of its kind, or in a synced folder) stays one: the file it
+    /// leads to is written. (Where that cannot be, in a system's read-only store say, the link's
+    /// place gets a file of its own.)
     pub fn save_to(&self, path: &Path) -> Result<(), SettingsError> {
         let text = self.to_toml()?;
+        if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+            && let Ok(file) = std::fs::canonicalize(path)
+            && Self::write_whole(&file, &text).is_ok()
+        {
+            return Ok(());
+        }
+        Self::write_whole(path, &text)
+    }
+
+    fn write_whole(path: &Path, text: &str) -> Result<(), SettingsError> {
         if let Some(dir) = path.parent() {
             if !dir.as_os_str().is_empty() {
                 std::fs::create_dir_all(dir)?;
@@ -858,21 +890,23 @@ impl DisplaySettings {
 pub enum FramerateCap {
     /// The default on Windows and on a Mac (see [`FramerateCap::default`]).
     Uncapped,
-    /// Cap at the monitor's refresh rate. The default on Linux: pictures past the screen's rate
-    /// are never seen, and drawing them kept a handheld's graphics card (Radeon 890M, FSR from
-    /// 961x541 to 1080p at 120 Hz) busy all the time, its clock held down by its power limit,
-    /// for 320 pictures a second of which 120 showed; capped, half as busy and as smooth.
+    /// Cap at the monitor's refresh rate. The default on Linux and Android: pictures past the
+    /// screen's rate are never seen, and drawing them kept a handheld's graphics card (Radeon
+    /// 890M, FSR from 961x541 to 1080p at 120 Hz) busy all the time, its clock held down by its
+    /// power limit, for 320 pictures a second of which 120 showed; capped, half as busy and as
+    /// smooth. On an AYN Thor at 60 Hz, capped against uncapped: the same 59.5 pictures a
+    /// second, steadier (2.08 against 2.53 ms between them), the GPU's p95 12.6 against 14.5 ms.
     Monitor,
     /// Cap at `framerate_custom`.
     Custom,
 }
 
 impl Default for FramerateCap {
-    /// The monitor's refresh rate on Linux, where it was measured (see [`FramerateCap::Monitor`]);
-    /// uncapped elsewhere, as it has been since the first release: there the cap is the player's
-    /// to set, and nothing measured asks for another default.
+    /// The monitor's refresh rate on Linux and Android, where it was measured (see
+    /// [`FramerateCap::Monitor`]); uncapped elsewhere, as it has been since the first release:
+    /// there the cap is the player's to set, and nothing measured asks for another default.
     fn default() -> Self {
-        if cfg!(target_os = "linux") { Self::Monitor } else { Self::Uncapped }
+        if cfg!(any(target_os = "linux", target_os = "android")) { Self::Monitor } else { Self::Uncapped }
     }
 }
 
@@ -1658,9 +1692,9 @@ impl CoStar {
         match self {
             Self::Off => "Off",
             Self::Mouse => "Mouse",
-            Self::Gamepad => "Second gamepad",
+            Self::Gamepad => "Gamepad 2",
             Self::Headset => "Headset",
-            Self::WiiRemote => "Second Wii Remote",
+            Self::WiiRemote => "Wii Remote 2",
         }
     }
 }
@@ -1910,9 +1944,10 @@ impl InputSettings {
 
     /// Brings a version 5 file's gamepad layout up to date: − on View was the default until
     /// version 6, a second pause button beside + on Menu. View, freed, opens the port's menu.
-    /// A − the player put elsewhere stays.
+    /// A − the player put elsewhere stays, and so does one on View where nothing is + (it is
+    /// then the only pause button they have).
     fn from_version_5(&mut self) {
-        if self.gamepad.get(Action::Minus) == Some(GamepadBind::Button(PadButton::Select)) {
+        if self.gamepad.get(Action::Minus) == Some(GamepadBind::Button(PadButton::Select)) && self.gamepad.shown(Action::Plus).is_some() {
             self.gamepad.set(Action::Minus, None);
         }
     }
@@ -2664,6 +2699,8 @@ mod tests {
         assert_eq!(minus("version = 5\n[input.gamepad]\nminus = \"Button:North\"\n"), north);
         let view = Some(GamepadBind::Button(PadButton::Select));
         assert_eq!(minus("version = 6\n[input.gamepad]\nminus = \"Button:Select\"\n"), view);
+        // With nothing on +, it is the only pause button there is, and stays.
+        assert_eq!(minus("version = 5\n[input.gamepad]\nplus = \"\"\nminus = \"Button:Select\"\n"), view);
         // The default leaves it free.
         assert_eq!(Settings::default().input.gamepad.get(Action::Minus), None);
     }
@@ -2801,6 +2838,39 @@ mod tests {
             std::env::temp_dir().join(format!("sb4-settings-test-{}-{}", std::process::id(), name));
         let _ = std::fs::remove_dir_all(&dir);
         dir.join("nested").join(SETTINGS_FILE_NAME)
+    }
+
+    #[test]
+    fn a_file_that_opens_or_is_not_there_is_not_held() {
+        let path = temp_file("held");
+        assert!(Settings::held(&path).is_none(), "there is none yet");
+        Settings::default().save_to(&path).unwrap();
+        assert!(Settings::held(&path).is_none());
+        std::fs::write(&path, "not settings at all").unwrap();
+        assert!(Settings::held(&path).is_none(), "what is in it is another matter");
+        // Held by a program that shares it with nobody, as some virus scanners and backups do.
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let holder = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+            assert!(Settings::held(&path).is_some());
+            drop(holder);
+            assert!(Settings::held(&path).is_none());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_the_settings_stays_a_link() {
+        let path = temp_file("link");
+        let kept = path.with_file_name("kept-elsewhere.toml");
+        Settings::default().save_to(&kept).unwrap();
+        std::os::unix::fs::symlink(&kept, &path).unwrap();
+        let mut changed = Settings::default();
+        changed.audio.master_volume = 0.25;
+        changed.save_to(&path).unwrap();
+        assert!(std::fs::symlink_metadata(&path).unwrap().file_type().is_symlink());
+        assert_eq!(Settings::load_from(&kept).unwrap().audio.master_volume, 0.25);
     }
 
     fn customized() -> Settings {
@@ -2973,7 +3043,8 @@ mod tests {
     #[test]
     fn defaults_match_the_plan() {
         let s = Settings::default();
-        assert_eq!(s.graphics.framerate_cap, if cfg!(target_os = "linux") { FramerateCap::Monitor } else { FramerateCap::Uncapped });
+        let monitor = cfg!(any(target_os = "linux", target_os = "android"));
+        assert_eq!(s.graphics.framerate_cap, if monitor { FramerateCap::Monitor } else { FramerateCap::Uncapped });
         assert!(s.graphics.frame_interpolation);
         assert!(s.graphics.hd_textures, "the HD texture pack is on by default");
         assert!(!s.graphics.texture_pack && s.graphics.texture_pack_folder.is_none(), "no pack of the player's own until they choose one");
@@ -3350,7 +3421,7 @@ mod tests {
         for needle in [
             "aspect_ratio = \"auto\"",
             "hud = \"centered_16_9\"",
-            if cfg!(target_os = "linux") { "framerate_cap = \"monitor\"" } else { "framerate_cap = \"uncapped\"" },
+            if cfg!(any(target_os = "linux", target_os = "android")) { "framerate_cap = \"monitor\"" } else { "framerate_cap = \"uncapped\"" },
             "performance_overlay = \"off\"",
             "window_mode = \"borderless\"",
         ] {

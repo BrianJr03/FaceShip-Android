@@ -22,11 +22,16 @@
 //! frame generation, which needs it; otherwise Reflex is Vulkan's `VK_NV_low_latency2`, with no
 //! kit.
 //!
+//! Beside the kits: [`mend`], which puts right the crates of a build that are damaged on the
+//! player's drive, for `sb4` and the launcher.
+//!
 //! Not here, and why (see PLAN.md, "Upscalers"): Intel's frame generation and XeLL, which have
 //! no Vulkan path.
 #![forbid(unsafe_code)]
 
+pub mod mend;
 pub mod net;
+pub mod tar;
 
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
@@ -318,13 +323,25 @@ fn matches(path: &Path, size: u64, check: Check) -> std::io::Result<bool> {
 
 /// `file` in `dir`, downloading it first when it is missing or does not match.
 fn ensure_file(file: &File, dir: &Path) -> Result<PathBuf, String> {
+    if is_there(file, dir)? { Ok(dir.join(file.name)) } else { fetch_file(file, dir) }
+}
+
+/// Whether `file` is in `dir`, and the one it is pinned to.
+fn is_there(file: &File, dir: &Path) -> Result<bool, String> {
     let path = dir.join(file.name);
-    if path.is_file() {
-        if matches(&path, file.size, file.check).map_err(|e| format!("{}: {e}", path.display()))? {
-            return Ok(path);
-        }
+    if !path.is_file() {
+        return Ok(false);
+    }
+    let whole = matches(&path, file.size, file.check).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !whole {
         eprintln!("[kits] {} does not match its pin; downloading it again", path.display());
     }
+    Ok(whole)
+}
+
+/// Downloads `file` into `dir`, over whatever is there by its name.
+fn fetch_file(file: &File, dir: &Path) -> Result<PathBuf, String> {
+    let path = dir.join(file.name);
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     eprintln!("[kits] downloading {} ({:.0} MB) from {}", file.name, file.size as f64 / 1e6, file.url);
     let part = dir.join(format!("{}.part", file.name));
@@ -361,7 +378,14 @@ pub fn ensure(kit: &Kit, kits: &Path) -> Result<PathBuf, String> {
     match &kit.source {
         Source::Files(files) => {
             for file in *files {
-                ensure_file(file, &dir)?;
+                if !is_there(file, &dir)? {
+                    // Not whole from here, and not vouched for should the download fail: a file that
+                    // does not match is never used.
+                    if std::mem::take(&mut stamped_so) {
+                        let _ = std::fs::remove_file(&stamp);
+                    }
+                    fetch_file(file, &dir)?;
+                }
             }
         }
         Source::Archive { archive, take } => {

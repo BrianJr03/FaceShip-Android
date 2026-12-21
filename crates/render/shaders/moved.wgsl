@@ -146,22 +146,11 @@ fn fs_moved(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let scale = moved.drawn / moved.shown;
     let end = vec2<i32>(moved.drawn) - 1;
     let middle = vec2<i32>(floor(at * scale));
-    var low = vec3<f32>(1e9);
-    var high = vec3<f32>(-1e9);
-    // (The next brightest and the next darkest.)
-    var low2 = vec3<f32>(1e9);
-    var high2 = vec3<f32>(-1e9);
+    // (The colours are read below, where they are asked for.)
     var nearest = 2.0;
     var mover = middle;
-    var sum = vec3<f32>(0.0);
     for (var i = 0; i < 9; i++) {
         let p = clamp(middle + vec2<i32>(i % 3 - 1, i / 3 - 1), vec2<i32>(0), end);
-        let c = textureLoad(picture, p, 0).rgb;
-        sum += c;
-        low2 = min(low2, max(low, c));
-        high2 = max(high2, min(high, c));
-        low = min(low, c);
-        high = max(high, c);
         let d = textureLoad(depth, p, 0);
         if (d < nearest) {
             nearest = d;
@@ -175,19 +164,13 @@ fn fs_moved(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let there = vec2<i32>(floor(was * scale));
     var nearest_then = 2.0;
     var nearest_wide = nearest;
-    // (Whether a particle's solid part was at one of the nine there; and how many of nine places
-    // further apart it covers, there and here: see `PARTICLE_LARGE`.)
+    // (Whether a particle's solid part was at one of the nine there.)
     var particle_there = false;
-    var particles_then = 0;
-    var particles_now = 0;
-    let reach = max(1, i32(round(moved.drawn.y / PARTICLE_REACH)));
     for (var i = 0; i < 18; i++) {
         let d = vec2<i32>(i % 3 - 1, (i % 9) / 3 - 1) * select(1, 2, i >= 9);
         nearest_then = min(nearest_then, textureLoad(last_depth, clamp(there + d, vec2<i32>(0), end), 0));
         if (i < 9) {
             particle_there = particle_there || textureLoad(last_mask, clamp(there + d, vec2<i32>(0), end), 0).x > PARTICLE;
-            particles_then += i32(textureLoad(last_mask, clamp(there + d * reach, vec2<i32>(0), end), 0).x > PARTICLE);
-            particles_now += i32(textureLoad(mask, clamp(middle + d * reach, vec2<i32>(0), end), 0).x > PARTICLE);
         }
         if (i >= 9) {
             nearest_wide = min(nearest_wide, textureLoad(depth, clamp(middle + d, vec2<i32>(0), end), 0));
@@ -226,8 +209,25 @@ fn fs_moved(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     // stays with what it is over (`PARTICLE_SHOWS` in the uber shader), and so the spark stays
     // with it too, until the upscaler's next picture: taken out of the last picture, it left a
     // dark hole in the middle of its own glow, and put in from the picture drawn, a hard square.
-    let particle_then = particle_there && particles_then >= PARTICLE_LARGE;
-    let particle_now = textureLoad(mask, middle, 0).x > PARTICLE && particles_now >= PARTICLE_LARGE;
+    // (How many of nine places further apart it covers, there or here: counted only where there is
+    // one, which is nearly nowhere.)
+    let reach = max(1, i32(round(moved.drawn.y / PARTICLE_REACH)));
+    var particle_then = particle_there;
+    if (particle_there) {
+        var covers = 0;
+        for (var i = 0; i < 9; i++) {
+            covers += i32(textureLoad(last_mask, clamp(there + vec2<i32>(i % 3 - 1, i / 3 - 1) * reach, vec2<i32>(0), end), 0).x > PARTICLE);
+        }
+        particle_then = covers >= PARTICLE_LARGE;
+    }
+    var particle_now = textureLoad(mask, middle, 0).x > PARTICLE;
+    if (particle_now) {
+        var covers = 0;
+        for (var i = 0; i < 9; i++) {
+            covers += i32(textureLoad(mask, clamp(middle + vec2<i32>(i % 3 - 1, i / 3 - 1) * reach, vec2<i32>(0), end), 0).x > PARTICLE);
+        }
+        particle_now = covers >= PARTICLE_LARGE;
+    }
     let jumped = textureLoad(mask, mover, 0).x;
     let uv = clamp(at * scale, vec2<f32>(0.5), moved.drawn - 0.5) / vec2<f32>(textureDimensions(picture));
     if (any(was < vec2<f32>(0.0)) || any(was > moved.shown) || another || (jumped > JUMPED && jumped <= PARTICLE)) {
@@ -245,6 +245,26 @@ fn fs_moved(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     } else {
         color = last_at(was);
     }
+    if (moved.relit != 0.0) {
+        // (Drawn in another light, and grainy with it, the colours drawn say nothing of what
+        // these are to be: the last picture is not held to them. What has changed since stays as
+        // it was until the upscaler's next picture, the game's next frame.)
+        return vec4<f32>(color, 1.0);
+    }
+    var low = vec3<f32>(1e9);
+    var high = vec3<f32>(-1e9);
+    // (The next brightest and the next darkest.)
+    var low2 = vec3<f32>(1e9);
+    var high2 = vec3<f32>(-1e9);
+    var sum = vec3<f32>(0.0);
+    for (var i = 0; i < 9; i++) {
+        let c = textureLoad(picture, clamp(middle + vec2<i32>(i % 3 - 1, i / 3 - 1), vec2<i32>(0), end), 0).rgb;
+        sum += c;
+        low2 = min(low2, max(low, c));
+        high2 = max(high2, min(high, c));
+        low = min(low, c);
+        high = max(high, c);
+    }
     let room = (high - low) * DETAIL_SHARE + moved.detail;
     let below = low - room - (low2 - low) * POINT_SHARE;
     let above = high + room + (high - high2) * POINT_SHARE;
@@ -256,11 +276,5 @@ fn fs_moved(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let change = abs(sum - sum_then) / 9.0;
     let changed = (high - low) * CHANGED + moved.detail * 0.5;
     let held = smoothstep(changed, 2.0 * changed, change);
-    if (moved.relit != 0.0) {
-        // (Drawn in another light, and grainy with it, the colours drawn say nothing of what
-        // these are to be: the last picture is not held to them. What has changed since stays as
-        // it was until the upscaler's next picture, the game's next frame.)
-        return vec4<f32>(color, 1.0);
-    }
     return vec4<f32>(mix(color, clamp(color, below, above), held), 1.0);
 }

@@ -193,6 +193,8 @@ pub(crate) enum Install {
     /// A newer Rust, through the rustup already there: `channel` is what it updates, `stable` or
     /// the toolchain builds use instead of the default (see `build::GnuRust`).
     RustUpdate { rustup: PathBuf, channel: String },
+    /// The stable Rust, through a rustup that has no default Rust (Arch's package comes so).
+    RustDefault { rustup: PathBuf },
     /// rustup's Rust for Microsoft's tools, beside a default Rust that builds for Windows' GNU
     /// tools (see `build::GnuRust`), through the rustup already there.
     RustMsvc { rustup: PathBuf, toolchain: String },
@@ -220,9 +222,11 @@ pub fn run(args: &Args, alone: bool) -> AnyResult<()> {
     heading("Your game");
     let chosen = find_game(args, &ask, &root)?;
     let game = &chosen.game;
+    // (Files of this version that are in the folder already are used as they are: see `put_game`.)
+    let there = games_in(&root).iter().any(|(region, _)| *region == chosen.region);
     let key = match game {
-        Game::Image(image) => key_for(image, args, &ask)?,
-        Game::Folder(_) => None,
+        Game::Image(image) if !there => key_for(image, args, &ask)?,
+        _ => None,
     };
     let dest = folder_for(&root, chosen.region);
     say_version_change(&root, chosen.region, &dest);
@@ -268,7 +272,7 @@ pub fn run(args: &Args, alone: bool) -> AnyResult<()> {
 
     // Room for all of it, before any of it starts.
     let mut need = build::needed_gb(&root, &wanted);
-    if !matches!(game, Game::Folder(dir) if dir.starts_with(&dest)) {
+    if !there && !matches!(game, Game::Folder(dir) if dir.starts_with(&dest)) {
         need += GAME_GB;
     }
     need += installs.iter().map(Install::gb).sum::<f64>();
@@ -832,7 +836,9 @@ fn find_game(args: &Args, ask: &Ask, root: &Path) -> AnyResult<Chosen> {
     for (region, dir) in &have {
         options.push((*region, Some(dir.clone()), None));
     }
-    for copy in found_games() {
+    // (Where nobody can answer, a folder that has the game keeps it whatever is found: an update
+    // that runs by itself does not look through the player's folders, which macOS asks about.)
+    for copy in if ask.can || have.is_empty() { found_games() } else { Vec::new() } {
         if !have.iter().any(|(region, _)| *region == copy.region) {
             options.push((copy.region, None, Some(copy)));
         }
@@ -1089,7 +1095,7 @@ fn put_game(root: &Path, chosen: &Chosen, key: Option<&[u8; 16]>) -> AnyResult<P
         }
     }
     let partial = root.join(format!("{name}.partial"));
-    let marker = partial.join(".sb4-setup-partial");
+    let marker = partial.join(MARKER);
     if partial.exists() {
         let ours = marker.is_file() || std::fs::read_dir(&partial).is_ok_and(|mut d| d.next().is_none());
         if !ours {
@@ -1131,10 +1137,36 @@ fn put_game(root: &Path, chosen: &Chosen, key: Option<&[u8; 16]>) -> AnyResult<P
         }
     }
     println!();
-    std::fs::remove_file(&marker)?;
-    std::fs::rename(&partial, &dest)?;
+    // (With the marker still in it: a folder that could not be renamed is this program's to use
+    // again. Left behind in the game's folder it says nothing.)
+    rename_soon(&partial, &dest).map_err(|e| {
+        format!(
+            "the game's files are ready, but {} could not be renamed to {} ({e}): another program has a file in it open (a virus scanner, or a window showing the folder). Close it, then run setup again",
+            partial.display(),
+            dest.display()
+        )
+    })?;
+    let _ = std::fs::remove_file(dest.join(MARKER));
     println!("The game's files are in {}.", dest.display());
     Ok(dest)
+}
+
+/// What a folder this program is still filling holds.
+const MARKER: &str = ".sb4-setup-partial";
+
+/// A folder renamed, tried for a few seconds where it is refused: on Windows (and in the first
+/// WSL, whose folders are Windows') a virus scanner or the search index has a new file open for a
+/// moment, and the folder cannot be renamed meanwhile.
+fn rename_soon(from: &Path, to: &Path) -> std::io::Result<()> {
+    let started = std::time::Instant::now();
+    loop {
+        match std::fs::rename(from, to) {
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && started.elapsed().as_secs() < 5 => {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            done => return done,
+        }
+    }
 }
 
 fn list_files(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
@@ -1263,6 +1295,7 @@ impl Install {
             }
             Install::Rust => "Rust (about 1 GB)".into(),
             Install::RustUpdate { .. } => "a newer Rust".into(),
+            Install::RustDefault { .. } => "Rust, through the rustup that is here (about 1 GB)".into(),
             Install::RustMsvc { .. } => "Rust for Microsoft's C++ tools, beside your Rust for the GNU ones (about 1 GB)".into(),
         }
     }
@@ -1271,7 +1304,7 @@ impl Install {
     /// tools go on the system's drive, which may be another: see `build_tools_gb`.
     pub(crate) fn gb(&self) -> f64 {
         match self {
-            Install::Rust | Install::RustMsvc { .. } => RUST_GB,
+            Install::Rust | Install::RustMsvc { .. } | Install::RustDefault { .. } => RUST_GB,
             #[cfg(target_os = "linux")]
             Install::Toolchain => crate::toolchain::DISK_GB + 0.1,
             #[cfg(target_os = "macos")]
@@ -1284,7 +1317,7 @@ impl Install {
 
     /// Whether this is Rust, new or made newer: what Rust's own licences cover.
     pub(crate) fn is_rust(&self) -> bool {
-        matches!(self, Install::Rust | Install::RustUpdate { .. } | Install::RustMsvc { .. })
+        matches!(self, Install::Rust | Install::RustUpdate { .. } | Install::RustMsvc { .. } | Install::RustDefault { .. })
     }
 
     /// Whether this is Microsoft's: installing it accepts Microsoft's licence, and it goes on
@@ -1434,6 +1467,13 @@ impl Install {
                     return Err(format!("`rustup update {channel}` did not succeed: run it in a terminal, then run setup again").into());
                 }
             }
+            Install::RustDefault { rustup } => {
+                let ok = command(rustup).args(["default", "stable"]).status().is_ok_and(|s| s.success());
+                if !ok {
+                    return Err("`rustup default stable` did not succeed: run it in a terminal, then run setup again".into());
+                }
+                println!("Rust: installed.");
+            }
             Install::RustMsvc { rustup, toolchain } => {
                 build::install_msvc_rust(rustup, toolchain)?;
                 println!("Rust for Microsoft's tools: installed.");
@@ -1481,6 +1521,23 @@ fn installed_rust(toolchain: Option<&str>) -> Option<RustVersion> {
     build::rust_version(&String::from_utf8_lossy(&out.stdout))
 }
 
+/// Whether the cargo found runs.
+fn cargo_runs() -> bool {
+    rust_program("cargo").is_some_and(|cargo| command(cargo).arg("--version").output().is_ok_and(|out| out.status.success()))
+}
+
+/// What to do about a Rust that is too old once setup has done what it can: `toolchain` is the
+/// one builds use instead of the default, where there is one, and `by_rustup` whether the Rust is
+/// rustup's. An update of stable does nothing for a default that is pinned to an older version.
+fn too_old_advice(toolchain: Option<&str>, by_rustup: bool, chosen: Option<&str>) -> String {
+    match (toolchain, chosen) {
+        (Some(toolchain), _) => format!("run `rustup update {toolchain}`"),
+        (None, Some(chosen)) => format!("the environment variable RUSTUP_TOOLCHAIN chooses it ({chosen}): take it away"),
+        (None, None) if by_rustup => "it is still your default: run `rustup default stable`".into(),
+        (None, None) => "install Rust from https://rustup.rs".into(),
+    }
+}
+
 fn plan_rust(ask: &Ask) -> AnyResult<Option<Install>> {
     let oldest = oldest_rust_text();
     if build::cargo_found() {
@@ -1504,7 +1561,19 @@ fn plan_rust(ask: &Ask) -> AnyResult<Option<Install>> {
             return Ok(Some(Install::RustMsvc { rustup: rustup.clone(), toolchain: gnu.twin.clone() }));
         }
         let toolchain = gnu.as_ref().map(|gnu| gnu.twin.as_str());
-        let Some(version) = installed_rust(toolchain).filter(|version| *version < OLDEST_RUST) else {
+        let installed = installed_rust(toolchain);
+        // A rustup with no Rust chosen has the programs' names on the path, and none of them runs.
+        if installed.is_none()
+            && !cargo_runs()
+            && let Some(rustup) = rust_program("rustup")
+        {
+            say("rustup is here, but it has no Rust set as its default. Its stable Rust is installed and set so (about 1 GB, in your home folder).");
+            if !ask.install("Install it now (rustup default stable)?") {
+                return Err("Rust is needed to build the game: run `rustup default stable`, then run setup again".into());
+            }
+            return Ok(Some(Install::RustDefault { rustup }));
+        }
+        let Some(version) = installed.filter(|version| *version < OLDEST_RUST) else {
             match toolchain {
                 Some(toolchain) => println!("Rust: found (builds use {toolchain}, as the default builds for Windows' GNU tools)."),
                 None => println!("Rust: found."),
@@ -1547,7 +1616,7 @@ fn install_rust() -> AnyResult<()> {
     let file = format!("rustup-init{}", std::env::consts::EXE_SUFFIX);
     let url = format!("https://static.rust-lang.org/rustup/dist/{target}/{file}");
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
-    let dir = std::env::temp_dir().join(format!("faceship-setup-{}-{nanos}", std::process::id()));
+    let dir = crate::toolchain::temp_for_programs().join(format!("faceship-setup-{}-{nanos}", std::process::id()));
     #[allow(unused_mut)] // the folder is set to this user only where there are such modes
     let mut folder = std::fs::DirBuilder::new();
     #[cfg(unix)]
@@ -1606,8 +1675,12 @@ fn check_rust() -> AnyResult<()> {
     if let Some(version) = installed_rust(toolchain)
         && version < OLDEST_RUST
     {
-        let channel = toolchain.unwrap_or("stable");
-        return Err(format!("Rust {} is here, and FaceShip needs {} or newer: run `rustup update {channel}`, then run setup again", build::rust_version_text(version), oldest_rust_text()).into());
+        let chosen = std::env::var("RUSTUP_TOOLCHAIN").ok();
+        let advice = too_old_advice(toolchain, rust_program("rustup").is_some(), chosen.as_deref());
+        return Err(format!("Rust {} is here, and FaceShip needs {} or newer: {advice}, then run setup again", build::rust_version_text(version), oldest_rust_text()).into());
+    }
+    if installed_rust(toolchain).is_none() && !cargo_runs() {
+        return Err("Rust's cargo is here, but it does not run: if it came with rustup, run `rustup default stable`, else install Rust from https://rustup.rs; then run setup again".into());
     }
     Ok(())
 }
@@ -2824,7 +2897,14 @@ mod tests {
         std::fs::write(second.join("sys").join("extra.bin"), b"europe").unwrap();
         let america = Chosen { game: Game::Folder(first.clone()), region: Region::NorthAmerica };
         let europe = Chosen { game: Game::Folder(second.clone()), region: Region::Europe };
+        // (A folder that was being filled when setup was stopped, or that could not be renamed, is
+        // this program's own, and is filled again.)
+        let begun = root.join("extracted.partial");
+        std::fs::create_dir_all(&begun).unwrap();
+        std::fs::write(begun.join(MARKER), b"").unwrap();
+        std::fs::write(begun.join("half.bin"), b"x").unwrap();
         assert_eq!(put_game(&root, &america, None).unwrap(), root.join("extracted"));
+        assert!(!root.join("extracted").join("half.bin").exists() && !root.join("extracted").join(MARKER).exists());
         assert_eq!(put_game(&root, &europe, None).unwrap(), root.join("extracted-SB4P01"));
         assert_eq!(std::fs::read(root.join("extracted").join("files").join("a.bin")).unwrap(), b"america", "America's files were left where they were");
         assert!(root.join("extracted-SB4P01").join("sys").join("extra.bin").is_file());
@@ -2866,6 +2946,18 @@ mod tests {
         assert!(tell_launcher_in(&settings, &root, &other).is_err());
         assert_eq!(std::fs::read_to_string(&settings).unwrap(), "not [ toml");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_rust_that_stays_too_old_is_told_what_changes_it() {
+        // `rustup update stable` was run, and the default is pinned to an older one.
+        assert!(too_old_advice(None, true, None).contains("rustup default stable"));
+        assert!(too_old_advice(None, true, Some("1.90.0")).contains("RUSTUP_TOOLCHAIN"));
+        assert_eq!(too_old_advice(Some("stable-x86_64-pc-windows-msvc"), true, None), "run `rustup update stable-x86_64-pc-windows-msvc`");
+        assert!(too_old_advice(None, false, None).contains("rustup.rs"));
+        let rustup = PathBuf::from("rustup");
+        let default = Install::RustDefault { rustup };
+        assert!(default.is_rust() && default.gb() > 0.5 && !default.is_microsoft());
     }
 
     #[test]

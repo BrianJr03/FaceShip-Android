@@ -74,6 +74,25 @@ const RUMBLE_HZ: f32 = 160.0;
 const RUMBLE_LEVEL: f32 = 0.6;
 const RUMBLE_EASE: f32 = 0.008;
 
+/// This many reports refused in a row (a tenth of a second of them) and the grips are given up.
+const REFUSED: u32 = 20;
+
+/// How loud the player has the remote's sounds, 0 (off) to 1 (an `f32`'s bits).
+static VOLUME: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+
+fn volume() -> f32 {
+    f32::from_bits(VOLUME.load(Ordering::Relaxed))
+}
+
+/// Plays the remote's sounds at `level` from here on (0 is off, 1 full), as the PC's speakers
+/// would: the player's volumes, or 0 while the game is hushed or fast-forwarded.
+pub fn set_volume(level: f32) {
+    let level = level.clamp(0.0, 1.0);
+    if VOLUME.swap(level.to_bits(), Ordering::Relaxed) != level.to_bits() && level == 0.0 {
+        queue().samples.clear();
+    }
+}
+
 /// How hard the motor runs now, 0 to 1 (an `f32`'s bits).
 static RUMBLE: AtomicU32 = AtomicU32::new(0);
 
@@ -100,6 +119,17 @@ struct Queue {
     /// one is open whose grips can, and the player wants them there.
     remote: Option<u32>,
     wanted: bool,
+}
+
+impl Queue {
+    /// Enough is queued to start (again) with: [`START`] of it, or all there is of a sound shorter
+    /// than that.
+    fn ready(&self) -> bool {
+        let start = (START.as_secs_f64() * self.rate as f64) as usize;
+        self.wanted
+            && !self.samples.is_empty()
+            && (self.samples.len() >= start || self.last.is_none_or(|last| last.elapsed() >= START))
+    }
 }
 
 struct Shared {
@@ -148,6 +178,10 @@ pub fn push(remote: u32, samples: &[i16], rate: u32, gain: f32) -> bool {
     let mut queue = queue();
     if !queue.wanted || queue.remote != Some(remote) || rate == 0 {
         return false;
+    }
+    // (Not to be heard: gone at once, as if played.)
+    if volume() == 0.0 {
+        return true;
     }
     queue.rate = rate;
     queue
@@ -259,6 +293,7 @@ impl Resampler {
 /// The thread that plays one controller's grips, while it is open.
 pub(crate) struct Player {
     running: Arc<AtomicBool>,
+    failed: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -266,34 +301,56 @@ impl Player {
     /// Starts playing the controller at HID `path` (opened again, for the thread alone), at 8000
     /// samples a second if `full` (on its cable or through its puck), else 4000 (over Bluetooth).
     pub(crate) fn start(path: CString, full: bool, hid: HidFunctions) -> Option<Player> {
-        let running = Arc::new(AtomicBool::new(true));
-        let theirs = running.clone();
+        let (running, failed) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicBool::new(false)));
+        let theirs = (running.clone(), failed.clone());
         let thread = std::thread::Builder::new()
             .name("sb4-pad-speaker".into())
-            .spawn(move || play(&path, full, hid, &theirs))
+            .spawn(move || play(&path, full, hid, &theirs.0, &theirs.1))
             .ok()?;
         Some(Player {
             running,
+            failed,
             thread: Some(thread),
         })
     }
-}
 
-impl Drop for Player {
-    fn drop(&mut self) {
-        self.running.store(false, Ordering::Relaxed);
-        SHARED.more.notify_all();
+    /// The controller could not be opened, or takes no sound: its motor and the remote's sounds
+    /// are to be played another way.
+    pub(crate) fn failed(&self) -> bool {
+        self.failed.load(Ordering::Relaxed)
+    }
+
+    /// Ends it and waits until it has let go of the controller, for the moment before SDL itself
+    /// is let go.
+    pub(crate) fn finish(mut self) {
+        self.stop();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
     }
+
+    fn stop(&self) {
+        self.running.store(false, Ordering::Relaxed);
+        SHARED.more.notify_all();
+    }
 }
 
-fn play(path: &CString, full: bool, hid: HidFunctions, running: &AtomicBool) {
+impl Drop for Player {
+    /// (Not waited for: a report on its way to a controller that is out of reach may take
+    /// seconds, and the thread that lets go of it reads every other gamepad.)
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn play(path: &CString, full: bool, hid: HidFunctions, running: &AtomicBool, failed: &AtomicBool) {
+    // SAFETY: SDL's own function, given a path it gave.
     let device = unsafe { (hid.open_path)(path.as_ptr()) };
     if device.is_null() {
+        failed.store(true, Ordering::Relaxed);
         return;
     }
+    // SAFETY: the device is open until the end of this function, on this thread alone.
     let write = |report: &[u8]| unsafe { (hid.write)(device, report.as_ptr(), report.len()) } > 0;
     let (format, out_rate) = if full {
         (8u8, 8000u32)
@@ -307,21 +364,21 @@ fn play(path: &CString, full: bool, hid: HidFunctions, running: &AtomicBool) {
             .all(|&channel| write(&[0x86, op, channel, format]))
     };
     let mut out = [0f32; SAMPLES];
+    let mut refused = 0;
     while running.load(Ordering::Relaxed) {
         // Waits until enough is queued to start.
         {
             let mut queue = queue();
-            loop {
-                if !running.load(Ordering::Relaxed) {
-                    break;
-                }
-                let start = (START.as_secs_f64() * queue.rate as f64) as usize;
-                if queue.wanted && queue.samples.len() >= start || rumble() > 0.0 {
-                    break;
-                }
+            while running.load(Ordering::Relaxed) && !queue.ready() && rumble() == 0.0 {
+                // (The end of a sound too short to start by itself is looked for again sooner.)
+                let again = if queue.samples.is_empty() {
+                    Duration::from_millis(250)
+                } else {
+                    START
+                };
                 queue = SHARED
                     .more
-                    .wait_timeout(queue, Duration::from_millis(250))
+                    .wait_timeout(queue, again)
                     .unwrap_or_else(|e| e.into_inner())
                     .0;
             }
@@ -336,21 +393,33 @@ fn play(path: &CString, full: bool, hid: HidFunctions, running: &AtomicBool) {
         let mut fade = 0usize;
         let (mut phase, mut swing) = (0f32, 0f32);
         let ease = 1.0 - (-1.0 / (RUMBLE_EASE * out_rate as f32)).exp();
+        // The sound's queue is being played: once it has run dry, it is not until enough is there
+        // again (the motor's wave goes on meanwhile).
+        let mut flowing = false;
+        let mut loudness = volume();
         loop {
             let silent = {
                 let mut queue = queue();
                 let rate = queue.rate;
                 let quiet = queue.last.is_none_or(|last| last.elapsed() >= IDLE) || !queue.wanted;
-                resampler.fill(&mut out, &mut queue.samples, rate, out_rate);
+                flowing = !queue.samples.is_empty() && (flowing || queue.ready());
+                if flowing {
+                    resampler.fill(&mut out, &mut queue.samples, rate, out_rate);
+                } else {
+                    resampler.fill(&mut out, &mut VecDeque::new(), rate, out_rate);
+                }
                 quiet && queue.samples.is_empty()
             };
-            // The motor's wave under the sound.
+            // The motor's wave under the sound, whose volume moves to the one wanted across the
+            // report.
             let target = rumble() * RUMBLE_LEVEL;
+            let louder = (volume() - loudness) / SAMPLES as f32;
             for sample in out.iter_mut() {
+                loudness += louder;
                 swing += (target - swing) * ease;
                 phase = (phase + std::f32::consts::TAU * RUMBLE_HZ / out_rate as f32)
                     % std::f32::consts::TAU;
-                *sample = *sample * LEVEL + swing * phase.sin();
+                *sample = *sample * LEVEL * loudness + swing * phase.sin();
             }
             if silent && target == 0.0 && swing < 1e-3 || !running.load(Ordering::Relaxed) {
                 break;
@@ -366,7 +435,13 @@ fn play(path: &CString, full: bool, hid: HidFunctions, running: &AtomicBool) {
                 report[2 + i] = code;
                 report[2 + SAMPLES + i] = code;
             }
-            if !write(&report) || mode_given.elapsed() >= MODE_AGAIN {
+            let taken = write(&report);
+            refused = if taken { 0 } else { refused + 1 };
+            if refused >= REFUSED {
+                failed.store(true, Ordering::Relaxed);
+                break;
+            }
+            if !taken || mode_given.elapsed() >= MODE_AGAIN {
                 mode(MODE_ON);
                 mode_given = Instant::now();
             }
@@ -379,16 +454,24 @@ fn play(path: &CString, full: bool, hid: HidFunctions, running: &AtomicBool) {
                 next = now;
             }
         }
+        if refused > 0 {
+            // (Out of reach, or gone.)
+            if failed.load(Ordering::Relaxed) {
+                break;
+            }
+            continue;
+        }
         // A few silent reports, then the grips' mode is taken back.
         let mut silent = [0xFFu8; 64];
         silent[0] = 0x88;
         silent[1] = SAMPLES as u8;
-        for _ in 0..4 {
+        for _ in 0..if running.load(Ordering::Relaxed) { 4 } else { 0 } {
             write(&silent);
             std::thread::sleep(period);
         }
         mode(MODE_OFF);
     }
+    // SAFETY: opened above, and closed once.
     unsafe { (hid.close)(device) };
 }
 
@@ -403,6 +486,24 @@ mod tests {
         assert_eq!(mulaw(-1.0), 0x00);
         assert_eq!(mulaw(1000.0 / 32767.0), 0xCE);
         assert_eq!(mulaw(-1000.0 / 32767.0), 0x4E);
+    }
+
+    #[test]
+    fn a_sound_starts_with_enough_queued_or_with_all_there_is_of_it() {
+        let at = |samples: usize, since: Duration| Queue {
+            samples: std::iter::repeat_n(0.5, samples).collect(),
+            rate: 6000,
+            last: Instant::now().checked_sub(since),
+            remote: Some(0),
+            wanted: true,
+        };
+        assert!(!at(0, Duration::ZERO).ready());
+        assert!(!at(40, Duration::ZERO).ready(), "one packet: the next may come late");
+        assert!(at(162, Duration::ZERO).ready(), "27 ms of it");
+        assert!(at(40, START).ready(), "nothing more came: it was all there is");
+        let mut unwanted = at(162, Duration::ZERO);
+        unwanted.wanted = false;
+        assert!(!unwanted.ready());
     }
 
     #[test]

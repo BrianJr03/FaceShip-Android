@@ -85,7 +85,7 @@ fn release(cache: &Path) -> Result<Vec<u8>, String> {
 #[cfg(windows)]
 pub fn place(cache: &Path, dirs: &[PathBuf]) -> Result<(), String> {
     let dll = entry(&release(cache)?, DLL)?;
-    put(&dll, dirs)
+    put(DLL, &dll, dirs)
 }
 
 /// Puts Homebrew's `libSDL3.dylib` in each of `dirs`. SDL is optional, so a Mac without it gets a
@@ -100,7 +100,7 @@ pub fn place(cache: &Path, dirs: &[PathBuf]) -> Result<(), String> {
     // The file in Homebrew's folder is a link into its Cellar: the game gets the library itself.
     let dll = std::fs::read(&from).map_err(|e| format!("{}: {e}", from.display()))?;
     println!("copying {}", from.display());
-    put(&dll, dirs)
+    put(DLL, &dll, dirs)
 }
 
 /// Homebrew's `libSDL3.dylib`, with its links followed, when SDL 3 is installed.
@@ -120,14 +120,7 @@ pub fn place_moltenvk(cache: &Path, dirs: &[PathBuf]) -> Result<(), String> {
         None => crate::libs::mac_moltenvk(cache)?,
     };
     let bytes = std::fs::read(&from).map_err(|e| format!("{}: {e}", from.display()))?;
-    for dir in dirs {
-        let to = dir.join(NAME);
-        if std::fs::read(&to).is_ok_and(|have| have == bytes) {
-            continue;
-        }
-        std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&to, &bytes)).map_err(|e| format!("{}: {e} (is the game running?)", to.display()))?;
-    }
-    Ok(())
+    put(NAME, &bytes, dirs)
 }
 
 /// Linux: nothing where the system has an SDL 3 the programs accept; else the one from Debian's
@@ -141,7 +134,7 @@ pub fn place(cache: &Path, dirs: &[PathBuf]) -> Result<(), String> {
     }
     let library = libs::linux_sdl(cache)?;
     let bytes = std::fs::read(&library).map_err(|e| format!("{}: {e}", library.display()))?;
-    put(&bytes, dirs)
+    put(DLL, &bytes, dirs)
 }
 
 /// SDL's packed version as words: 3.2.20.
@@ -150,15 +143,16 @@ fn words(version: i32) -> String {
     format!("{}.{}.{}", version / 1_000_000, version / 1000 % 1000, version % 1000)
 }
 
-/// Writes `dll` as `DLL` in each folder that does not hold that same file already.
+/// Writes `dll` as `name` in each folder that does not hold that same file already: beside it
+/// first and then over it, so that a game that runs keeps the file it has, whole.
 #[cfg_attr(not(any(windows, target_os = "macos", target_os = "linux", test)), allow(dead_code))]
-fn put(dll: &[u8], dirs: &[PathBuf]) -> Result<(), String> {
+fn put(name: &str, dll: &[u8], dirs: &[PathBuf]) -> Result<(), String> {
     for dir in dirs {
-        let to = dir.join(DLL);
+        let to = dir.join(name);
         if std::fs::read(&to).is_ok_and(|have| have == dll) {
             continue;
         }
-        let part = dir.join(format!("{DLL}.part"));
+        let part = dir.join(format!("{name}.part"));
         let written = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&part, dll)).and_then(|()| std::fs::rename(&part, &to));
         if let Err(e) = written {
             let _ = std::fs::remove_file(&part);
@@ -369,7 +363,7 @@ mod tests {
         let before = std::fs::metadata(same.join(DLL)).unwrap().modified().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20));
 
-        put(&dll(), &[missing.clone(), different.clone(), same.clone()]).unwrap();
+        put(DLL, &dll(), &[missing.clone(), different.clone(), same.clone()]).unwrap();
         for dir in [&missing, &different, &same] {
             assert_eq!(std::fs::read(dir.join(DLL)).unwrap(), dll());
             assert!(!dir.join(format!("{DLL}.part")).exists());
@@ -384,7 +378,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         // A folder of that name stands for a file that cannot be written over.
         std::fs::create_dir_all(dir.join(DLL)).unwrap();
-        let e = put(&dll(), std::slice::from_ref(&dir)).unwrap_err();
+        let e = put(DLL, &dll(), std::slice::from_ref(&dir)).unwrap_err();
         assert!(e.contains(DLL) && e.contains("is the game running?"), "{e}");
         assert!(!dir.join(format!("{DLL}.part")).exists());
         let _ = std::fs::remove_dir_all(&dir);

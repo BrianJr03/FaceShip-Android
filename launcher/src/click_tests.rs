@@ -738,6 +738,25 @@ fn a_build_the_player_has_go_on_beside_the_game_is_not_paused_again() {
     h.hd_until(60, |s| s.hd.job.is_none() && s.hd.waiting.is_some());
 }
 
+/// A whole pack made again, paused for a game when the new one was in its place already (only its
+/// maps were being made): what is left is done to it where it is, and it is not made a third time.
+#[test]
+fn a_pack_made_again_that_is_in_its_place_is_not_made_again_after_the_game() {
+    let mut h = hd_harness("hd-again");
+    let root = h.state.hd.root.clone().unwrap().dir;
+    make_pack(&root, 30, sb4_hd::manage::PACK_RECIPE);
+    h.state.hd.commands_override = Some(vec![fake_builder(&h.game, 60, 0)]);
+    h.open_settings(Tab::Graphics);
+    h.hd_until(30, |s| s.hd.takes.is_some() && s.hd.there.finished.is_some());
+    assert_eq!(h.state.hd_row().unwrap().main.as_ref().map(|(label, _)| label.as_str()), Some("Rebuild"));
+    h.click(Id::new(("hd_pack_button", 0usize)));
+    h.hd_answer(true);
+    h.hd_until(60, |s| s.hd.job.as_ref().is_some_and(|j| j.making.is_some()));
+    h.state.game_running = true;
+    h.hd_until(60, |s| s.hd.job.is_none() && s.hd.waiting.is_some());
+    assert_eq!(h.state.hd.waiting, Some(crate::hdpack::BuildKind::Add));
+}
+
 #[test]
 fn a_build_the_player_stopped_stays_stopped_when_a_game_starts() {
     let mut h = hd_harness("hd-nopause");
@@ -793,7 +812,7 @@ fn a_pack_made_for_another_version_says_what_it_lacks_and_adds_it_without_making
     let job = h.state.hd.job.as_ref().expect("the build runs");
     assert_eq!(job.kind, crate::hdpack::BuildKind::Add);
     // It goes on in the pack itself: no new pack beside the finished one.
-    assert!(!h.state.hd.again_for_test());
+    assert!(!h.state.hd.again_for_test(job.kind));
     // The textures are made; what the builder looks at then is a pack with nothing lacking.
     h.state.hd.lack_override = Some(None);
     h.hd_until(60, |s| s.hd.job.is_none());
@@ -1531,6 +1550,8 @@ fn linux_offers_dlss_with_its_linux_library_on_an_nvidia_card() {
     h.open_settings(Tab::Graphics);
     assert!(h.ctx.read_response(Id::new("upscaler").with(2usize)).is_none(), "the kit without its Linux library: Off and FSR only");
     std::fs::write(kits.join("dlss").join(sb4_hd::DLSS_LINUX_LIBRARY), b"").unwrap();
+    // (The kits are looked at with the paths, not at every frame.)
+    h.state.forget_kit_files();
     h.state.gpus = vec!["AMD Radeon RX 7900 XTX".into()];
     h.frame(vec![]);
     assert!(h.ctx.read_response(Id::new("upscaler").with(2usize)).is_none(), "no NVIDIA card, no DLSS");
@@ -2490,6 +2511,14 @@ fn a_consoles_locked_save_is_opened_once_the_players_key_file_is_chosen() {
     h.state.chose_save_key(dolphin.join("data.bin"), 3.0);
     h.state.import_from(&archive);
     assert!(h.state.modal.take().unwrap().lines.join(" ").contains("key file"));
+    // A save that is not locked needs none, and is not held up by one that is gone.
+    h.state.settings.game.save_key = Some(dolphin.join("gone.bin"));
+    let plain = dolphin.join("plain").join("GameData.bin");
+    std::fs::create_dir_all(plain.parent().unwrap()).unwrap();
+    put(&plain, &made_save(3, 1767));
+    h.state.import_from(&plain);
+    assert!(h.state.modal.take().is_none_or(|modal| !modal.lines.join(" ").contains("key file")));
+    assert!(h.state.saves.busy(), "the question to replace the save is up");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3034,7 +3063,7 @@ fn sweep_states(h: &mut Harness) -> Vec<Short> {
         h.state.settings.game.extracted_dir = Some(h.game.clone());
         h.state.refresh_checks_now();
         h.state.settings.play.language = sb4_settings::Language::German;
-        found.extend(look_at(h, &format!("{region:?}'s languages"), At::Page(Tab::Game, &[])));
+        found.extend(look_at(h, &format!("{region:?}'s languages"), At::Page(Tab::Game, &["language"])));
         // The save of the version, and where it comes from.
         found.extend(look_at(h, &format!("{region:?}'s save"), At::Screen(Screen::Files)));
     }
@@ -3099,8 +3128,14 @@ fn sweep_in(language: sb4_settings::Language, folder: &str) -> Option<Vec<Short>
     h.state.saves.nand = Some(h.game.join("storage"));
     h.state.saves.dolphin_roots = Some(vec![h.game.join("dolphin")]);
     h.state.saves.own_game_only = true;
+    h.theme.words().watch();
     let mut found = sweep_launcher(&mut h);
     found.extend(sweep_states(&mut h));
+    if std::env::var_os("SB4_TEST_MISSED").is_some() {
+        for text in h.theme.words().missed() {
+            println!("missed: {text:?}");
+        }
+    }
     Some(found)
 }
 

@@ -87,7 +87,7 @@ pub fn run(
                 Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "stopped").into())
             }
         })?;
-        std::fs::rename(&making, dest)?;
+        crate::mod_install::rename_soon(&making, dest)?;
         Ok::<_, sb4_disc::Error>(summary)
     })();
     made.map_err(|e| {

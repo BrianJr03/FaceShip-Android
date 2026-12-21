@@ -120,6 +120,12 @@ impl Programs {
         let _ = std::fs::remove_file(self.folder.join(SOURCES));
     }
 
+    /// `program` was put in place by something else than a build: what the note beside it says of
+    /// the sources is not of it.
+    pub fn forget(program: &Path) {
+        let _ = std::fs::remove_file(program.with_file_name(SOURCES));
+    }
+
     /// The program in place was built for `region` from `sources`: a copy of it is kept, and
     /// those of other sources are taken away.
     pub fn keep(&self, region: Region, sources: &str) -> io::Result<()> {

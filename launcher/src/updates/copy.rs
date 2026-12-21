@@ -583,7 +583,7 @@ fn apply(
     let program = fetch_setup(&plan.checkout, web, latest, log, progress, report)?;
     // From here on a launcher that is closed finds the update broken off at its next start.
     saved.write(&plan.files.state);
-    let moved = logic::put_aside(&plan.programs, plan.in_use).map_err(|e| UpdateError::Refused(format!("A running program could not be moved out of the way: {e}.")))?;
+    let moved = logic::put_aside(&plan.programs, update::to_put_aside(plan)).map_err(|e| UpdateError::Refused(format!("A running program could not be moved out of the way: {e}.")))?;
     update::note_asides(plan, saved, moved, log);
     // The plan's one program has no name until now (see `Plan::for_copy`).
     let commands: Vec<BuildCommand> = plan
@@ -635,7 +635,7 @@ pub fn run_update(plan: &Plan, web: &Web, report: &mut dyn FnMut(&Progress)) -> 
     };
     // (One that was broken off began from the version it says, whatever the launcher is by now.)
     let from = resume.as_ref().map_or_else(|| tag_of(own_version()), |saved| saved.from.clone());
-    let mut saved = Saved { from: from.clone(), to: latest.tag.clone(), tag: latest.tag.clone(), asides: Some(asides) };
+    let mut saved = Saved { from: from.clone(), to: latest.tag.clone(), tag: latest.tag.clone(), built: resume.as_ref().is_some_and(|saved| saved.built), asides: Some(asides) };
     log.line(&format!("update from {from} to {} with its setup program", latest.tag));
 
     let mut ran = false;
@@ -653,7 +653,7 @@ pub fn run_update(plan: &Plan, web: &Web, report: &mut dyn FnMut(&Progress)) -> 
             // One that was broken off and could not even be gone on with (GitHub out of reach)
             // stays broken off as it was, its old programs aside: nothing was changed.
             if ran || resume.is_none() {
-                logic::put_back(saved.asides.as_deref().unwrap_or_default());
+                update::put_back(plan, saved.asides.as_deref().unwrap_or_default(), saved.built);
                 let _ = std::fs::remove_file(&plan.files.state);
             }
             // The setup program writes the new source before it builds: what did not get built is
@@ -668,7 +668,7 @@ pub fn run_update(plan: &Plan, web: &Web, report: &mut dyn FnMut(&Progress)) -> 
 pub fn go_back(plan: &Plan, saved: &Saved) -> Result<(), UpdateError> {
     let _lock = Lock::acquire(&plan.files.lock, LOCK_STALE)?;
     let asides = saved.asides.clone().unwrap_or_else(|| logic::find_aside(&Plan::program_dirs(&plan.checkout)));
-    logic::put_back(&asides);
+    update::put_back(plan, &asides, saved.built);
     let _ = std::fs::remove_file(&plan.files.state);
     Ok(())
 }
@@ -773,7 +773,7 @@ mod tests {
         let copy = root.join("FaceShip");
         std::fs::create_dir_all(copy.join("target").join("release")).unwrap();
         std::fs::create_dir_all(root.join("settings")).unwrap();
-        let mut plan = Plan::for_copy(&copy, &root.join("settings").join("settings.toml"), &Choices::default(), &Wanted::default());
+        let mut plan = Plan::for_copy(&copy, &root.join("settings").join("settings.toml"), &Choices::default(), &Wanted::default(), None);
         // (No program of the copy runs, and none is there to move aside.)
         plan.programs.clear();
         if let Some(code) = command {
@@ -799,9 +799,10 @@ mod tests {
         // The choices not made are left to the setup program, which keeps them in the copy.
         assert_eq!(args.len(), 8);
         let chosen = Choices { hd: Some(false), dlss: Some(true), ..Choices::default() };
-        let told = Plan::for_copy(&plan.checkout, &root.join("settings.toml"), &chosen, &Wanted::default());
+        let told = Plan::for_copy(&plan.checkout, &root.join("settings.toml"), &chosen, &Wanted::default(), Some(Path::new("my game")));
         let args: Vec<String> = told.commands[0].args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
         assert!(args.contains(&"--no-hd".to_string()) && args.contains(&"--dlss".to_string()), "{args:?}");
+        assert_eq!(args[..3], ["setup", "my game", "--yes"], "the game's files are the first thing it is told");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -915,7 +916,7 @@ mod tests {
         let (program, aside) = (release.join("sb4-launcher.exe"), release.join("sb4-launcher.exe.old"));
         std::fs::write(&program, b"new").unwrap();
         std::fs::write(&aside, b"old").unwrap();
-        let saved = Saved { from: "v1.0.0".into(), to: NEWER.into(), tag: NEWER.into(), asides: Some(vec![logic::Aside { original: program.clone(), aside: aside.clone() }]) };
+        let saved = Saved { from: "v1.0.0".into(), to: NEWER.into(), tag: NEWER.into(), built: true, asides: Some(vec![logic::Aside { original: program.clone(), aside: aside.clone() }]) };
         saved.write(&plan.files.state);
         plan.resume = Some(saved.clone());
         // GitHub out of reach: nothing is changed, and the next start still offers to go on or back.
@@ -972,7 +973,7 @@ mod tests {
         let (program, aside) = (release.join("sb4-launcher.exe"), release.join("sb4-launcher.exe.old"));
         std::fs::write(&program, b"new, half made").unwrap();
         std::fs::write(&aside, b"old").unwrap();
-        let saved = Saved { from: "v1.0.0".into(), to: NEWER.into(), tag: NEWER.into(), asides: Some(vec![logic::Aside { original: program.clone(), aside: aside.clone() }]) };
+        let saved = Saved { from: "v1.0.0".into(), to: NEWER.into(), tag: NEWER.into(), built: true, asides: Some(vec![logic::Aside { original: program.clone(), aside: aside.clone() }]) };
         saved.write(&plan.files.state);
         go_back(&plan, &saved).unwrap();
         assert_eq!(std::fs::read(&program).unwrap(), b"old");

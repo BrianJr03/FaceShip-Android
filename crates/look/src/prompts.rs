@@ -254,7 +254,12 @@ pub fn action_symbol(action: Action, prompts: Prompts, input: &InputSettings) ->
     Some(match prompts {
         Prompts::Wii => return None,
         Prompts::KeyboardMouse => input.keyboard.shown(action).map_or(Symbol::Unbound, Symbol::Input),
-        Prompts::Gamepad(kind) => input.gamepad.shown(action).map_or(Symbol::Unbound, |b| Symbol::Pad(kind, b)),
+        Prompts::Gamepad(kind) => {
+            // (− pauses the game as + does, and has no button of its own on a gamepad unless the
+            // player gives it one: where the game shows it, + is what to press.)
+            let shown = input.gamepad.shown(action).or_else(|| input.gamepad.shown(Action::Plus).filter(|_| action == Action::Minus));
+            shown.map_or(Symbol::Unbound, |b| Symbol::Pad(kind, b))
+        }
         Prompts::Vr(kind) => kind.shown(action).map_or(Symbol::Unbound, |input| Symbol::Vr(kind, input)),
     })
 }
@@ -1938,6 +1943,12 @@ mod tests {
         assert_eq!(symbol(Wii::A, xbox, &input), Some(Symbol::Pad(PadKind::Xbox, GamepadBind::Button(PadButton::RightTrigger))));
         input.gamepad.set_slot(Action::A, Slot::Alt, None);
         assert_eq!(symbol(Wii::A, xbox, &input), Some(Symbol::Unbound));
+        // − has no button of its own on a gamepad: what the game shows for it is the other pause
+        // button, until the player gives it one.
+        let start = Some(Symbol::Pad(PadKind::Xbox, GamepadBind::Button(PadButton::Start)));
+        assert_eq!((action_symbol(Action::Minus, xbox, &input), action_symbol(Action::Plus, xbox, &input)), (start, start));
+        input.gamepad.set(Action::Minus, Some(GamepadBind::Button(PadButton::LeftPaddle1)));
+        assert_eq!(action_symbol(Action::Minus, xbox, &input), Some(Symbol::Pad(PadKind::Xbox, GamepadBind::Button(PadButton::LeftPaddle1))));
         // Movement put on the D-pad shows the D-pad; the camera on the right stick, that stick.
         for (action, button) in STICK.into_iter().zip([PadButton::DPadUp, PadButton::DPadDown, PadButton::DPadLeft, PadButton::DPadRight]) {
             input.gamepad.assign(action, GamepadBind::Button(button));

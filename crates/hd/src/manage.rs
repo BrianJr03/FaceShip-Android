@@ -123,6 +123,9 @@ pub struct Finished {
     /// The versions of the game (game IDs) it holds the own textures of, as its manifest says; the
     /// North American one for a pack that does not say.
     pub versions: Vec<String>,
+    /// A build that added to it, or brought it up to date where it is, was cut off (or is at work):
+    /// it is used as it is, and not all done.
+    pub adding: bool,
 }
 
 impl Finished {
@@ -196,7 +199,7 @@ fn begun(dir: &Path) -> bool {
 pub fn inspect(checkout: &Path) -> Inspection {
     let pack = crate::pack_dir_in_checkout(checkout);
     let next = crate::sibling(&pack, "next");
-    let finished = crate::read_manifest(&pack).map(|manifest| Finished { textures: manifest.textures, bytes: measure(&pack).1, recipe: recipe_of(&pack), versions: manifest.made_for() });
+    let finished = crate::read_manifest(&pack).map(|manifest| Finished { textures: manifest.textures, bytes: measure(&pack).1, recipe: recipe_of(&pack), versions: manifest.made_for(), adding: pack.join(ADDING_NOTE).is_file() });
     // A new pack is made beside a finished one; with none, the begun one is in the pack's place.
     let beginning = if finished.is_some() { next } else { pack.clone() };
     let partial = begun(&beginning).then(|| {
@@ -257,30 +260,34 @@ pub fn lacking(checkout: &Path, extracted: &Path, game_id: &str, finished: &Fini
 
 /// [`lacking`] with the program that answers (`program missing <files> --pack <pack>`) given.
 pub fn lacking_with(program: &Path, checkout: &Path, extracted: &Path, game_id: &str, finished: &Finished) -> Option<Lack> {
-    {
-        let mut command = std::process::Command::new(program);
-        command.arg("missing").arg(extracted).arg("--pack").arg(crate::pack_dir_in_checkout(checkout)).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x0800_0000 | 0x0000_4000);
-        }
-        if let Ok(out) = command.output()
-            && out.status.success()
-            && let Some((count, texels, id)) = parse_missing(&String::from_utf8_lossy(&out.stdout))
-        {
-            return (count > 0).then_some(Lack { game_id: id, textures: Some(count), texels: Some(texels) });
-        }
-    }
-    lacking_by_manifest(game_id, finished)
+    told_lacking(program, checkout, extracted).unwrap_or_else(|| lacking_by_manifest(game_id, finished))
 }
 
-fn lacking_by_manifest(game_id: &str, finished: &Finished) -> Option<Lack> {
+/// What `program` itself says is lacking; `None` when it says nothing.
+pub fn told_lacking(program: &Path, checkout: &Path, extracted: &Path) -> Option<Option<Lack>> {
+    let mut command = std::process::Command::new(program);
+    command.arg("missing").arg(extracted).arg("--pack").arg(crate::pack_dir_in_checkout(checkout)).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000 | 0x0000_4000);
+    }
+    let out = command.output().ok().filter(|out| out.status.success())?;
+    let (count, texels, id) = parse_missing(&String::from_utf8_lossy(&out.stdout))?;
+    Some((count > 0).then_some(Lack { game_id: id, textures: Some(count), texels: Some(texels) }))
+}
+
+/// What is lacking by the pack's list alone (see [`lacking`]).
+pub fn lacking_by_manifest(game_id: &str, finished: &Finished) -> Option<Lack> {
     (!finished.versions.iter().any(|id| id == game_id)).then(|| Lack { game_id: game_id.to_string(), textures: None, texels: None })
 }
 
 /// What making (or finishing) the pack takes, given what is there.
 pub fn takes(checkout: &Path, there: &Inspection) -> Takes {
+    if there.partial.is_none() && there.finished.as_ref().is_some_and(|f| f.adding) {
+        // (How much is left to add is not known; it is little beside a pack.)
+        return takes_adding(checkout, 0);
+    }
     let held = there.partial.as_ref().map_or(0.0, |p| p.bytes as f64 / 1e9);
     room(checkout, (PACK_ROOM_GB - held).max(0.2))
 }
@@ -336,11 +343,38 @@ pub fn settle_with(pack: &Path, rename: &dyn Fn(&Path, &Path) -> std::io::Result
     }
     if pack.exists() && old.exists() {
         // What is left of the old pack after a swap.
-        if let Err(e) = std::fs::remove_dir_all(&old) {
+        if let Err(e) = delete_old(&old, pack) {
             eprintln!("[hd-pack] could not delete {}: {e}; the next build will", old.display());
         }
     }
     Ok(None)
+}
+
+/// Deletes what is left of an old pack at `old`, now that another is in place at `pack`: the files
+/// the builder made. What the player kept in the folder (notes, pictures of their own) goes over
+/// into the pack in place; where that has something of the same name, it stays, out of the way of
+/// the next swap, in a folder beside it (`pack.kept-1`).
+fn delete_old(old: &Path, pack: &Path) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(old)?.file_type().is_symlink() {
+        return if delete_link(old) { Ok(()) } else { Err(std::io::Error::other("the link could not be removed")) };
+    }
+    let theirs = |entry: &std::fs::DirEntry| !entry.file_type().is_ok_and(|kind| kind.is_file()) || !is_builders(&entry.file_name().to_string_lossy());
+    let mut stay = false;
+    for entry in std::fs::read_dir(old)?.flatten().filter(theirs) {
+        let to = pack.join(entry.file_name());
+        stay |= std::fs::symlink_metadata(&to).is_ok() || std::fs::rename(entry.path(), &to).is_err();
+    }
+    let (mut freed, mut stuck) = (0, 0);
+    delete_below(old, &mut freed, &mut stuck);
+    match std::fs::remove_dir(old) {
+        Err(_) if stay && stuck == 0 => {
+            let kept = (1..).map(|n| crate::sibling(pack, &format!("kept-{n}"))).find(|place| !place.exists()).expect("a free name");
+            std::fs::rename(old, &kept)?;
+            eprintln!("[hd-pack] files of your own that were in {} are in {}", old.display(), kept.display());
+            Ok(())
+        }
+        done => done,
+    }
 }
 
 fn swap_with(pack: &Path, rename: &dyn Fn(&Path, &Path) -> std::io::Result<()>) -> Result<Option<String>, String> {
@@ -356,7 +390,7 @@ fn swap_with(pack: &Path, rename: &dyn Fn(&Path, &Path) -> std::io::Result<()>) 
     if pack.exists() {
         // Whatever is at `.old` while `pack` is there is left over from before.
         if old.exists() {
-            if let Err(e) = std::fs::remove_dir_all(&old) {
+            if let Err(e) = delete_old(&old, pack) {
                 return waiting(&e);
             }
         }
@@ -370,7 +404,7 @@ fn swap_with(pack: &Path, rename: &dyn Fn(&Path, &Path) -> std::io::Result<()>) 
         return waiting(&e);
     }
     if old.exists() {
-        if let Err(e) = std::fs::remove_dir_all(&old) {
+        if let Err(e) = delete_old(&old, pack) {
             eprintln!("[hd-pack] could not delete {}: {e}; the next build will", old.display());
         }
     }
@@ -391,11 +425,23 @@ pub fn finish_swap(checkout: &Path) -> Option<String> {
     }
     let lock = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(crate::sibling(&pack, "lock")).ok()?;
     lock.try_lock().ok()?;
+    let lock = Held(lock);
     let said = settle(&pack);
     drop(lock);
     match said {
         Ok(waiting) => waiting,
         Err(why) => Some(why),
+    }
+}
+
+/// The pack's lock, held by this program until it is dropped. It is let go by word, not only by
+/// closing the file: on Linux and macOS a program that another thread is starting at that moment has
+/// a copy of every open file until it is under way, and would keep the lock that much longer.
+struct Held(std::fs::File);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
     }
 }
 
@@ -467,17 +513,21 @@ fn delete_link(path: &Path) -> bool {
 /// The name of the list the builder keeps of how each copy was made, in the pack's folder.
 pub const MADE_NOTE: &str = "made.txt";
 
+/// The name of the note that says a build is adding to the pack: there until all it does is done, so
+/// that one cut off in its last steps, with a copy of every texture there, is not taken for finished.
+pub const ADDING_NOTE: &str = "adding.txt";
+
 /// Whether a file in the pack's folder is one the builder makes: a copy (a sixteen-digit key and
-/// `.dds`, with `.tmp` while it is written), the marker beside one (`.original`), the maps of
-/// a copy's surface for the path tracer (`.n.dds` and `.m.dds` after the key, see
-/// [`crate::materials`]) with the list of them, and its three notes. Anything else there is the
-/// player's own and stays, as the builder itself leaves it.
-fn is_builders(name: &str) -> bool {
+/// `.dds`), the marker beside one (`.original`), the maps of a copy's surface for the path tracer
+/// (`.n.dds` and `.m.dds` after the key, see [`crate::materials`]) with the list of them, and its
+/// notes; each with `.tmp` while it is written. Anything else there is the player's own and stays, as
+/// the builder itself leaves it.
+pub fn is_builders(name: &str) -> bool {
+    let name = name.strip_suffix(".tmp").unwrap_or(name);
     let keyed = |stem: &str| stem.len() == 16 && stem.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-    let stem = name.strip_suffix(".dds.tmp").or_else(|| name.strip_suffix(".dds")).map(|stem| stem.strip_suffix(".n").or_else(|| stem.strip_suffix(".m")).unwrap_or(stem));
+    let stem = name.strip_suffix(".dds").map(|stem| stem.strip_suffix(".n").or_else(|| stem.strip_suffix(".m")).unwrap_or(stem));
     let stem = stem.or_else(|| name.strip_suffix(".original"));
-    let list = crate::materials::INDEX;
-    stem.is_some_and(keyed) || [crate::MANIFEST, crate::BUILD_NOTE, MADE_NOTE, list].contains(&name) || name.strip_suffix(".tmp") == Some(list)
+    stem.is_some_and(keyed) || [crate::MANIFEST, crate::BUILD_NOTE, MADE_NOTE, ADDING_NOTE, crate::materials::INDEX].contains(&name)
 }
 
 /// Whether a file of the builder's is a map of a copy's surface, not a copy.
@@ -567,7 +617,7 @@ pub fn uninstall(checkout: &Path, models: bool) -> Result<Removed, String> {
     let lock_path = crate::sibling(&pack, "lock");
     let lock = match std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(&lock_path) {
         Ok(file) => match file.try_lock() {
-            Ok(()) => Some(file),
+            Ok(()) => Some(Held(file)),
             Err(std::fs::TryLockError::WouldBlock) => return Err("A build of the HD texture pack is at work. Stop it first.".to_string()),
             Err(std::fs::TryLockError::Error(_)) => None,
         },
@@ -696,7 +746,7 @@ mod tests {
         assert_eq!(parse_missing("noise\nmissing 0 of 3553 textures, 0.00 M texels, SB4E01"), Some((0, 0, "SB4E01".to_string())));
         assert_eq!(parse_missing("error: no game files"), None);
         let dir = checkout("lacking");
-        let finished = |versions: &[&str]| Finished { textures: 3, bytes: 1, recipe: Some(PACK_RECIPE), versions: versions.iter().map(|v| v.to_string()).collect() };
+        let finished = |versions: &[&str]| Finished { textures: 3, bytes: 1, recipe: Some(PACK_RECIPE), versions: versions.iter().map(|v| v.to_string()).collect(), adding: false };
         // With no builder built, the manifest's word: a version the pack was not made for lacks something (how many is not known)...
         let lack = lacking(&dir, Path::new("x"), "SB4P01", &finished(&["SB4E01"])).unwrap();
         assert_eq!((lack.game_id.as_str(), lack.textures, lack.texels), ("SB4P01", None, None));
@@ -713,6 +763,37 @@ mod tests {
         // A builder that fails is not believed: the manifest is.
         let broken = fake_missing(&dir, "error: no game files", 1);
         assert_eq!(lacking_with(&broken, &dir, Path::new("x"), "SB4W01", &finished(&["SB4E01"])).map(|l| l.textures), Some(None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_players_own_files_go_over_into_the_pack_made_again() {
+        let dir = checkout("own-swap");
+        let pack = crate::pack_dir_in_checkout(&dir);
+        let (next, old) = (crate::sibling(&pack, "next"), old_dir(&pack));
+        let kept = |n: u32| crate::sibling(&pack, &format!("kept-{n}"));
+        finished_pack(&pack, 3, PACK_RECIPE);
+        std::fs::write(pack.join("notes.txt"), "mine").unwrap();
+        std::fs::write(pack.join("0123456789abcdef.original.tmp"), "cut off").unwrap();
+        std::fs::create_dir_all(pack.join("mine")).unwrap();
+        std::fs::write(pack.join("mine").join("a.dds"), "mine").unwrap();
+        finished_pack(&next, 5, PACK_RECIPE);
+        assert_eq!(settle(&pack), Ok(None));
+        assert!(!old.exists() && !next.exists() && !kept(1).exists());
+        assert_eq!(inspect(&dir).finished.map(|f| f.textures), Some(5));
+        assert_eq!(std::fs::read_to_string(pack.join("notes.txt")).unwrap(), "mine");
+        assert_eq!(std::fs::read_to_string(pack.join("mine").join("a.dds")).unwrap(), "mine");
+        assert!(!pack.join("0123456789abcdef.original.tmp").exists());
+        // The new one has something by the same name: neither is lost, and the next swap goes through.
+        for n in 1..=2 {
+            finished_pack(&next, 5 + n as usize, PACK_RECIPE);
+            std::fs::write(next.join("notes.txt"), format!("newer {n}")).unwrap();
+            assert_eq!(settle(&pack), Ok(None));
+            assert!(!old.exists() && kept(n).join("notes.txt").is_file());
+            assert_eq!(std::fs::read_to_string(pack.join("notes.txt")).unwrap(), format!("newer {n}"));
+        }
+        assert_eq!(std::fs::read_to_string(kept(1).join("notes.txt")).unwrap(), "mine");
+        assert!(!only_builders(&kept(1)) && std::fs::read_dir(kept(1)).unwrap().count() == 1, "only what is theirs");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

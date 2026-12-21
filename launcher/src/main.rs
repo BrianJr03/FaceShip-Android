@@ -290,11 +290,45 @@ fn run() -> Result<(), String> {
     }
     // Started from a shortcut, the launcher has only its window to say anything in, and there is
     // none when it cannot open (no graphics driver it can use): the system's own box says why.
-    app::run(options).inspect_err(|why| {
-        if !attach_console() {
-            rfd::MessageDialog::new().set_title(app::WINDOW_TITLE).set_level(rfd::MessageLevel::Error).set_description(why).show();
+    let exe = std::env::current_exe();
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| app::run(options)));
+    let what = match ran {
+        Ok(ran) => {
+            return ran.inspect_err(|why| {
+                if !attach_console() {
+                    rfd::MessageDialog::new().set_title(app::WINDOW_TITLE).set_level(rfd::MessageLevel::Error).set_description(why).show();
+                }
+            });
         }
-    })
+        Err(what) => what,
+    };
+    // It failed as it ran, which without a console nobody would hear of: the window was gone.
+    let why = what.downcast_ref::<String>().map(String::as_str).or(what.downcast_ref::<&str>().copied()).unwrap_or("an unknown error");
+    let told = if cfg!(windows) { attach_console() } else { std::io::IsTerminal::is_terminal(&std::io::stderr()) };
+    if !told && lost_the_card(why) {
+        let again = rfd::MessageDialog::new()
+            .set_title(app::WINDOW_TITLE)
+            .set_level(rfd::MessageLevel::Warning)
+            .set_description("The graphics driver was reset or updated, and the launcher's window went with it. A game that is running goes on.\n\nOpen the launcher again?")
+            .set_buttons(rfd::MessageButtons::YesNo)
+            .show();
+        if again == rfd::MessageDialogResult::Yes {
+            exe.and_then(|exe| app::start_again(&exe)).map_err(|e| format!("The launcher could not be started again: {e}"))?;
+        }
+        std::process::exit(101);
+    }
+    if !told {
+        let text = format!("The launcher stopped because of an error of its own:\n\n{why}");
+        rfd::MessageDialog::new().set_title(app::WINDOW_TITLE).set_level(rfd::MessageLevel::Error).set_description(text).show();
+    }
+    std::panic::resume_unwind(what)
+}
+
+/// Whether the launcher failed because the graphics card was taken from it: a driver that was
+/// installed or reset takes it from every program, and wgpu ends the program there.
+fn lost_the_card(why: &str) -> bool {
+    let why = why.to_ascii_lowercase();
+    why.contains("device is lost") || why.contains("device lost")
 }
 
 /// Tells Windows that this program draws at each screen's own scaling, before anything is asked

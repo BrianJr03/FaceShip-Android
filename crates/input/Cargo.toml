@@ -33,6 +33,10 @@ windows-sys = { version = "0.61", features = [
 # Gamepads XInput does not serve (see `other.rs`), read as the launcher reads its gamepads.
 gilrs = "0.11"
 
+[target.'cfg(windows)'.dev-dependencies]
+# A pipe nobody reads stands in for a Wii Remote that takes no report (`wiimote/own.rs`).
+windows-sys = { version = "0.61", features = ["Win32_System_Pipes"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # Loads SDL 3's library (`sdl.rs`).
 libloading = "0.8"
