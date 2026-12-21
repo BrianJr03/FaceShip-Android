@@ -571,6 +571,15 @@ fn apply(
 ) -> Result<Option<String>, UpdateError> {
     progress.at(2, "Getting the new version");
     report(progress);
+    // An AppImage's unpacked files are done with however this ends, the run's failure or a step
+    // before it (see `runnable`).
+    struct Unpacked(PathBuf);
+    impl Drop for Unpacked {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _unpacked = Unpacked(download_dir(&plan.checkout).join(UNPACKED));
     let program = fetch_setup(&plan.checkout, web, latest, log, progress, report)?;
     // From here on a launcher that is closed finds the update broken off at its next start.
     saved.write(&plan.files.state);
@@ -589,10 +598,7 @@ fn apply(
         })
         .collect();
     *ran = true;
-    let done = update::run_commands(plan, &commands, saved, log, progress, report);
-    // (An AppImage's unpacked files are done with, whatever came of the run: see `runnable`.)
-    let _ = std::fs::remove_dir_all(download_dir(&plan.checkout).join(UNPACKED));
-    done
+    update::run_commands(plan, &commands, saved, log, progress, report)
 }
 
 /// Installs the newest release with its own setup program, step by step, stopping at the first

@@ -3900,6 +3900,11 @@ impl Renderer {
         // DLSS's is Streamline's, started with the upscaler where its programs were fetched.
         let dlss_generation = generation == Generation::Dlss
             && match settings.kits.as_deref() {
+                _ if !cfg!(windows) => {
+                    // (A settings file from Windows: Streamline, whose it is, has no other.)
+                    eprintln!("[render] DLSS frame generation is Windows only: shown without frame generation");
+                    false
+                }
                 Some(kits) if sb4_hd::frame_generation_fetched(kits, "dlss") => true,
                 _ => {
                     eprintln!("[render] DLSS frame generation's programs were not fetched (`sb4 build --dlss` fetches them): shown without frame generation");

@@ -2031,6 +2031,10 @@ impl App {
         let Some(mut vr) = self.vr.take() else { return VrStep::Idle };
         let step = self.vr_step(&mut vr);
         self.vr = Some(vr);
+        if step.is_err() {
+            // The game ends on a failed headset: the gamepads go by the window again meanwhile.
+            sb4_input::headset(false);
+        }
         step.unwrap_or_else(VrStep::Failed)
     }
 

@@ -472,7 +472,13 @@ pub(crate) fn take_appimage_env() {
 /// (`APPIMAGE`) is a file.
 fn appimage_of(exe: &Path, image: Option<std::ffi::OsString>, appdir: Option<std::ffi::OsString>) -> Option<PathBuf> {
     let (image, appdir) = (PathBuf::from(image?), PathBuf::from(appdir?));
-    (image.is_absolute() && appdir.is_absolute() && exe.starts_with(&appdir) && image.is_file()).then_some(image)
+    if !(image.is_absolute() && appdir.is_absolute() && image.is_file()) {
+        return None;
+    }
+    // (The program's own path is as the system resolved it, the runtime's folder as it was
+    // given, which may go through a link: a temporary folder reached through one, say.)
+    let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    (exe.starts_with(&appdir) || real(exe).starts_with(real(&appdir))).then_some(image)
 }
 
 fn folder_of_program(exe: &Path) -> Option<PathBuf> {
@@ -2344,6 +2350,18 @@ mod tests {
         assert_eq!(of(&inside, Some(&dir.join("gone.AppImage")), Some(mounted)), None);
         assert_eq!(of(&inside, Some(Path::new("relative.AppImage")), Some(mounted)), None);
         assert_eq!(of(Path::new("usr/bin/faceship-setup"), Some(&image), Some(Path::new("usr"))), None);
+        // The runtime's folder given through a link, the program's path resolved.
+        #[cfg(unix)]
+        {
+            let real = dir.join("real");
+            let bin = real.join(".mount_FaceShAbCdEf").join("usr").join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            std::fs::write(bin.join("faceship-setup"), b"").unwrap();
+            let link = dir.join("link");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            let exe = std::fs::canonicalize(bin.join("faceship-setup")).unwrap();
+            assert_eq!(of(&exe, Some(&image), Some(&link.join(".mount_FaceShAbCdEf"))), Some(image.clone()));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

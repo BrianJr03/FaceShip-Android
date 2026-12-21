@@ -437,12 +437,15 @@ fn download(url: &str, to: &Path) -> Result<(), String> {
 
 /// What `sb4 kits` and `sb4-hd-pack kits` take.
 pub const COMMAND_USAGE: &str = "  kits [--dir <dir>] [--all | <kit>...] [--list]
-        Fetch the upscaler kits the game has bindings for (default folder: hd/kits), or with
-        --all every kit, or those named; each file is checked against its pin and kept only if
-        it matches. --list lists the kits and what each downloads";
+        Fetch the upscaler kits the game has bindings for on this system (default folder:
+        hd/kits), or with --all every kit this system takes, or those named; each file is
+        checked against its pin and kept only if it matches. --list lists the kits and what
+        each downloads";
 
 /// The `kits` command: fetches upscaler kits into `--dir` (default `hd/kits`), those the game
-/// uses, every one with `--all`, or those named; `--list` lists them.
+/// uses on this system, every one this system takes with `--all` (as [`for_this_system`] gives
+/// them: on Linux DLSS's is its Linux programs, never Windows' kit of the same name), or those
+/// named; `--list` lists them.
 pub fn command(args: &[String]) -> Result<(), String> {
     let mut dir = PathBuf::from("hd").join("kits");
     let (mut all, mut list, mut named) = (false, false, Vec::new());
@@ -457,18 +460,32 @@ pub fn command(args: &[String]) -> Result<(), String> {
             other => return Err(format!("unknown argument {other}\n\n{COMMAND_USAGE}")),
         }
     }
+    let here = this_systems_kits();
     if list {
-        for kit in KITS {
+        for kit in &here {
             let used = if kit.used { "" } else { " (the game has no bindings for it yet)" };
             println!("{:<6} {}, {} to download{used}", kit.id, kit.about, kit.download_words());
         }
+        for kit in KITS.iter().filter(|k| !here.iter().any(|h| h.id == k.id)) {
+            println!("{:<6} {}, {} to download (not for this system: fetched only when named)", kit.id, kit.about, kit.download_words());
+        }
         return Ok(());
     }
-    let wanted: Vec<&Kit> = if !named.is_empty() { named } else { KITS.iter().filter(|k| all || k.used).collect() };
+    let wanted: Vec<&Kit> = if !named.is_empty() { named } else { here.iter().copied().filter(|k| all || k.used).collect() };
     for kit in KITS.iter().filter(|k| !wanted.iter().any(|w| w.id == k.id)) {
-        eprintln!("[kits] {} not fetched{}", kit.id, if kit.used { "" } else { ": the game has no bindings for it yet" });
+        let why = match here.iter().find(|h| h.id == kit.id) {
+            None => ": not for this system",
+            Some(h) if !h.used => ": the game has no bindings for it yet",
+            Some(_) => "",
+        };
+        eprintln!("[kits] {} not fetched{why}", kit.id);
     }
     fetch(&wanted, &dir)
+}
+
+/// The kits this system takes, one for each of [`KITS`]' that it has ([`for_this_system`]).
+fn this_systems_kits() -> Vec<&'static Kit> {
+    KITS.iter().filter_map(|k| for_this_system(k.id)).collect()
 }
 
 /// Fetches each of `kits` into `dir`, whichever failed before it; fails with the names of those
@@ -753,6 +770,23 @@ mod tests {
         assert_eq!(error, "could not fetch test-gone");
         assert!(sb4_hd::kit_fetched(&kits, "test-good") && !sb4_hd::kit_fetched(&kits, "test-gone"));
         let _ = std::fs::remove_dir_all(&kits);
+    }
+
+    /// What `sb4 kits` fetches by itself and lists first is this system's: on Linux never
+    /// Windows' DLSS kit, which has the same name as DLSS's Linux programs.
+    #[test]
+    fn the_kits_command_takes_this_systems_kits() {
+        let here = this_systems_kits();
+        assert!(here.iter().all(|k| for_this_system(k.id).is_some_and(|own| std::ptr::eq(own, *k))));
+        let dlss = here.iter().find(|k| k.id == "dlss");
+        if cfg!(windows) {
+            assert_eq!(here.len(), KITS.len());
+        } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            assert!(dlss.is_some_and(|k| std::ptr::eq(*k, &DLSS_LINUX)));
+            assert!(!here.iter().any(|k| k.id == "xess"));
+        } else {
+            assert!(dlss.is_none());
+        }
     }
 
     #[test]

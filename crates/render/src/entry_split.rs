@@ -49,6 +49,29 @@ fn annotates(op: u32) -> bool {
     matches!(op, OP_NAME | OP_MEMBER_NAME | OP_DECORATE | OP_MEMBER_DECORATE | OP_DECORATE_ID | OP_DECORATE_STRING | OP_MEMBER_DECORATE_STRING)
 }
 
+/// The id an instruction defines, if it defines one: the first operand of those with no result
+/// type (types, labels, strings, imports), the second of those with one, none for the rest
+/// (the module's header instructions, annotations, stores, branches, merges, ...). Literals are
+/// never taken for ids (a type's width, a merge's control).
+fn result_id(op: u32, inst: &[u32]) -> Option<u32> {
+    let result_only = matches!(op,
+        7 | 11 | 73 | 248 // OpString, OpExtInstImport, OpDecorationGroup, OpLabel
+        | 19..=38 // OpTypeVoid to OpTypePipe
+        | 322 | 327 | 4456 | 4472 | 5341 | 5358 // further types
+    );
+    let no_result = matches!(op,
+        0 | 2..=6 | 8 | 10 | 14..=17 | 39 | 56 | 62..=64 | 71 | 72 | 74 | 75 | 99
+        | 218..=221 | 224 | 225 | 228 | 246 | 247 | 249..=257 | 317 | 330..=332
+        | 4416 | 4445 | 4446 | 4448 | 4449 | 4473..=4476 | 5294 | 5295 | 5364 | 5365 | 5380
+        | OP_DECORATE_STRING | OP_MEMBER_DECORATE_STRING
+    );
+    match () {
+        _ if result_only => inst.get(1).copied(),
+        _ if no_result => None,
+        _ => inst.get(2).copied(),
+    }
+}
+
 /// An `OpEntryPoint`'s name and where its interface ids start.
 fn entry_name(inst: &[u32]) -> (&[u8], usize) {
     let bytes: &[u8] = bytemuck::cast_slice(&inst[3..]);
@@ -103,9 +126,10 @@ pub(crate) fn trim(words: &[u32], keep: &[&CStr]) -> Vec<u32> {
         .filter(|&(op, inst)| op == OP_VARIABLE && matches!(inst[3], STORAGE_INPUT | STORAGE_OUTPUT) && !interface.contains(&inst[2]))
         .map(|(_, inst)| inst[2])
         .collect();
-    // Ids a dropped function defines, which decorations (`NoContraction` on its arithmetic)
-    // and names point at: those go with it. (A result id is the first or second operand, as
-    // the instruction has a result type or not; the other is a type, defined outside.)
+    // Ids a dropped function defines (the function itself among them), which decorations
+    // (`NoContraction` on its arithmetic) and names point at: those go with it, unless what is
+    // kept defines them too. (Neither an entry point's execution modes nor a literal defines
+    // one: see `result_id`.)
     let mut in_dropped = std::collections::HashSet::new();
     let mut defined_elsewhere = std::collections::HashSet::new();
     let mut inside_dropped = false;
@@ -113,11 +137,12 @@ pub(crate) fn trim(words: &[u32], keep: &[&CStr]) -> Vec<u32> {
         if op == OP_FUNCTION {
             inside_dropped = !live.contains(&inst[2]);
         }
-        let ids = inst.iter().skip(1).take(2).copied();
-        if inside_dropped {
-            in_dropped.extend(ids);
-        } else if !annotates(op) && op != OP_ENTRY_POINT {
-            defined_elsewhere.extend(ids);
+        if let Some(id) = result_id(op, inst) {
+            if inside_dropped {
+                in_dropped.insert(id);
+            } else {
+                defined_elsewhere.insert(id);
+            }
         }
         if op == OP_FUNCTION_END {
             inside_dropped = false;
@@ -216,22 +241,95 @@ mod tests {
         assert!(outputs(&all) > outputs(&trimmed));
     }
 
-    /// Every id an instruction uses is defined somewhere in the module (what `spirv-val` calls
-    /// a forward reference never defined), for the uber shader's pairs of entry points.
+    /// Every id an annotation names is defined in the module (what `spirv-val` calls a forward
+    /// reference never defined), for the uber shader's pairs of entry points: none is left on a
+    /// dropped entry point's function, and every one on an id the kept code uses stays.
     #[test]
     fn uber_pairs_leave_no_dangling_ids() {
         static UBER: &[u8] = include_bytes!("../shaders/uber_generic.spv");
         let all = words(UBER);
+        let entries: Vec<(Vec<u8>, u32)> = instructions(&all).filter(|&(op, _)| op == OP_ENTRY_POINT).map(|(_, i)| (entry_name(i).0.to_vec(), i[2])).collect();
+        let annotations = |w: &[u32]| -> Vec<Vec<u32>> { instructions(w).filter(|&(op, _)| annotates(op)).map(|(_, i)| i.to_vec()).collect() };
+        let before = annotations(&all);
         for vertex in [c"vs_main", c"vs_line", c"vs_point"] {
             for fragment in [c"fs_main", c"fs_cutout", c"fs_ztex", c"fs_cover", c"fs_motion_pass"] {
                 let trimmed = trim(&all, &[vertex, fragment]);
-                let defined: std::collections::HashSet<u32> =
-                    instructions(&trimmed).filter(|&(op, _)| !annotates(op) && op != OP_ENTRY_POINT).flat_map(|(_, i)| i.iter().skip(1).take(2).copied()).collect();
-                for (op, inst) in instructions(&trimmed).filter(|&(op, _)| annotates(op)) {
-                    assert!(defined.contains(&inst[1]), "{vertex:?} + {fragment:?}: op {op} on %{} that is not defined", inst[1]);
+                let defined: std::collections::HashSet<u32> = instructions(&trimmed).filter_map(|(op, i)| result_id(op, i)).collect();
+                let after = annotations(&trimmed);
+                for inst in &after {
+                    assert!(defined.contains(&inst[1]), "{vertex:?} + {fragment:?}: op {} on %{} that is not defined", inst[0] & 0xFFFF, inst[1]);
+                }
+                // (Read without `result_id`: the ids of the entry points dropped.)
+                for (name, id) in entries.iter().filter(|(name, _)| name.as_slice() != vertex.to_bytes() && name.as_slice() != fragment.to_bytes()) {
+                    assert!(after.iter().all(|inst| inst[1] != *id), "{vertex:?} + {fragment:?}: {} named or decorated though dropped", String::from_utf8_lossy(name));
+                }
+                // An id the kept code uses anywhere keeps all of its annotations.
+                let used: std::collections::HashSet<u32> = instructions(&trimmed)
+                    .filter(|&(op, _)| !annotates(op) && !matches!(op, OP_ENTRY_POINT | OP_EXECUTION_MODE | OP_EXECUTION_MODE_ID))
+                    .flat_map(|(_, i)| i[1..].iter().copied())
+                    .collect();
+                for inst in before.iter().filter(|inst| used.contains(&inst[1]) && defined.contains(&inst[1])) {
+                    assert!(after.contains(inst), "{vertex:?} + {fragment:?}: an annotation of %{} was lost", inst[1]);
                 }
             }
         }
+    }
+
+    /// Which operand an instruction defines, by the SPIR-V grammar's classes.
+    #[test]
+    fn result_ids_are_read_by_the_grammar() {
+        let at = |op: u32, operands: &[u32]| result_id(op, &[&[((operands.len() as u32 + 1) << 16) | op][..], operands].concat());
+        // A result and no type: OpString, OpExtInstImport, OpLabel, OpTypeInt (whose width is
+        // a literal), OpTypePointer.
+        assert_eq!(at(7, &[9, 0]), Some(9));
+        assert_eq!(at(11, &[9, 0]), Some(9));
+        assert_eq!(at(248, &[9]), Some(9));
+        assert_eq!(at(21, &[9, 32, 1]), Some(9));
+        assert_eq!(at(32, &[9, 7, 2]), Some(9));
+        // A type and a result: OpUndef, OpConstant, OpFunction, OpVariable, OpLoad, OpExtInst.
+        for op in [1, 43, 54, 59, 61, 12] {
+            assert_eq!(at(op, &[2, 9, 0, 0]), Some(9), "op {op}");
+        }
+        // None: OpExecutionMode, OpEntryPoint, OpName, OpDecorate, OpStore, OpSelectionMerge,
+        // OpLoopMerge, OpBranch, OpReturn, OpTypeForwardPointer, OpMemoryModel.
+        for op in [16, 15, 5, 71, 62, 247, 246, 249, 253, 39, 14] {
+            assert_eq!(at(op, &[3, 9, 0]), None, "op {op}");
+        }
+    }
+
+    /// A dropped entry point's name goes with its function, though its execution mode named it
+    /// (no definition: the review of PR 62 found the names kept on a module made by hand).
+    #[test]
+    fn a_dropped_entry_points_name_goes_with_it() {
+        let op = |code: u32, operands: &[u32]| -> Vec<u32> { [&[((operands.len() as u32 + 1) << 16) | code][..], operands].concat() };
+        let mut module = vec![0x0723_0203, 0x0001_0000, 0, 7, 0];
+        for inst in [
+            op(17, &[1]),                 // OpCapability Shader
+            op(14, &[0, 1]),              // OpMemoryModel Logical GLSL450
+            op(15, &[4, 3, u32::from(b'a')]), // OpEntryPoint Fragment %3 "a"
+            op(15, &[4, 4, u32::from(b'b')]), // OpEntryPoint Fragment %4 "b"
+            op(16, &[3, 7]),              // OpExecutionMode %3 OriginUpperLeft
+            op(16, &[4, 7]),              // OpExecutionMode %4 OriginUpperLeft
+            op(5, &[3, u32::from(b'a')]), // OpName %3 "a"
+            op(5, &[4, u32::from(b'b')]), // OpName %4 "b"
+            op(19, &[1]),                 // %1 = OpTypeVoid
+            op(33, &[2, 1]),              // %2 = OpTypeFunction %1
+            op(54, &[1, 3, 0, 2]),        // %3 = OpFunction
+            op(248, &[5]),                // %5 = OpLabel
+            op(253, &[]),                 // OpReturn
+            op(56, &[]),                  // OpFunctionEnd
+            op(54, &[1, 4, 0, 2]),        // %4 = OpFunction
+            op(248, &[6]),                // %6 = OpLabel
+            op(253, &[]),                 // OpReturn
+            op(56, &[]),                  // OpFunctionEnd
+        ] {
+            module.extend(inst);
+        }
+        let trimmed = trim(&module, &[c"a"]);
+        assert_eq!(entry_names(&trimmed), ["a"]);
+        let named: Vec<u32> = instructions(&trimmed).filter(|&(op, _)| op == OP_NAME).map(|(_, i)| i[1]).collect();
+        assert_eq!(named, [3], "the dropped function's name went with it");
+        assert!(instructions(&trimmed).all(|(op, i)| op != OP_FUNCTION || i[2] == 3));
     }
 
     #[test]

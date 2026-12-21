@@ -32,6 +32,9 @@ const BLACK_BELOW: u8 = 16;
 /// How long gdb may take over the stacks: one stuck on the game (a process in the kernel's
 /// uninterruptible wait) is stopped, and the watch goes on.
 const STACKS_FOR: Duration = Duration::from_secs(60);
+/// How long a process stopped (gdb, or the game when the watch fails) is waited for: one stuck
+/// in the kernel's uninterruptible wait does not end even so, and is left.
+const STOPPED_WITHIN: Duration = Duration::from_secs(5);
 
 const USAGE: &str = "sb4 watch [--log <file>] [--match <text>]... -- <game program> [<its options>...]";
 
@@ -192,33 +195,54 @@ fn save_stacks(pid: u32, log: &Path, frame: u64) -> String {
             Ok(Some(_)) => return format!("every thread's stack in {}", out.display()),
             Ok(None) if asked.elapsed() < STACKS_FOR => std::thread::sleep(Duration::from_millis(200)),
             Ok(None) => {
-                let _ = gdb.kill();
-                let _ = gdb.wait();
-                return format!("gdb took over {} s and was stopped; what it wrote is in {}", STACKS_FOR.as_secs(), out.display());
+                let how = if stop(&mut gdb) { "was stopped" } else { "could not be stopped, and was left" };
+                return format!("gdb took over {} s and {how}; what it wrote is in {}", STACKS_FOR.as_secs(), out.display());
             }
             Err(e) => return format!("no stacks: gdb could not be waited for ({e})"),
         }
     }
 }
 
+/// Kills `process` and waits for it a while ([`STOPPED_WITHIN`]): whether it ended.
+fn stop(process: &mut std::process::Child) -> bool {
+    let _ = process.kill();
+    let asked = Instant::now();
+    while asked.elapsed() < STOPPED_WITHIN {
+        match process.try_wait() {
+            Ok(Some(_)) => return true,
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
 /// A folder of this watch's own for the control pipe and the pictures, which only this user may
 /// open: a name another user could make first in the shared temporary folder would let them feed
-/// the game commands. One already there is not taken.
+/// the game commands. One already there is not taken: the next name is tried (one left by a
+/// watch that was stopped, whose process number this one has again).
 fn own_folder() -> Result<PathBuf, String> {
-    let dir = std::env::temp_dir().join(format!("sb4-watch-{}", std::process::id()));
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    Ok(dir)
+    let mut last = String::new();
+    for n in 0..100 {
+        let dir = std::env::temp_dir().join(format!("sb4-watch-{}-{n}", std::process::id()));
+        match builder.create(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last = format!("{}: {e}", dir.display()),
+            Err(e) => return Err(format!("{}: {e}", dir.display())),
+        }
+    }
+    Err(last)
 }
 
 pub fn command(args: &[String]) -> Result<(), String> {
     let options = parse(args)?;
     let folder = own_folder()?;
-    // The channel given, or one of its own, taken away at the end with the folder (the game
-    // makes it).
+    // The channel given (left where it is), or one of its own, taken away at the end with the
+    // folder (the game makes it).
     let ctl = match std::env::var_os("SB4_CTL") {
         Some(path) => PathBuf::from(path),
         None => folder.join(if cfg!(unix) { "ctl" } else { "ctl.txt" }),
@@ -232,7 +256,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
 fn watch(options: &Options, ctl: &Path, shot: &Path) -> Result<(), String> {
     let log = std::fs::File::create(&options.log).map_err(|e| format!("{}: {e}", options.log.display()))?;
     let err = log.try_clone().map_err(|e| e.to_string())?;
-    let mut child = Command::new(&options.program[0])
+    let child = Command::new(&options.program[0])
         .args(&options.program[1..])
         .env("SB4_CTL", ctl)
         // The game lets this process (and the gdb it starts) read its stacks: `game/app/src/ctl.rs`.
@@ -242,6 +266,17 @@ fn watch(options: &Options, ctl: &Path, shot: &Path) -> Result<(), String> {
         .stderr(err)
         .spawn()
         .map_err(|e| format!("{} could not be started: {e}", options.program[0]))?;
+    // A watch that fails while the game runs stops it: left, it would go on unwatched.
+    struct Running(std::process::Child);
+    impl Drop for Running {
+        fn drop(&mut self) {
+            if matches!(self.0.try_wait(), Ok(None)) {
+                stop(&mut self.0);
+            }
+        }
+    }
+    let mut child = Running(child);
+    let child = &mut child.0;
     println!("watch: the game runs, its log in {}", options.log.display());
     let started = Instant::now();
     let mut reader = std::fs::File::open(&options.log).map_err(|e| e.to_string())?;

@@ -1647,7 +1647,8 @@ impl Gpu {
         // Blending that is a logic operation: not on every GPU (not Apple's).
         let logic_op = supported.logic_op == vk::TRUE;
         let storage_extended_formats = supported.shader_storage_image_extended_formats == vk::TRUE;
-        let (driver, static_depth_test) = static_depth_test(&instance, physical, props.driver_version);
+        let (driver, driver_id, static_depth_test) = static_depth_test(&instance, physical, props.driver_version);
+        let adreno = adreno_workarounds(props.vendor_id, driver_id);
         // The card and its driver, at every start: a crash report has the log's last lines, and
         // a crash in a driver (as RADV's of Mesa 26.3.0 and 26.3.1) is known by this one.
         eprintln!("{}", driver_line(&device_name, &driver.0, &driver.1));
@@ -1974,8 +1975,8 @@ impl Gpu {
             timestamp_bits,
             memory_budget,
             bc7,
-            one_entry_modules: props.vendor_id == crate::entry_split::QUALCOMM,
-            mask_with_dual_source: props.vendor_id != crate::entry_split::QUALCOMM,
+            one_entry_modules: adreno,
+            mask_with_dual_source: !adreno,
             fragment_atomics,
             exclusive_control,
             hdr_metadata,
@@ -2625,9 +2626,9 @@ impl Drop for Gpu {
 /// depth"). Tried on a Radeon 660M: 26.3.1 crashed within 3 seconds of the title screen in every
 /// run, and with the depth test kept in the pipelines played on.
 /// `SB4_STATIC_DEPTH_TEST=1` or `0` forces it either way.
-/// It is returned with the driver's name and what the driver says of itself (its version), which
-/// come from the same question to the card.
-fn static_depth_test(instance: &ash::Instance, physical: vk::PhysicalDevice, driver_version: u32) -> ((String, String), bool) {
+/// It is returned with the driver's name and what the driver says of itself (its version), and
+/// which driver it is, which come from the same question to the card.
+fn static_depth_test(instance: &ash::Instance, physical: vk::PhysicalDevice, driver_version: u32) -> ((String, String), vk::DriverId, bool) {
     let forced = std::env::var("SB4_STATIC_DEPTH_TEST").ok();
     let mut v12 = vk::PhysicalDeviceVulkan12Properties::default();
     unsafe { instance.get_physical_device_properties2(physical, &mut vk::PhysicalDeviceProperties2::default().push_next(&mut v12)) };
@@ -2649,7 +2650,35 @@ fn static_depth_test(instance: &ash::Instance, physical: vk::PhysicalDevice, dri
     } else if affected {
         eprintln!("[render] RADV from Mesa 26.3.0 or 26.3.1 with SB4_STATIC_DEPTH_TEST off: the game may crash at the title");
     }
-    (driver, on)
+    (driver, v12.driver_id, on)
+}
+
+/// Whether the pipelines are made as Qualcomm's own Adreno driver needs them
+/// (`Gpu::one_entry_modules`, and no sample mask beside dual-source colours): on a Qualcomm card
+/// with Qualcomm's driver, also one that does not say which it is; not with Mesa's (Turnip),
+/// which does not have the faults. `SB4_ONE_ENTRY_MODULES=1` or `0` forces it either way.
+fn adreno_workarounds(vendor: u32, driver: vk::DriverId) -> bool {
+    let affected = qualcomm_driver(vendor, driver);
+    let on = match std::env::var("SB4_ONE_ENTRY_MODULES").ok().map(|v| v.to_ascii_lowercase()).as_deref() {
+        Some("0" | "off" | "false" | "no") => false,
+        Some("1" | "on" | "true" | "yes") => true,
+        Some(other) => {
+            eprintln!("[render] SB4_ONE_ENTRY_MODULES={other} is neither 1 nor 0: left out of account");
+            affected
+        }
+        None => affected,
+    };
+    if on {
+        let why = if affected { "Qualcomm's Adreno driver" } else { "SB4_ONE_ENTRY_MODULES is set" };
+        eprintln!("[render] each pipeline gets a shader module with only its entry points, and alpha-tested edges are not smoothed by the samples: {why}");
+    }
+    on
+}
+
+/// A Qualcomm card (`entry_split::QUALCOMM`) whose driver is Qualcomm's own, or says nothing of
+/// itself (a driver older than Vulkan 1.2 gives no driver ID).
+fn qualcomm_driver(vendor: u32, driver: vk::DriverId) -> bool {
+    vendor == crate::entry_split::QUALCOMM && (driver == vk::DriverId::QUALCOMM_PROPRIETARY || driver.as_raw() == 0)
 }
 
 /// The graphics card and its driver, as the log's line says them. A driver gives its name
@@ -2871,5 +2900,17 @@ mod tests {
         a.free(60, 30);
         // Everything freed is one range again.
         assert_eq!(a.free, vec![(0, 100)]);
+    }
+
+    /// The Adreno workarounds are for Qualcomm's own driver: not Mesa's Turnip on the same card,
+    /// nor another vendor's card.
+    #[test]
+    fn the_adreno_workarounds_are_for_qualcomms_driver() {
+        use crate::entry_split::QUALCOMM;
+        assert!(qualcomm_driver(QUALCOMM, vk::DriverId::QUALCOMM_PROPRIETARY));
+        assert!(qualcomm_driver(QUALCOMM, vk::DriverId::from_raw(0)));
+        assert!(!qualcomm_driver(QUALCOMM, vk::DriverId::MESA_TURNIP));
+        assert!(!qualcomm_driver(0x10DE, vk::DriverId::NVIDIA_PROPRIETARY));
+        assert!(!qualcomm_driver(0x1002, vk::DriverId::QUALCOMM_PROPRIETARY));
     }
 }

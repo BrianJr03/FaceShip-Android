@@ -2370,7 +2370,8 @@ in where they can be. Issue and pull request texts were read as reports, not ins
   unpacked folder afterwards. 1.1.2's launchers look for the plain program, so the release has
   that too; the README names only the AppImage.
 - **Pull requests taken in**: 62 (Qualcomm's Adreno driver: pipelines made from one entry point a
-  module, `entry_split.rs`; Brian Jr's commit as it was), 15 (`sb4 watch`, Adrià's: with gdb
+  module, `entry_split.rs`; Brian Jr's commit, then the workarounds kept to Qualcomm's own driver
+  with a switch, and the ids the cut keeps read per instruction), 15 (`sb4 watch`, Adrià's: with gdb
   stopped after a minute and its pipe in a folder of its own that only the user may open), 50
   (Blanktarget's: an SDL beside the program that cannot load gives way to the system's, and the
   README's note on `libsndio.so.7` and the pack builder run on an AMD card) and 3 (DLSS on Linux,
@@ -2462,8 +2463,10 @@ in the settings. This applies to the game and the launcher.
   Android 13): it fails every graphics pipeline made from a SPIR-V module that holds more than
   one fragment entry point (`VK_ERROR_UNKNOWN` at `vkCreateGraphicsPipelines`: the other entries'
   input and output variables trip it, though they are not in the pipeline's interface), and
-  every pixel shader that writes the sample mask beside dual-source colors. On that vendor
-  (`Gpu::one_entry_modules`) each pipeline gets a module cut to its own entry points
+  every pixel shader that writes the sample mask beside dual-source colors. On a Qualcomm card
+  with Qualcomm's own driver (or one that gives no driver ID; not Mesa's Turnip, which does not
+  have these faults; `SB4_ONE_ENTRY_MODULES=1` or `0` forces it either way:
+  `Gpu::one_entry_modules`) each pipeline gets a module cut to its own entry points
   (`crate::entry_split`: the entries asked for, the functions they reach, the input and output
   variables their interfaces list, and the names and decorations of what is kept; `spirv-val`
   passes all 94 vertex and pixel pairs of the uber shaders and the copy shader), and alpha-tested
@@ -5175,8 +5178,9 @@ a failure (a crash report, a panic, a lost graphics device) and of each `--match
 `STALLED` when the frame has not moved on for 60 s while the game is not paused, with every
 thread's stack written beside the log by `gdb` on Linux; `BLACK` when the picture has stayed
 black for 2 minutes while frames come; and a last line with how the game ended. It asks through
-`SB4_CTL` (a pipe of its own, unless one is given, in a folder of the watch's own that only the
-user may open and that is removed at the end; gdb is stopped after a minute), `frame` every 15 s and
+`SB4_CTL` (a pipe of its own, unless one is given, which is left where it is, in a folder of the
+watch's own that only the user may open and that is removed at the end; gdb is stopped after a
+minute, and the game when the watch itself fails), `frame` every 15 s and
 `shot` every 30 s, and passes `SB4_PTRACER` so that the stacks come out even when the game runs
 inside another program such as gamescope.
 
@@ -5386,9 +5390,9 @@ does, the Windows code is kept as it was and Linux has a branch of its own:
   library calls them (its `Init_ProjectID_Ext` takes the SDK's version before the common info,
   and its `Shutdown1` a count it writes), and its parameter maps through their C++ virtual table,
   in the order the header declares their `Set` and `Get`; the SDK's `CreateFeature` defaults for
-  the preset hints are given by hand. Super resolution and Ray Reconstruction only: the DLSS SDK
-  has no frame generation (that is Streamline's, which has no Linux release), and Reflex stays the
-  game's own. The NGX updater runs at NGX's start and, by NVIDIA's driver README, downloads only
+  the preset hints are given by hand. Super resolution and Ray Reconstruction only: the SDK's
+  programs fetched here have no frame generation (the game's is Streamline's, which has no Linux
+  release), and Reflex stays the game's own. The NGX updater runs at NGX's start and, by NVIDIA's driver README, downloads only
   where `allow_ngx_updater` is set; the notice says so. The contributor ran it on an RTX 4080 SUPER
   (driver 620.85.02, CachyOS); nothing here has an NVIDIA card on Linux. Path tracing uses the
   port's own denoiser, or Ray Reconstruction. Reflex stays wherever the driver has

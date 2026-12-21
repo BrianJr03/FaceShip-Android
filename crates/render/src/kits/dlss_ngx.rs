@@ -304,6 +304,9 @@ pub(crate) struct Dlss {
     vulkan: ash::Entry,
     /// Started and not yet shut down.
     running: Cell<bool>,
+    /// The device NGX was started on, from its start (before [`Dlss::device`] is set, which is
+    /// only once DLSS is found to run on it): what it is shut down for.
+    started_on: Cell<vk::Device>,
     /// Never let go: NGX keeps its own threads and its programs loaded for the process.
     _library: ManuallyDrop<Library>,
 }
@@ -356,6 +359,7 @@ impl Dlss {
                 device: OnceCell::new(),
                 vulkan,
                 running: Cell::new(false),
+                started_on: Cell::new(vk::Device::null()),
                 _library: ManuallyDrop::new(library),
             }
         };
@@ -436,9 +440,13 @@ impl Dlss {
             return Err(format!("NGX could not be started: {}", said(result)));
         }
         self.running.set(true);
+        self.started_on.set(device);
         let mut raw = std::ptr::null_mut();
         let result = unsafe { (self.capability)(&mut raw) };
         if failed(result) || raw.is_null() {
+            if !raw.is_null() {
+                unsafe { (self.destroy_params)(raw) };
+            }
             self.shut_down();
             return Err(format!("NGX did not say what it can do: {}", said(result)));
         }
@@ -703,11 +711,13 @@ impl Dlss {
         if self.running.replace(false) {
             if let Some(d) = self.device.get() {
                 unsafe { (self.destroy_params)(d.params.0) };
-                let mut left = 0;
-                let result = unsafe { (self.shutdown)(d.device, &mut left) };
-                if failed(result) {
-                    eprintln!("[render] NGX did not shut down cleanly: {}", said(result));
-                }
+            }
+            // Also where DLSS was found not to run on the device, after NGX had started on it
+            // (whose parameters were let go of there).
+            let mut left = 0;
+            let result = unsafe { (self.shutdown)(self.started_on.get(), &mut left) };
+            if failed(result) {
+                eprintln!("[render] NGX did not shut down cleanly: {}", said(result));
             }
         }
     }
