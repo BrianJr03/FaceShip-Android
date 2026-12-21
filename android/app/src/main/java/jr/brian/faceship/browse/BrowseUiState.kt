@@ -46,6 +46,10 @@ data class BrowseUiState(
     val shownMods: List<GbMod> =
         if (riivolutionOnly) mods.filterNot { riivolution[it.id] == GbFileContents.NotRiivolution } else mods
 
+    /** The count the header shows: GameBanana's total, or the cards left when the filter is on. */
+    val resultCount: Int
+        get() = if (riivolutionOnly) shownMods.size else total.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+
     /** Shown with a Not checked yet tag: nothing is known of its files yet (or GameBanana listed none). */
     fun notChecked(modId: Long): Boolean =
         riivolutionOnly && riivolution[modId].let { it == null || it == GbFileContents.Unknown }

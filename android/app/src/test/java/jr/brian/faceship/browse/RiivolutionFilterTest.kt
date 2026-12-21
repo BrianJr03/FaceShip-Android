@@ -182,6 +182,20 @@ class RiivolutionFilterTest {
     }
 
     @Test
+    fun `the count follows the filter`() {
+        val state = BrowseUiState(
+            mods = (1L..3L).map { mod(it) },
+            total = 40,
+            status = BrowseStatus.Ready,
+            riivolution = mapOf(1L to GbFileContents.NotRiivolution, 2L to GbFileContents.Riivolution),
+        )
+
+        assertEquals(40, state.resultCount)
+        assertEquals(2, state.copy(riivolutionOnly = true).resultCount)
+        assertEquals(0, state.copy(riivolutionOnly = true, mods = listOf(mod(1))).resultCount)
+    }
+
+    @Test
     fun `focus moves to the next card that stays, else the one before`() {
         val cards = listOf(1L, 2L, 3L, 4L)
 

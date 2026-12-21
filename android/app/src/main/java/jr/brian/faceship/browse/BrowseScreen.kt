@@ -339,7 +339,7 @@ private fun ResultsHeader(state: BrowseUiState, @StringRes deckHintRes: Int?, mo
     val text = when {
         state.searchedQuery.isEmpty() -> sortTitle(state.sort, category)
         state.status == BrowseStatus.Ready -> {
-            val count = state.total.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            val count = state.resultCount
             if (category == null) {
                 pluralStringResource(R.plurals.browse_results, count, count, state.searchedQuery)
             } else {
