@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only the player's choices: settings (stars, ship, driver) and saved loadouts. Include rules
+     leave out everything else: safe_mode crash detection, files, databases and the game's data
+     on external storage. Keep in step with full_backup_content.xml. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <include domain="sharedpref" path="settings.xml" />
+        <include domain="sharedpref" path="loadouts.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <include domain="sharedpref" path="settings.xml" />
+        <include domain="sharedpref" path="loadouts.xml" />
+    </device-transfer>
+</data-extraction-rules>
