@@ -22,6 +22,7 @@ import jr.brian.faceship.game.GameLibrary;
 import jr.brian.faceship.game.GameLibraryStatus;
 import jr.brian.faceship.ingame.InGameScreenController;
 import jr.brian.faceship.settings.ScreenSetting;
+import jr.brian.faceship.touch.TouchPadProbe;
 import jr.brian.faceship.ui.system.Cutout;
 import jr.brian.faceship.ui.system.Immersive;
 
@@ -70,6 +71,8 @@ public class GameActivity extends SDLActivity {
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private InGameScreenController bottomScreen;
+    /** Development only (T101): a virtual gamepad press asked for with the touch_pad_test extra. */
+    private TouchPadProbe touchPadProbe;
     /** Null when there is no usable game library: SDL then loads alone and this finishes. */
     private File gameLibrary;
     /** A store driver was handed to the game and its start isn't confirmed yet (set on SDL's thread). */
@@ -104,6 +107,9 @@ public class GameActivity extends SDLActivity {
         boolean singleScreen = !ScreenSetting.secondScreenEnabled(ScreenSetting.useSecondScreen(this), forcedSingleScreen);
         bottomScreen = new InGameScreenController(this, noMods, singleScreen, this::quitToMods);
         getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCallback);
+        if (BuildConfig.DEV_EXTRAS && getIntent() != null) {
+            touchPadProbe = TouchPadProbe.startIfAsked(getIntent().getStringExtra(TouchPadProbe.EXTRA));
+        }
     }
 
     private void onSystemBack() {
@@ -207,6 +213,9 @@ public class GameActivity extends SDLActivity {
         getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backCallback);
         if (bottomScreen != null) {
             bottomScreen.release();
+        }
+        if (touchPadProbe != null) {
+            touchPadProbe.stop();
         }
         mainHandler.removeCallbacksAndMessages(null);
         super.onDestroy();

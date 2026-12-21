@@ -1,7 +1,8 @@
 //! `libfaceship_front.so`: the app's mods for `jr.brian.faceship.mods.FrontBridge`. Every call
 //! answers JSON, `{"error": "..."}` when it fails; a panic is caught here, never let into Java.
 //! Also the Galaxy theme's pictures for `jr.brian.faceship.themeart.ThemeArtBridge`, as bytes,
-//! and the player's disc image extracted for `jr.brian.faceship.disc.DiscBridge`.
+//! and the player's disc image extracted for `jr.brian.faceship.disc.DiscBridge`, and the touch
+//! controls' virtual gamepad for `jr.brian.faceship.touch.TouchPadBridge` (`:game` process only).
 
 use std::fs::File;
 use std::os::fd::FromRawFd;
@@ -10,7 +11,7 @@ use std::path::Path;
 
 use jni::JNIEnv;
 use jni::objects::{JByteArray, JClass, JString};
-use jni::sys::{jboolean, jbyteArray, jint, jlong, jstring};
+use jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jbyteArray, jfloat, jint, jlong, jstring};
 use serde_json::{Value, json};
 
 // The desktop launcher's own installer, compiled from where it lives (not copied, not edited).
@@ -28,6 +29,7 @@ mod mods;
 mod rar;
 mod sevenz;
 mod theme_art;
+mod touchpad;
 
 fn error(message: impl Into<String>) -> Value {
     json!({ "error": message.into() })
@@ -284,4 +286,34 @@ pub extern "system" fn Java_jr_brian_faceship_disc_DiscBridge_progress<'a>(mut e
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_jr_brian_faceship_disc_DiscBridge_cancel<'a>(_env: JNIEnv<'a>, _class: JClass<'a>, job_id: jlong) {
     let _ = catch_unwind(|| disc::cancel(job_id));
+}
+
+/// The touch controls' virtual gamepad: SDL's id for it (above 0), 0 while the game has not
+/// started SDL's gamepads yet, -1 when it cannot be attached (why goes to game.log).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_jr_brian_faceship_touch_TouchPadBridge_attach<'a>(_env: JNIEnv<'a>, _class: JClass<'a>) -> jint {
+    match catch_unwind(touchpad::attach) {
+        Ok(touchpad::Attach::Attached(id)) => jint::try_from(id).unwrap_or(jint::MAX),
+        Ok(touchpad::Attach::NotYet) => 0,
+        Ok(touchpad::Attach::Failed(_)) | Err(_) => -1,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_jr_brian_faceship_touch_TouchPadBridge_detach<'a>(_env: JNIEnv<'a>, _class: JClass<'a>) {
+    let _ = catch_unwind(touchpad::detach);
+}
+
+/// `button` is an `SDL_GamepadButton` (0 south to 14 D-pad right).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_jr_brian_faceship_touch_TouchPadBridge_setButton<'a>(_env: JNIEnv<'a>, _class: JClass<'a>, button: jint, down: jboolean) -> jboolean {
+    let sent = catch_unwind(|| touchpad::set_button(button, down != JNI_FALSE)).unwrap_or(false);
+    if sent { JNI_TRUE } else { JNI_FALSE }
+}
+
+/// `axis` is an `SDL_GamepadAxis`: sticks -1 to 1 with y up, triggers 0 to 1.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_jr_brian_faceship_touch_TouchPadBridge_setAxis<'a>(_env: JNIEnv<'a>, _class: JClass<'a>, axis: jint, value: jfloat) -> jboolean {
+    let sent = catch_unwind(|| touchpad::set_axis(axis, value)).unwrap_or(false);
+    if sent { JNI_TRUE } else { JNI_FALSE }
 }

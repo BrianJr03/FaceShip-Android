@@ -77,6 +77,7 @@ import jr.brian.faceship.themeart.ThemeArtRepository
 import jr.brian.faceship.themeart.gameLogoFor
 import jr.brian.faceship.themeart.themeArtFor
 import jr.brian.faceship.themeart.useGameArt
+import jr.brian.faceship.touch.TouchPadProbe
 import jr.brian.faceship.ui.components.LocalGameLogo
 import jr.brian.faceship.ui.components.LocalShipPlacement
 import jr.brian.faceship.ui.components.ShipPlacement
@@ -453,7 +454,7 @@ class HomeActivity : ComponentActivity() {
         /** adb: am start -n jr.brian.faceship/.HomeActivity --ez autostart true */
         private const val EXTRA_AUTOSTART = "autostart"
 
-        /** Read by GameActivity: extra game options and the driver choice. */
-        private val DEV_STRING_EXTRAS = listOf("args", "driver")
+        /** Read by GameActivity: extra game options, the driver choice and the virtual pad probe (T101). */
+        private val DEV_STRING_EXTRAS = listOf("args", "driver", TouchPadProbe.EXTRA)
     }
 }
