@@ -1,0 +1,97 @@
+//! `libfaceship_front.so`: the app's mods for `jr.brian.faceship.mods.FrontBridge`. Every call
+//! answers JSON, `{"error": "..."}` when it fails; a panic is caught here, never let into Java.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
+
+use jni::JNIEnv;
+use jni::objects::{JClass, JString};
+use jni::sys::jstring;
+use serde_json::{Value, json};
+
+// The desktop launcher's own installer, compiled from where it lives (not copied, not edited).
+#[path = "../../../launcher/src/mod_install.rs"]
+#[allow(dead_code)]
+mod mod_install;
+mod mods;
+
+fn error(message: impl Into<String>) -> Value {
+    json!({ "error": message.into() })
+}
+
+fn answer(result: Result<Value, String>) -> Value {
+    result.unwrap_or_else(error)
+}
+
+/// Reads the Java strings `args`, runs `work` on them with panics caught, and hands back its
+/// answer as a Java string (null only when not even that can be made).
+fn call<const N: usize>(env: &mut JNIEnv, args: [&JString; N], work: impl FnOnce([String; N]) -> Value) -> jstring {
+    let mut read: Vec<String> = Vec::with_capacity(N);
+    let mut failed = None;
+    for arg in args {
+        if arg.is_null() {
+            failed = Some(error("an argument was null"));
+            break;
+        }
+        match env.get_string(arg) {
+            Ok(s) => read.push(s.into()),
+            Err(e) => {
+                failed = Some(error(format!("an argument could not be read: {e}")));
+                break;
+            }
+        }
+    }
+    let value = match (failed, <[String; N]>::try_from(read)) {
+        (Some(failed), _) => failed,
+        (None, Ok(strings)) => catch_unwind(AssertUnwindSafe(|| work(strings))).unwrap_or_else(|panic| {
+            let why = panic.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| panic.downcast_ref::<String>().cloned()).unwrap_or_default();
+            error(format!("internal error: {why}"))
+        }),
+        (None, Err(_)) => error("an argument was missing"),
+    };
+    env.new_string(value.to_string()).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+
+/// `{"mods": [{"name": "...", "xmls": ["..."]}]}`
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_jr_brian_faceship_mods_FrontBridge_listMods<'a>(mut env: JNIEnv<'a>, _class: JClass<'a>, mods_dir: JString<'a>) -> jstring {
+    call(&mut env, [&mods_dir], |[mods_dir]| answer(mods::list_mods(Path::new(&mods_dir)).map(|m| json!({ "mods": m }))))
+}
+
+/// `{"mods": ["..."]}`
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_jr_brian_faceship_mods_FrontBridge_enabledMods<'a>(mut env: JNIEnv<'a>, _class: JClass<'a>, settings_file: JString<'a>) -> jstring {
+    call(&mut env, [&settings_file], |[file]| answer(mods::enabled_mods(Path::new(&file)).map(|m| json!({ "mods": m }))))
+}
+
+/// `mods_json` is a JSON array of folder names. `{"ok": true}`
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_jr_brian_faceship_mods_FrontBridge_setEnabledMods<'a>(
+    mut env: JNIEnv<'a>,
+    _class: JClass<'a>,
+    settings_file: JString<'a>,
+    mods_json: JString<'a>,
+) -> jstring {
+    call(&mut env, [&settings_file, &mods_json], |[file, list]| {
+        answer(
+            serde_json::from_str::<Vec<String>>(&list)
+                .map_err(|e| format!("the mods are not a JSON list of names: {e}"))
+                .and_then(|m| mods::set_enabled_mods(Path::new(&file), m))
+                .map(|()| json!({ "ok": true })),
+        )
+    })
+}
+
+/// `{"installed": ["..."]}`
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_jr_brian_faceship_mods_FrontBridge_installZip<'a>(
+    mut env: JNIEnv<'a>,
+    _class: JClass<'a>,
+    zip_path: JString<'a>,
+    display_name: JString<'a>,
+    mods_dir: JString<'a>,
+) -> jstring {
+    call(&mut env, [&zip_path, &display_name, &mods_dir], |[zip, name, dir]| {
+        answer(mods::install_zip(Path::new(&zip), &name, Path::new(&dir)).map(|m| json!({ "installed": m })))
+    })
+}

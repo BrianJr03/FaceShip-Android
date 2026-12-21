@@ -1,0 +1,27 @@
+[package]
+name = "faceship-front"
+edition = "2024"
+version = "0.1.0"
+license = "GPL-3.0-or-later"
+publish = false
+description = "The Android app's mods over JNI: the mods folder, the enabled list in settings.toml, and zip installs"
+
+# Fork-only: not a member of the root workspace, which is upstream's.
+[workspace]
+
+[lib]
+name = "faceship_front"
+crate-type = ["cdylib"]
+
+[dependencies]
+sb4-settings = { path = "../../crates/settings" }
+jni = "0.21"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# As the launcher's: mod_install.rs is compiled from launcher/src. In the root workspace another
+# crate picks flate2's backend (zlib-rs); here zip picks it.
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[profile.release]
+lto = true
+strip = true
