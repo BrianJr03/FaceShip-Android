@@ -133,6 +133,14 @@ class PrefsSettingsRepository internal constructor(
         }
     }
 
+    override suspend fun setShowPauseButton(show: Boolean): Result<Unit> = withContext(io) {
+        runCatching {
+            val store = prefs.value
+            store.edit(commit = true) { putBoolean(KEY_SHOW_PAUSE_BUTTON, show) }
+            check(store.read().showPauseButton == show) { "settings not saved" }
+        }
+    }
+
     private fun SharedPreferences.read(): AppSettings {
         val defaults = AppSettings()
         return AppSettings(
@@ -147,6 +155,7 @@ class PrefsSettingsRepository internal constructor(
             starPointer = getBoolean(KEY_STAR_POINTER, defaults.starPointer),
             galaxyBannerDismissed = getBoolean(KEY_GALAXY_BANNER_DISMISSED, defaults.galaxyBannerDismissed),
             avoidCutout = getBoolean(KEY_AVOID_CUTOUT, defaults.avoidCutout),
+            showPauseButton = getBoolean(KEY_SHOW_PAUSE_BUTTON, defaults.showPauseButton),
         )
     }
 
@@ -158,7 +167,7 @@ class PrefsSettingsRepository internal constructor(
     internal companion object {
         /**
          * Also read by the `:game` process through [GameDriverSetting], [ScreenSetting] (second
-         * screen, camera cutout) and [ThemeSetting] (theme, game art and Star Pointer).
+         * screen, camera cutout, pause button) and [ThemeSetting] (theme, game art and Star Pointer).
          */
         const val PREFS = "settings"
         /** Before the driver store: `system` or `package`. Read only, by the migration. */
@@ -175,5 +184,6 @@ class PrefsSettingsRepository internal constructor(
         const val KEY_SHIP_SIZE = "ship_size"
         const val KEY_DISCOVER_RIIVOLUTION_ONLY = "discover_riivolution_only"
         const val KEY_AVOID_CUTOUT = "avoid_cutout"
+        const val KEY_SHOW_PAUSE_BUTTON = "show_pause_button"
     }
 }

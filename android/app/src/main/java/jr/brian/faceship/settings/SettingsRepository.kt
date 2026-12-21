@@ -61,6 +61,8 @@ data class AppSettings(
     val galaxyBannerDismissed: Boolean = false,
     /** The screens and the game keep clear of a camera cutout; only offered where a display has one. */
     val avoidCutout: Boolean = true,
+    /** One screen: the pause button over the game. Back opens pause either way. */
+    val showPauseButton: Boolean = true,
 )
 
 interface SettingsRepository {
@@ -97,4 +99,6 @@ interface SettingsRepository {
     suspend fun setGalaxyBannerDismissed(): Result<Unit>
 
     suspend fun setAvoidCutout(on: Boolean): Result<Unit>
+
+    suspend fun setShowPauseButton(show: Boolean): Result<Unit>
 }

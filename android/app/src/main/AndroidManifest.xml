@@ -33,11 +33,13 @@
         </activity>
         <!-- Own process: the game keeps process-wide state (SDL, Rust OnceLocks), so each Play
              starts a fresh process and GameActivity ends it on exit. singleTask joins the home
-             screen's task, so finishing returns there. -->
+             screen's task, so finishing returns there. Back goes to OnBackInvokedCallback on
+             every supported version (13 and up), so it opens pause instead of finishing. -->
         <activity
             android:name=".GameActivity"
             android:process=":game"
             android:exported="false"
+            android:enableOnBackInvokedCallback="true"
             android:launchMode="singleTask"
             android:screenOrientation="sensorLandscape"
             android:theme="@style/Theme.FaceShip.Game"

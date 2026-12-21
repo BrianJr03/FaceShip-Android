@@ -103,6 +103,21 @@ internal fun ScreensSection(
     }
 }
 
+/** The game reads it as it starts; Back opens pause whichever is picked. */
+@Composable
+internal fun InGameSection(state: SettingsUiState, onIntent: (SettingsIntent) -> Unit) {
+    SettingsSection(title = stringResource(R.string.settings_section_in_game)) {
+        FsSwitchRow(
+            title = stringResource(R.string.settings_pause_button_title),
+            description = stringResource(
+                if (state.showPauseButton) R.string.settings_pause_button_shown else R.string.settings_pause_button_hidden,
+            ),
+            checked = state.showPauseButton,
+            onCheckedChange = { onIntent(SettingsIntent.SetShowPauseButton(it)) },
+        )
+    }
+}
+
 /** Whether `hd/pack` is there and how much room it takes; A looks again. */
 @Composable
 internal fun HdPackSection(pack: HdPackStatus, onIntent: (SettingsIntent) -> Unit) {

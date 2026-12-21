@@ -7,6 +7,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
 import android.util.Log;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -33,6 +35,12 @@ import org.libsdl.app.SDLActivity;
  * is the player's copy from {@link GameLibrary}, or the one a local build bundles; without a
  * usable one this finishes at once and sends the home screen to its setup checklist, never to
  * SDL's error dialog.
+ *
+ * <p>The system's Back (gesture, navigation bar, the Thor's Back key) opens and closes the pause
+ * overlay and never finishes the game, which could cut off a save. The manifest turns on the
+ * OnBackInvokedCallback path for this activity, so KEYCODE_BACK from any device, the built-in
+ * pad's Back key included, reaches {@link #backCallback} before SDL's views. A gamepad's Select
+ * (KEYCODE_BUTTON_SELECT) and every other button still go to the game.
  */
 public class GameActivity extends SDLActivity {
     private static final String TAG = "FaceShip";
@@ -67,6 +75,7 @@ public class GameActivity extends SDLActivity {
     /** A store driver was handed to the game and its start isn't confirmed yet (set on SDL's thread). */
     private volatile boolean driverOnTrial;
     private boolean started;
+    private final OnBackInvokedCallback backCallback = this::onSystemBack;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -94,6 +103,26 @@ public class GameActivity extends SDLActivity {
         boolean forcedSingleScreen = BuildConfig.DEV_EXTRAS && getIntent() != null && getIntent().getBooleanExtra(EXTRA_SINGLE_SCREEN, false);
         boolean singleScreen = !ScreenSetting.secondScreenEnabled(ScreenSetting.useSecondScreen(this), forcedSingleScreen);
         bottomScreen = new InGameScreenController(this, noMods, singleScreen, this::quitToMods);
+        getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCallback);
+    }
+
+    private void onSystemBack() {
+        if (bottomScreen != null) {
+            bottomScreen.onSystemBack();
+        }
+    }
+
+    /**
+     * SDL's native side asks for this when it sees Back as a key (a path the callback above
+     * normally takes first); it would finish the activity, so it opens pause instead.
+     */
+    @Override
+    public void superOnBackPressed() {
+        if (bottomScreen == null) {
+            super.superOnBackPressed();
+            return;
+        }
+        onSystemBack();
     }
 
     @Override
@@ -158,7 +187,7 @@ public class GameActivity extends SDLActivity {
     /**
      * Quit to mods from the bottom screen: SDL's quit event, which the game takes as its own Quit
      * Game (the save it is writing finished, the settings written, then the process ends and the
-     * home screen shows). Should the game not end, the activity finishes, as Back would.
+     * home screen shows). Should the game not end, the activity finishes.
      */
     private void quitToMods() {
         if (mSDLThread == null || mBrokenLibraries) {
@@ -175,6 +204,7 @@ public class GameActivity extends SDLActivity {
 
     @Override
     protected void onDestroy() {
+        getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backCallback);
         if (bottomScreen != null) {
             bottomScreen.release();
         }

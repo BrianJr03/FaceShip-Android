@@ -40,6 +40,12 @@ sealed interface InGameIntent {
     /** B in the pause overlay: out of a question first, else back to the game. */
     data object Back : InGameIntent
 
+    /**
+     * The system's Back (gesture, navigation bar, the Thor's Back key) from either screen: out of
+     * a question first, else the pause overlay opens, or closes when open. Never ends the game.
+     */
+    data object SystemBack : InGameIntent
+
     data object RequestQuit : InGameIntent
     data object ConfirmQuit : InGameIntent
     data object CancelQuit : InGameIntent
@@ -66,6 +72,13 @@ fun InGameUiState.reduce(intent: InGameIntent): InGameUiState {
             confirmingQuit -> reduce(InGameIntent.CancelQuit)
             report != null -> reduce(InGameIntent.CancelReport)
             else -> reduce(InGameIntent.Resume)
+        }
+        InGameIntent.SystemBack -> when {
+            quitting -> this
+            confirmingQuit -> reduce(InGameIntent.CancelQuit)
+            report != null -> reduce(InGameIntent.CancelReport)
+            paused -> reduce(InGameIntent.Resume)
+            else -> reduce(InGameIntent.Pause)
         }
         InGameIntent.RequestQuit -> if (quitting || report?.saving == true) this else copy(panel = InGamePanel.ConfirmQuit)
         InGameIntent.CancelQuit -> if (confirmingQuit) copy(panel = InGamePanel.Run) else this

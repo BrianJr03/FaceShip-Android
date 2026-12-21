@@ -54,6 +54,7 @@ data class SettingsUiState(
     val avoidCutout: Boolean = AppSettings().avoidCutout,
     /** A display of the device has a camera cutout; "Avoid camera cutout" shows only then. */
     val hasCutout: Boolean = false,
+    val showPauseButton: Boolean = AppSettings().showPauseButton,
     /** Null until the files were first looked at. */
     val files: GameDataStatus? = null,
     val filesFailed: Boolean = false,
@@ -175,6 +176,9 @@ sealed interface SettingsIntent {
     /** Applies to the screens at once; the game reads it as it starts. */
     data class SetAvoidCutout(val on: Boolean) : SettingsIntent
 
+    /** The game reads it as it starts. */
+    data class SetShowPauseButton(val show: Boolean) : SettingsIntent
+
     /** From the home screen as it starts: whether any display has a camera cutout. */
     data class CutoutPresent(val present: Boolean) : SettingsIntent
 
@@ -286,6 +290,7 @@ class SettingsViewModel @Inject constructor(
             hasSecondScreen = files.hasSecondScreen,
             avoidCutout = settings.avoidCutout,
             hasCutout = files.hasCutout,
+            showPauseButton = settings.showPauseButton,
             files = files.files,
             filesFailed = files.failed,
             confirmDelete = files.confirmDelete,
@@ -374,6 +379,7 @@ class SettingsViewModel @Inject constructor(
             SettingsIntent.ScreenSwitchRefocusDone -> filesState.update { it.copy(refocusScreenSwitch = false) }
             is SettingsIntent.SecondScreenPresent -> filesState.update { it.copy(hasSecondScreen = intent.present) }
             is SettingsIntent.SetAvoidCutout -> viewModelScope.launch { repository.setAvoidCutout(intent.on) }
+            is SettingsIntent.SetShowPauseButton -> viewModelScope.launch { repository.setShowPauseButton(intent.show) }
             is SettingsIntent.CutoutPresent -> filesState.update { it.copy(hasCutout = intent.present) }
             is SettingsIntent.ShareCrashReport -> share(intent.name)
             is SettingsIntent.DeleteCrashReport -> delete(intent.name)

@@ -41,6 +41,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private const val TICK_MS = 1000L
+private const val PAUSE_HINT_MS = 4000L
 private const val SETTINGS_DIR = "sb4-recomp"
 private const val CRASHES_DIR = "crashes"
 private const val LOG_FILE = "game.log"
@@ -51,7 +52,8 @@ private const val TAG = "FaceShip"
  * Hilt): [start] and [stop] from its onStart and onStop, [release] from onDestroy. A bottom
  * display that goes mid-game takes the screen with it, and one that comes back gets it again.
  * One screen (none, or [singleScreen] forcing it): a small pause button over the game opens the
- * same run deck as a [PauseOverlay]. [onQuit] runs once, when the player confirms Quit to mods.
+ * same run deck as a [PauseOverlay], unless Settings hides it. The system's Back, from either
+ * screen, goes to [onSystemBack]. [onQuit] runs once, when the player confirms Quit to mods.
  * Time played counts while the activity is started.
  *
  * The pause button is a touch target rather than a long press of Start: SDL reads the gamepad
@@ -78,6 +80,8 @@ class InGameScreenController(
     private val gameArtOn = MutableStateFlow(ThemeSetting.useGameArt(activity))
     private val starPointer = MutableStateFlow(ThemeSetting.starPointer(activity))
     private val avoidCutout = MutableStateFlow(ScreenSetting.avoidCutout(activity))
+    private val showPauseButton = ScreenSetting.showPauseButton(activity)
+    private val pauseHint = MutableStateFlow(false)
 
     /** The Galaxy art as saved; this process never builds it. */
     private val themeArt = MutableStateFlow<ThemeArt?>(null)
@@ -85,7 +89,7 @@ class InGameScreenController(
     val state: StateFlow<InGameUiState> = mutableState.asStateFlow()
 
     private val bottomScreen = BottomScreenController(activity) { display ->
-        InGamePresentation(activity, display) {
+        InGamePresentation(activity, display, onBack = ::onSystemBack) {
             InGameTheme {
                 val current by state.collectAsStateWithLifecycle()
                 InGameScreen(state = current, onIntent = ::onIntent)
@@ -99,6 +103,13 @@ class InGameScreenController(
     init {
         bottomScreen.enabled = !singleScreen
         addPauseButton()
+        if (PauseHintStore(activity.applicationContext).take(showPauseButton)) {
+            pauseHint.value = true
+            scope.launch {
+                delay(PAUSE_HINT_MS)
+                pauseHint.value = false
+            }
+        }
         scope.launch { mutableState.update { it.copy(mods = loadMods(noMods)) } }
         scope.launch {
             PrefsSettingsRepository(activity.applicationContext).settings.collect {
@@ -141,6 +152,9 @@ class InGameScreenController(
         val problem = (after.panel as? InGamePanel.Report)?.problem
         if (problem != null && startsSaving(before, after)) saveReport(problem)
     }
+
+    /** The system's Back from either screen: never ends the game, see [InGameIntent.SystemBack]. */
+    fun onSystemBack() = onIntent(InGameIntent.SystemBack)
 
     fun start() {
         clock.resume()
@@ -185,8 +199,12 @@ class InGameScreenController(
             setContent {
                 InGameTheme {
                     val current by state.collectAsStateWithLifecycle()
-                    if (!bottomScreen.showing && !current.paused && !current.quitting) {
+                    val hint by pauseHint.collectAsStateWithLifecycle()
+                    val playing = !current.paused && !current.quitting
+                    if (showPauseButton && !bottomScreen.showing && playing) {
                         PauseButton(onPause = { onIntent(InGameIntent.Pause) })
+                    } else {
+                        BackPausesHint(visible = hint && playing)
                     }
                 }
             }
@@ -205,7 +223,7 @@ class InGameScreenController(
     private fun showPauseOverlay(show: Boolean) {
         val shown = pauseOverlay
         when {
-            show && shown == null && !activity.isFinishing -> pauseOverlay = PauseOverlayDialog(activity) {
+            show && shown == null && !activity.isFinishing -> pauseOverlay = PauseOverlayDialog(activity, onBack = ::onSystemBack) {
                 InGameTheme {
                     val current by state.collectAsStateWithLifecycle()
                     PauseOverlay(state = current, onIntent = ::onIntent)

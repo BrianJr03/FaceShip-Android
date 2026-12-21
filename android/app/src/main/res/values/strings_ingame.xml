@@ -8,6 +8,7 @@
     <string name="ingame_quit">Quit to mods</string>
     <string name="ingame_resume">Back to game</string>
     <string name="ingame_pause_open">Pause: this run, report a problem, quit</string>
+    <string name="ingame_back_pauses">Back pauses</string>
     <string name="ingame_quitting">Quitting…</string>
     <string name="ingame_quit_confirm_title">Quit to mods?</string>
     <string name="ingame_quit_confirm_message">Unsaved progress is lost.</string>

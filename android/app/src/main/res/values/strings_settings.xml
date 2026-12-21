@@ -7,6 +7,10 @@
     <string name="settings_use_second_screen_description">The deck and run info on the bottom screen. Off keeps everything on the top screen and leaves the bottom one free</string>
     <string name="settings_avoid_cutout_title">Avoid camera cutout</string>
     <string name="settings_avoid_cutout_description">Keeps menus and the game clear of the camera hole, with a black band beside it in game. Off draws under it. The game follows on its next start</string>
+    <string name="settings_section_in_game">In game</string>
+    <string name="settings_pause_button_title">Pause button</string>
+    <string name="settings_pause_button_shown">Shown in a corner of the game on one screen. Back opens pause too</string>
+    <string name="settings_pause_button_hidden">Hidden. Back opens pause</string>
     <string name="settings_section_appearance">Appearance</string>
     <!-- Marks the chosen driver, theme or ship size. -->
     <string name="settings_in_use">In use</string>

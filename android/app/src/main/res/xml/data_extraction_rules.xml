@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Only the player's choices: settings (stars, ship spot and size, driver, second screen,
      Discover's Riivolution only, theme, "Use game art", the Galaxy banner seen, "Avoid camera
-     cutout") and saved loadouts. Include rules leave out everything else:
+     cutout", "Pause button") and saved loadouts. The game's one-time "Back pauses" hint
+     (game_hints) is left out on purpose. Include rules leave out everything else:
      safe_mode crash detection, files, databases and the game's data on external storage. Art drawn
      from the game files (theme-art) lives in noBackupFilesDir, which no backup takes, and must
      never be included here. Vulkan drivers (drivers, driver-state) live there too and are never
