@@ -19,8 +19,8 @@ internal data class DeckCardPhase(
     val install: KClass<out InstallStatus>,
 )
 
-internal val ModDetailsUiState.deckCardPhase: DeckCardPhase
-    get() = DeckCardPhase(ready = readyToPlay, installing = installing, install = install::class)
+internal fun ModDetailsUiState.deckCardPhase(rail: Boolean): DeckCardPhase =
+    DeckCardPhase(ready = deckShowsOffer(rail), installing = installing, install = install::class)
 
 /**
  * Whether the card scrolls into view on [current]: on every change, but when it first shows only

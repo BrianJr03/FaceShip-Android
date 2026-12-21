@@ -218,9 +218,11 @@ private fun SortChips(state: BrowseUiState, onIntent: (BrowseIntent) -> Unit, mo
 
 /**
  * The offer after an install, else the running install, else Install for the mod in focus up top.
- * In the [rail], a card with no button takes gamepad focus itself, so D-pad scrolls its text into
- * view, and focus inside the card follows the install ([ModDetailsUiState.deckCardFocus]). As the
- * install moves on, the card scrolls fully into view, buttons included ([deckCardInView]).
+ * In the [rail] the offer shows only in the showcase beside it, so the card shows the mod as
+ * installed and leaves focus there ([DeckCardFocus.Offer]). There, a card with no button takes
+ * gamepad focus itself, so D-pad scrolls its text into view, and focus inside the card follows the
+ * install ([ModDetailsUiState.deckCardFocus]). As the install moves on, the card scrolls fully into
+ * view, buttons included ([deckCardInView]).
  */
 @Composable
 private fun DeckInstallCard(
@@ -256,12 +258,12 @@ private fun DeckInstallCard(
     }
     FsCard(
         modifier = modifier
-            .deckCardInView(state.deckCardPhase)
+            .deckCardInView(state.deckCardPhase(rail))
             .onFocusChanged { hold.onFocusChanged(it.hasFocus) }
             .then(cardFocus),
     ) {
         when {
-            state.readyToPlay -> DeckReady(
+            state.deckShowsOffer(rail) -> DeckReady(
                 modName = state.installTarget?.modName.orEmpty(),
                 on = state.readyOn,
                 onReady = onReady,

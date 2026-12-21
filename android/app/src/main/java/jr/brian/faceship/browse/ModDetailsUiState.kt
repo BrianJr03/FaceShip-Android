@@ -76,6 +76,12 @@ data class ModDetailsUiState(
             }
         }
 
+    /**
+     * Whether the deck's Install card shows the offer. Not in the [rail]: the showcase beside it
+     * shows it full size already, so the card keeps the mod's own (installed) state.
+     */
+    fun deckShowsOffer(rail: Boolean): Boolean = readyToPlay && !rail
+
     /** What holds gamepad focus in the rail's Install card at this point of an install. */
     val deckCardFocus: DeckCardFocus
         get() = when {
@@ -90,7 +96,8 @@ data class ModDetailsUiState(
 /**
  * Where the rail's Install card puts gamepad focus, so it never drops as the card's buttons come
  * and go: Install, Cancel while downloading, the card itself while unpacking or when it has no
- * button, and the offer once done (the showcase's first answer takes it).
+ * button, and the offer once done (the showcase's first answer takes it; the rail's card does not
+ * show the offer, and nothing in it follows).
  */
 enum class DeckCardFocus { Install, Cancel, Card, Offer }
 

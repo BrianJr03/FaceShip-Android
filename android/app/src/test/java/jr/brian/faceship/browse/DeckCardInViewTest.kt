@@ -20,28 +20,42 @@ class DeckCardInViewTest {
 
     @Test
     fun `the offer after an install comes into view`() {
-        assertTrue(deckCardComesIntoView(extracting.deckCardPhase, ready.deckCardPhase))
-        assertTrue(deckCardComesIntoView(downloading.deckCardPhase, ready.deckCardPhase))
+        assertTrue(deckCardComesIntoView(extracting.deckCardPhase(rail = false), ready.deckCardPhase(rail = false)))
+        assertTrue(deckCardComesIntoView(downloading.deckCardPhase(rail = false), ready.deckCardPhase(rail = false)))
     }
 
     @Test
     fun `each step of an install comes into view`() {
-        assertTrue(deckCardComesIntoView(idle.deckCardPhase, downloading.deckCardPhase))
-        assertTrue(deckCardComesIntoView(downloading.deckCardPhase, extracting.deckCardPhase))
-        assertTrue(deckCardComesIntoView(ready.deckCardPhase, dismissed.deckCardPhase))
+        assertTrue(deckCardComesIntoView(idle.deckCardPhase(rail = false), downloading.deckCardPhase(rail = false)))
+        assertTrue(deckCardComesIntoView(downloading.deckCardPhase(rail = false), extracting.deckCardPhase(rail = false)))
+        assertTrue(deckCardComesIntoView(ready.deckCardPhase(rail = false), dismissed.deckCardPhase(rail = false)))
     }
 
     @Test
     fun `download progress does not scroll again`() {
         val later = downloading.copy(install = InstallStatus.Downloading(1, 90, 100))
-        assertFalse(deckCardComesIntoView(downloading.deckCardPhase, later.deckCardPhase))
+        assertFalse(deckCardComesIntoView(downloading.deckCardPhase(rail = false), later.deckCardPhase(rail = false)))
     }
 
     @Test
     fun `opening the tab scrolls only to a running install or its offer`() {
-        assertFalse(deckCardComesIntoView(null, idle.deckCardPhase))
-        assertFalse(deckCardComesIntoView(null, dismissed.deckCardPhase))
-        assertTrue(deckCardComesIntoView(null, downloading.deckCardPhase))
-        assertTrue(deckCardComesIntoView(null, ready.deckCardPhase))
+        assertFalse(deckCardComesIntoView(null, idle.deckCardPhase(rail = false)))
+        assertFalse(deckCardComesIntoView(null, dismissed.deckCardPhase(rail = false)))
+        assertTrue(deckCardComesIntoView(null, downloading.deckCardPhase(rail = false)))
+        assertTrue(deckCardComesIntoView(null, ready.deckCardPhase(rail = false)))
+    }
+
+    @Test
+    fun `on the rail the offer has no card of its own, so it neither scrolls nor its answer does`() {
+        assertFalse(deckCardComesIntoView(null, ready.deckCardPhase(rail = true)))
+        assertFalse(deckCardComesIntoView(ready.deckCardPhase(rail = true), dismissed.deckCardPhase(rail = true)))
+    }
+
+    @Test
+    fun `on the rail each step of an install still comes into view`() {
+        assertTrue(deckCardComesIntoView(idle.deckCardPhase(rail = true), downloading.deckCardPhase(rail = true)))
+        assertTrue(deckCardComesIntoView(downloading.deckCardPhase(rail = true), extracting.deckCardPhase(rail = true)))
+        assertTrue(deckCardComesIntoView(extracting.deckCardPhase(rail = true), ready.deckCardPhase(rail = true)))
+        assertTrue(deckCardComesIntoView(null, downloading.deckCardPhase(rail = true)))
     }
 }

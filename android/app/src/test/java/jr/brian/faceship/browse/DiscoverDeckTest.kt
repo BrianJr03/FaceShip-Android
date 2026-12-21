@@ -264,4 +264,25 @@ class DiscoverDeckTest {
         assertEquals(DeckCardFocus.Card, focused(5).state.value.deckCardFocus)
         assertEquals(DeckCardFocus.Card, ModDetailsUiState().deckCardFocus)
     }
+
+    @Test
+    fun `on a single screen the offer shows only in the showcase, and the rail's card shows the mod`() = runTest(dispatcher) {
+        val vm = focused(3)
+        vm.onIntent(ModDetailsIntent.InstallDeckCard)
+        advanceUntilIdle()
+        repository.installSteps.send(GbInstallState.Installed(listOf("mod 3")))
+        repository.installSteps.close()
+        advanceUntilIdle()
+
+        val state = vm.state.value
+        assertTrue(state.readyToPlay)
+        assertTrue(state.deckShowsOffer(rail = false))
+        assertFalse(state.deckShowsOffer(rail = true))
+        assertEquals((state.deckCard as DeckCard.Ready).file.id, state.install.fileId)
+        assertTrue(state.install is InstallStatus.Installed)
+        // The rail's focus stays put, so the showcase's answer keeps it.
+        assertEquals(DeckCardFocus.Offer, state.deckCardFocus)
+        val hold = DeckCardFocusHold().apply { onFocusChanged(true) }
+        assertFalse(hold.follow(state.deckCardFocus))
+    }
 }
