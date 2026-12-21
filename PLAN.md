@@ -2354,6 +2354,46 @@ section, the storybook's first page (frame 2490) measured by column mod 4 over t
   The page is now as without FSR: 0.3 levels across columns, 0.3 between pictures (it was the
   flicker too: the jitter moved the wrong columns about), and the title's motion vectors as before.
 
+### Nineteenth pass (21 December 2026): 1.1.3, the open issues and pull requests
+
+The user asked for the Linux fixes of the eighteenth pass to be made ready, for Linux's setup
+program to be an AppImage, and for the open issues and pull requests to be gone over and taken
+in where they can be. Issue and pull request texts were read as reports, not instructions.
+
+- **Linux's setup program is an AppImage** (`FaceShip-Setup-<tag>-linux-x86_64.AppImage`):
+  AppImage's own type 2 runtime (its static build) before a SquashFS of an AppDir with the
+  program, a start script, a desktop entry and the setup icon, made by the release scripts in
+  WSL. Run from it, the program finds its own file through the runtime's `APPIMAGE` (its folder
+  is the one a run in place suggests) and takes the runtime's variables out of what the build
+  and the launcher it starts are given. A copy's launcher runs a downloaded AppImage unpacked with
+  its own `--appimage-extract` into `target/update`, so that it needs no FUSE, and removes the
+  unpacked folder afterwards. 1.1.2's launchers look for the plain program, so the release has
+  that too; the README names only the AppImage.
+- **Pull requests taken in**: 62 (Qualcomm's Adreno driver: pipelines made from one entry point a
+  module, `entry_split.rs`; Brian Jr's commit as it was), 15 (`sb4 watch`, Adrià's: with gdb
+  stopped after a minute and its pipe in a folder of its own that only the user may open), 50
+  (Blanktarget's: an SDL beside the program that cannot load gives way to the system's, and the
+  README's note on `libsndio.so.7` and the pack builder run on an AMD card) and 3 (DLSS on Linux,
+  Josh Davey's, ported: see *Linux*). 51 (RetroAchievements) was left out, the user's choice.
+- **Issues mended**: 57 (gamepads play in a headset whatever window is in front:
+  `sb4_input::headset`, from the window's headset state); 61 (with no zenity the launcher's first
+  start could not show its question and closed with exit code 0 and nothing said: it now says
+  what to do, and `--game-folder` gives the folder); 31 (`game_program` under `[game]` names the
+  game program the launcher starts); 21 (the Mac's pack builder through wgpu with WGSL kernels:
+  see *macOS*); 54 and 59 (the README names every way into the settings menu); 53 (the pack
+  builder's C++ runtime also at the end of the link line, for `--as-needed` linkers; mended in
+  1.1.2 already, this is the contributor's surer way, and its reporter has yet to say).
+- **Already mended, or waiting on their reporters**: 60 (as 25), 25, 52, 38, 32, 23, 28, 2 and
+  24 were mended in earlier releases. 56, 13, 58, 16, 33, 6 and 20
+  need more from their reporters; 34, 22, 5, 45 and 55 are larger, or the user's to decide.
+  Nothing was posted on GitHub: replies and closing are the user's.
+- **Not tried**: DLSS on Linux (no NVIDIA card on Linux here; its contributor ran it), the
+  Mac's pack builder (type-checked for macOS only), gamepads in a headset (no headset session
+  was run), the launcher without zenity (its check has a test; run in WSL, which has no
+  desktop), and the AppImage on a desktop (unpacked and run in WSL, which has no FUSE). A setup
+  program that honours `SB4_NO_ADMIN` run by a copy's launcher is first tried by 1.1.2's copies
+  updating to this release.
+
 ## Graphics API
 
 The PC build renders with **Vulkan only**: no Direct3D, OpenGL or Metal path, and no API choice
@@ -4415,6 +4455,11 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   setup tool's `SB4_NO_ADMIN` (the seventeenth pass): the first release whose own later
   releases reach such copies without their players' doing. Built the same way
   (`C:\dev\sb4-test\release\v1.1.2`).
+  1.1.3 (21 December) has the Linux fixes of the eighteenth pass and those found in their
+  review, Linux's setup program as an AppImage, and the issues and pull requests of the
+  nineteenth pass. Built the same way (`C:\dev\sb4-test\release\v1.1.3`), with Linux's setup
+  program twice: the AppImage, and the plain program as before, for 1.1.2's launchers, which
+  look for that name.
   What an update builds is chosen on the same screen (*HD Texture Pack*, *NVIDIA DLSS*) and kept in
   the checkout's `hd/choices.txt`, not in the settings (see "Build choices and build speed").
   Tried end to end on 15 Dec with a copy one commit behind a local copy of the repository
