@@ -417,9 +417,10 @@ enum Made {
 impl Warming {
     /// Waits for it, if it is still on its way: which FSR runs is known from then on.
     fn settle(&mut self) {
-        if let Made::Making(making) = std::mem::replace(&mut self.made, Made::Here(None)) {
-            self.made = Made::Here(making.join().ok());
-        }
+        self.made = match std::mem::replace(&mut self.made, Made::Here(None)) {
+            Made::Making(making) => Made::Here(making.join().ok()),
+            here => here,
+        };
     }
 
     /// It, waited for.
