@@ -41,3 +41,17 @@ texture-dump/
 CLAUDE.local.md
 /.claude/
 /android/.kotlin/
+# Art drawn from the player's game files at runtime or by tools: never committed.
+**/theme-art/
+/android/app/src/main/res/*/ship_hero*
+/screenshots/
+/shots/
+/android/screenshots/
+tex1_*.png
+tex1_*.dds
+frame-*.png
+shown-*.png
+motion-*.png
+eye-*.png
+room-*.png
+prompts-*x.png

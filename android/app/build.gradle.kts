@@ -23,14 +23,25 @@ android {
         buildConfigField("boolean", "DEV_EXTRAS", "true")
     }
 
-    // The ship icon from the player's game files (make-icon.sh), where it was made; else
-    // Android's default icon.
+    // -Pfaceship.shared=true marks a build that leaves this machine, which must hold nothing from
+    // the game (CLAUDE.md hard rules): it leaves out the game's icon and refuses the game library.
+    val shared = providers.gradleProperty("faceship.shared").orNull.toBoolean()
+    val gameLibrary = file("src/main/jniLibs/arm64-v8a/libmain.so")
+    if (shared && gameLibrary.exists()) {
+        throw GradleException(
+            "faceship.shared: $gameLibrary is built from your disc (game/code) and can't leave this machine",
+        )
+    }
+
+    // The ship icon from the player's game files (make-icon.sh) in local builds; else Android's
+    // default icon.
     val gameIcon = file("icon-from-game")
-    if (gameIcon.isDirectory) {
+    val useGameIcon = !shared && gameIcon.isDirectory
+    if (useGameIcon) {
         sourceSets.getByName("main").res.srcDir(gameIcon)
     }
     defaultConfig.manifestPlaceholders["appIcon"] =
-        if (gameIcon.isDirectory) "@mipmap/ic_launcher" else "@android:drawable/sym_def_app_icon"
+        if (useGameIcon) "@mipmap/ic_launcher" else "@android:drawable/sym_def_app_icon"
 
     buildTypes {
         release {

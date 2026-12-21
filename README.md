@@ -87,6 +87,10 @@ android/make-icon.sh                # optional: app icon from your game files (s
 cd android && ./gradlew assembleRelease
 ```
 
+An APK built this way holds parts made from your disc (the game library and, after
+`make-icon.sh`, the icon), so keep it on your own devices. `-Pfaceship.shared=true` marks a build
+meant for others: it leaves out the icon and stops if the game library is in the build.
+
 The mods bridge unpacks rar mods with [libarchive](https://www.libarchive.org/) (BSD-2-Clause,
 GPL-compatible, unlike UnRAR's license): `android/build-libarchive.sh` downloads a pinned release,
 checks its SHA-256 and builds it as a static library with none of its optional dependencies. Its

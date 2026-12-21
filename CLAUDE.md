@@ -29,6 +29,7 @@ Fork of tangerineturtle1/FaceShip (GPL-3.0-or-later): a Rust static recompilatio
 ## Release
 
 - No releases yet. APKs are built locally and installed with adb; nothing is published.
+- Local APKs carry game-derived parts: `libmain.so` (from `game/code`) and, after `make-icon.sh`, the launcher icon (`app/icon-from-game`). Any APK meant to leave this machine is built with `./gradlew assembleRelease -Pfaceship.shared=true`, which leaves out the icon and fails while `libmain.so` is in `jniLibs`.
 
 ## Release notes
 
