@@ -60,6 +60,7 @@ import jr.brian.faceship.ui.theme.FsDeckPreviews
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsRailPreviews
 import jr.brian.faceship.ui.theme.FsTheme
+import kotlinx.coroutines.isActive
 
 /**
  * The deck's Discover tab wired to the same [browse] and [details] as the top screen. Whether its
@@ -230,20 +231,29 @@ private fun DeckInstallCard(
 ) {
     val focus = state.deckCardFocus
     val requesters = remember { DeckCardFocus.entries.associateWith { FocusRequester() } }
-    val inCard = remember { FocusHeld() }
+    val hold = remember { DeckCardFocusHold() }
     // Read while composing, before the old button leaves and takes focus with it.
-    val follow = remember(focus) { rail && inCard.value }
+    val follow = remember(focus) { rail && hold.follow(focus) }
     LaunchedEffect(focus) {
-        if (!follow || focus == DeckCardFocus.Offer) return@LaunchedEffect
+        if (!follow) return@LaunchedEffect
         withFrameNanos { }
-        runCatching { requesters.getValue(focus).requestFocus() }
+        // The lost focus can land in the showcase after the first ask, so ask until it holds.
+        try {
+            repeat(CARD_FOCUS_FRAMES) {
+                runCatching { requesters.getValue(focus).requestFocus() }
+                withFrameNanos { }
+                if (hold.inCard) return@LaunchedEffect
+            }
+        } finally {
+            if (isActive) hold.settle()
+        }
     }
     val cardFocus = if (rail && focus == DeckCardFocus.Card) {
         Modifier.focusRequester(requesters.getValue(DeckCardFocus.Card)).readOnlyFocus()
     } else {
         Modifier
     }
-    FsCard(modifier = modifier.onFocusChanged { inCard.value = it.hasFocus }.then(cardFocus)) {
+    FsCard(modifier = modifier.onFocusChanged { hold.onFocusChanged(it.hasFocus) }.then(cardFocus)) {
         when {
             state.readyToPlay -> DeckReady(modName = state.installTarget?.modName.orEmpty(), onReady = onReady)
             state.installing -> DeckInstalling(
@@ -262,8 +272,7 @@ private fun DeckInstallCard(
     }
 }
 
-/** Whether focus is in the card; not state, since only the next composition reads it. */
-private class FocusHeld(var value: Boolean = false)
+private const val CARD_FOCUS_FRAMES = 10
 
 /** A gamepad stop on text with nothing to press: shows the focus ring, A does nothing. */
 private fun Modifier.readOnlyFocus(): Modifier = composed {

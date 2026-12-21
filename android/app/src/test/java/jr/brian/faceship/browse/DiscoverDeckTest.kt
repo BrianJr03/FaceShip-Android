@@ -224,6 +224,22 @@ class DiscoverDeckTest {
     }
 
     @Test
+    fun `a file that fails while unpacking puts rail focus back on Install`() = runTest(dispatcher) {
+        val vm = focused(3)
+        vm.onIntent(ModDetailsIntent.InstallDeckCard)
+        advanceUntilIdle()
+        assertEquals(DeckCardFocus.Cancel, vm.state.value.deckCardFocus)
+        repository.installSteps.send(GbInstallState.Installing)
+        advanceUntilIdle()
+        assertEquals(DeckCardFocus.Card, vm.state.value.deckCardFocus)
+        repository.installSteps.send(GbInstallState.Failed(IllegalStateException("no riivolution folder")))
+        repository.installSteps.close()
+        advanceUntilIdle()
+        assertTrue(vm.state.value.install is InstallStatus.Failed)
+        assertEquals(DeckCardFocus.Install, vm.state.value.deckCardFocus)
+    }
+
+    @Test
     fun `a card with no button takes rail focus itself`() = runTest(dispatcher) {
         repository.blockedMods += 5
         assertEquals(DeckCardFocus.Card, focused(5).state.value.deckCardFocus)
