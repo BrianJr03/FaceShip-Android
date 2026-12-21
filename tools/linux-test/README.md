@@ -41,7 +41,7 @@ no Rust knowledge: run the script, send back what it wrote, and say what you saw
    script then says it skipped that and still hides the compiler.
 
 3. **The real program, by hand**, once: the setup program of a release
-   (`FaceShip-Setup-v<version>-linux-x86_64`, `chmod +x`, double-click or start it). Its window needs
+   (`FaceShip-Setup-v<version>-linux-x86_64.AppImage`, `chmod +x`, double-click or start it). Its window needs
    Vulkan; without a display it asks in a terminal. Try its game choice with two versions in
    Downloads: it must list them with their names ("Super Mario Galaxy 2, Europe (SB4P01)") and ask which.
 

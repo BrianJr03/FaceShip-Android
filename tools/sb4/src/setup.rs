@@ -422,9 +422,31 @@ pub(crate) fn suggested_folder() -> PathBuf {
 }
 
 /// The folder a player sees this program in: its own, or, for the setup program of macOS, which
-/// is an app (`<folder>/FaceShip Setup.app/Contents/MacOS/<program>`), the folder the app is in.
+/// is an app (`<folder>/FaceShip Setup.app/Contents/MacOS/<program>`), the folder the app is in;
+/// for Linux's, which is an AppImage, the AppImage's (see [`own_file`]).
 pub(crate) fn program_folder() -> Option<PathBuf> {
-    folder_of_program(&std::env::current_exe().ok()?)
+    folder_of_program(&own_file()?)
+}
+
+/// This program's file as the player sees it. Linux's setup program is an AppImage: the program
+/// runs from inside it, from a folder its runtime mounts, or unpacks, for as long as it runs
+/// (`APPDIR`), and the AppImage itself is `APPIMAGE`. Elsewhere, and for a program started
+/// from anywhere else with those set (one this program started), its own file.
+pub(crate) fn own_file() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    if cfg!(target_os = "linux") {
+        if let Some(image) = appimage_of(&exe, std::env::var_os("APPIMAGE"), std::env::var_os("APPDIR")) {
+            return Some(image);
+        }
+    }
+    Some(exe)
+}
+
+/// The AppImage `exe` runs from, where `appdir` (its runtime's `APPDIR`) holds it and `image`
+/// (`APPIMAGE`) is a file.
+fn appimage_of(exe: &Path, image: Option<std::ffi::OsString>, appdir: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let (image, appdir) = (PathBuf::from(image?), PathBuf::from(appdir?));
+    (image.is_absolute() && appdir.is_absolute() && exe.starts_with(&appdir) && image.is_file()).then_some(image)
 }
 
 fn folder_of_program(exe: &Path) -> Option<PathBuf> {
@@ -837,7 +859,7 @@ fn find_game(args: &Args, ask: &Ask, root: &Path) -> AnyResult<Chosen> {
         let question = "Drag your disc image (ISO, WBFS, CISO, WIA or RVZ) or extracted game folder into this window, then press Enter:";
         let Some(typed) = ask.line(question) else {
             // By this program's own file name: a player of a release has no `sb4`.
-            let program = std::env::current_exe().ok().and_then(|exe| exe.file_name().map(|name| name.to_string_lossy().into_owned())).unwrap_or_else(|| "sb4".into());
+            let program = own_file().and_then(|exe| exe.file_name().map(|name| name.to_string_lossy().into_owned())).unwrap_or_else(|| "sb4".into());
             let archives = found_archives();
             let hint = if archives.is_empty() { String::new() } else { format!(" {}", archive_words(&archives)) };
             return Err(format!("no copy of the game was found: put your disc image beside this program and run it again, or start it from a terminal as `{program} setup <disc image>`.{hint}").into());
@@ -2237,13 +2259,14 @@ pub fn reopen_in_terminal() -> bool {
 
 /// Where a Linux desktop started this program with no terminal (a double-click in a file
 /// manager): opens it again in one, so that it can ask its questions. False when none is found.
-/// The copy it opens has a terminal, so it never opens another.
+/// The copy it opens has a terminal, so it never opens another. (The AppImage, where this runs
+/// from one: what is inside it goes when this program ends, as it does once the terminal is open.)
 #[cfg(target_os = "linux")]
 pub fn reopen_in_terminal() -> bool {
     if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
         return false;
     }
-    let Ok(exe) = std::env::current_exe() else { return false };
+    let Some(exe) = own_file() else { return false };
     let terminals: [(&str, &[&str]); 9] = [
         ("x-terminal-emulator", &["-e"]),
         ("gnome-terminal", &["--"]),
@@ -2271,6 +2294,31 @@ mod tests {
         // Nobody there and nothing agreed to: nothing is installed either way.
         let nobody = super::Ask { can: false, agreed: false, admin: true };
         assert!(!nobody.install("Update Rust now?") && !nobody.install_as_admin("Run those now?"));
+    }
+
+    /// Linux's setup program is an AppImage: the program runs from the folder its runtime made
+    /// (`APPDIR`), and the player sees the AppImage (`APPIMAGE`).
+    #[test]
+    fn an_appimage_is_seen_as_the_program() {
+        use std::path::Path;
+        let dir = std::env::temp_dir().join(format!("sb4-appimage-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let image = dir.join("FaceShip-Setup-v1.1.3-linux-x86_64.AppImage");
+        std::fs::write(&image, b"").unwrap();
+        // (Where the runtime mounts it, as /tmp/.mount_FaceShAbCdEf: the folder need not be there.)
+        let mounted = &dir.join(".mount_FaceShAbCdEf");
+        let inside = mounted.join("usr").join("bin").join("faceship-setup");
+        let of = |exe: &Path, image: Option<&Path>, appdir: Option<&Path>| super::appimage_of(exe, image.map(|p| p.as_os_str().to_owned()), appdir.map(|p| p.as_os_str().to_owned()));
+        assert_eq!(of(&inside, Some(&image), Some(mounted)), Some(image.clone()));
+        // Not for a program elsewhere that was started with them set, nor when either is missing,
+        // nor when the AppImage named is not a file, nor for paths not whole.
+        assert_eq!(of(&dir.join("FaceShip").join("sb4-launcher"), Some(&image), Some(mounted)), None);
+        assert_eq!(of(&inside, None, Some(mounted)), None);
+        assert_eq!(of(&inside, Some(&image), None), None);
+        assert_eq!(of(&inside, Some(&dir.join("gone.AppImage")), Some(mounted)), None);
+        assert_eq!(of(&inside, Some(Path::new("relative.AppImage")), Some(mounted)), None);
+        assert_eq!(of(Path::new("usr/bin/faceship-setup"), Some(&image), Some(Path::new("usr"))), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The setup program of macOS is an app: "beside the program" is beside the app, where a
@@ -2589,7 +2637,7 @@ mod tests {
         let notice = wine_notice("9.0");
         assert!(notice.contains("Wine or Proton (9.0)") && notice.contains("linux-x86_64") && notice.contains("github.com/tangerineturtle1/Faceship"));
         // The file's name as the release has it, with the v of its tag.
-        assert!(notice.contains(&format!("FaceShip-Setup-v{}-linux-x86_64", env!("CARGO_PKG_VERSION"))));
+        assert!(notice.contains(&format!("FaceShip-Setup-v{}-linux-x86_64.AppImage", env!("CARGO_PKG_VERSION"))));
     }
 
     fn game_folder(dir: &Path, id: &str) {
@@ -2732,7 +2780,7 @@ mod tests {
 pub(crate) fn wine_notice(wine: &str) -> String {
     format!(
         "This is FaceShip's Windows setup program, and it is running under Wine or Proton ({wine}). It cannot build for this system: FaceShip has a Linux setup program of its own, which builds the Linux game, and needs no Wine.\n\n\
-         Download FaceShip-Setup-v{}-linux-x86_64 from the Releases page of https://github.com/tangerineturtle1/Faceship, allow it to run as a program (chmod +x, or the file manager's Properties), and start it. On a Steam Deck, do this in Desktop Mode.",
+         Download FaceShip-Setup-v{}-linux-x86_64.AppImage from the Releases page of https://github.com/tangerineturtle1/Faceship, allow it to run as a program (chmod +x, or the file manager's Properties), and start it. On a Steam Deck, do this in Desktop Mode.",
         env!("CARGO_PKG_VERSION")
     )
 }

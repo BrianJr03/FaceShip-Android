@@ -187,12 +187,13 @@ fn without_links(text: &str) -> String {
 }
 
 /// The name of a release's setup program for the system this launcher was built for; none where
-/// releases have none (another processor).
+/// releases have none (another processor). Linux's is an AppImage from 1.1.3 on (see
+/// [`older_setup_name`]).
 pub fn setup_name(tag: &str) -> Option<String> {
     let system = if cfg!(all(windows, target_arch = "x86_64")) {
         "windows-x64.exe"
     } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        "linux-x86_64"
+        "linux-x86_64.AppImage"
     } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         "macos-arm64.zip"
     } else {
@@ -200,6 +201,23 @@ pub fn setup_name(tag: &str) -> Option<String> {
     };
     Some(format!("FaceShip-Setup-{tag}-{system}"))
 }
+
+/// The name this system's setup program had in a release before it had [`setup_name`]: Linux's
+/// was a plain program up to 1.1.2 (and 1.1.3 has that too, for 1.1.2's launchers, which look for
+/// it by that name). Taken where a release has no other.
+fn older_setup_name(tag: &str) -> Option<String> {
+    cfg!(all(target_os = "linux", target_arch = "x86_64")).then(|| format!("FaceShip-Setup-{tag}-linux-x86_64"))
+}
+
+/// Whether a setup program is an AppImage (Linux's: see [`setup_name`]).
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+fn is_appimage(program: &Path) -> bool {
+    program.extension().is_some_and(|ext| ext == "AppImage")
+}
+
+/// The folder of the download's folder an AppImage is unpacked into to be run (see [`runnable`]),
+/// as its runtime names it; gone once the update is done with it.
+const UNPACKED: &str = "squashfs-root";
 
 const SUMS: &str = "SHA256SUMS.txt";
 
@@ -249,7 +267,8 @@ fn setup_of(latest: &Latest) -> Result<(&Asset, &Asset), UpdateError> {
     let other = |why: String| UpdateError::Other(why);
     let name = setup_name(tag).ok_or_else(|| other(format!("FaceShip {tag} is out, but its releases have no setup program for this kind of computer. See {RELEASES_PAGE}")))?;
     let find = |name: &str| latest.assets.iter().find(|asset| asset.name == name);
-    let (Some(setup), Some(sums)) = (find(&name), find(SUMS)) else {
+    let setup = find(&name).or_else(|| older_setup_name(tag).and_then(|older| find(&older)));
+    let (Some(setup), Some(sums)) = (setup, find(SUMS)) else {
         // (The Mac's setup program is added to a release some minutes after the others.)
         return Err(other(format!("FaceShip {tag} is out, but its setup program for this system is not on its page yet. Check again later, or see {RELEASES_PAGE}")));
     };
@@ -487,7 +506,11 @@ fn fetch_setup(root: &Path, web: &Web, latest: &Latest, log: &mut Log, progress:
 }
 
 /// The downloaded setup program as something to run: itself, allowed to run where a file needs
-/// that; on a Mac the program inside the app the download is a zip of.
+/// that; on a Mac the program inside the app the download is a zip of; on Linux, where it is an
+/// AppImage, the AppImage unpacked by its own runtime (`--appimage-extract`, into [`UNPACKED`])
+/// and its `AppRun`. An AppImage run as it is mounts itself, which needs FUSE:
+/// not every system has it (Batocera, a container), and an update that runs by itself cannot ask
+/// for it. (Run unpacked by its runtime in place, it leaves that copy in the temporary folder.)
 #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
 fn runnable(file: &Path, dir: &Path) -> Result<PathBuf, UpdateError> {
     #[cfg(target_os = "macos")]
@@ -507,7 +530,24 @@ fn runnable(file: &Path, dir: &Path) -> Result<PathBuf, UpdateError> {
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).map_err(|e| UpdateError::Other(format!("Could not allow {} to run: {e}", file.display())))?;
-        Ok(file.to_path_buf())
+        if !is_appimage(file) {
+            return Ok(file.to_path_buf());
+        }
+        let unpacked = dir.join(UNPACKED);
+        let _ = std::fs::remove_dir_all(&unpacked);
+        let status = std::process::Command::new(file)
+            .arg("--appimage-extract")
+            .current_dir(dir)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        let program = unpacked.join("AppRun");
+        if !status.as_ref().is_ok_and(|status| status.success()) || !program.is_file() {
+            let _ = std::fs::remove_dir_all(&unpacked);
+            return Err(UpdateError::Other(format!("The setup program could not be unpacked ({}).", file.display())));
+        }
+        Ok(program)
     }
     #[cfg(windows)]
     {
@@ -549,7 +589,10 @@ fn apply(
         })
         .collect();
     *ran = true;
-    update::run_commands(plan, &commands, saved, log, progress, report)
+    let done = update::run_commands(plan, &commands, saved, log, progress, report);
+    // (An AppImage's unpacked files are done with, whatever came of the run: see `runnable`.)
+    let _ = std::fs::remove_dir_all(download_dir(&plan.checkout).join(UNPACKED));
+    done
 }
 
 /// Installs the newest release with its own setup program, step by step, stopping at the first
@@ -634,8 +677,9 @@ pub mod testing {
     /// The release the made-up GitHub has as its newest.
     pub const NEWER: &str = "v99.0.0";
     /// What the made-up setup program is: a script that says a step of the build and ends well
-    /// (run as a program where a script can be; where it cannot, only fetched and checked).
-    pub const SETUP: &[u8] = b"#!/bin/sh\necho '==> [1/1] Doing it'\nexit 0\n";
+    /// (run as a program where a script can be; where it cannot, only fetched and checked). As
+    /// Linux's AppImage, it unpacks itself as its `AppRun`.
+    pub const SETUP: &[u8] = b"#!/bin/sh\nif [ \"$1\" = --appimage-extract ]; then mkdir -p squashfs-root && cp \"$0\" squashfs-root/AppRun && exit 0; fi\necho '==> [1/1] Doing it'\nexit 0\n";
 
     pub fn sha256(bytes: &[u8]) -> String {
         Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
@@ -794,8 +838,12 @@ mod tests {
         let done = run_update(&plan, &testing::web(), &mut |_| {}).unwrap();
         assert_eq!(done.label, NEWER);
         let log = std::fs::read_to_string(&plan.files.log).unwrap();
-        let program = download_dir(&plan.checkout).join(setup_name(NEWER).unwrap());
+        let file = download_dir(&plan.checkout).join(setup_name(NEWER).unwrap());
+        // (Linux's is an AppImage: run unpacked, from its `AppRun`, which is gone after.)
+        let unpacked = download_dir(&plan.checkout).join(UNPACKED);
+        let program = if is_appimage(&file) { unpacked.join("AppRun") } else { file };
         assert!(log.contains(&format!("$ {} setup --yes --no-start", program.display())) && log.contains("==> [1/1] Doing it"), "{log}");
+        assert!(!unpacked.exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -926,6 +974,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// Linux's setup program is an AppImage; a release from before, with only the plain program,
+    /// is still installed with that (going back to it).
+    #[test]
+    fn an_older_releases_plain_program_serves_where_there_is_no_appimage() {
+        let named = |tag: &str, names: &[&str]| {
+            let assets: Vec<(&str, u64, Option<&str>)> = names.iter().map(|name| (*name, 5, None)).chain([(SUMS, 1, None)]).collect();
+            parse_latest(&answer(tag, &assets)).unwrap()
+        };
+        let both = named("v1.1.3", &["FaceShip-Setup-v1.1.3-linux-x86_64.AppImage", "FaceShip-Setup-v1.1.3-linux-x86_64", "FaceShip-Setup-v1.1.3-windows-x64.exe"]);
+        let older = named("v1.1.2", &["FaceShip-Setup-v1.1.2-linux-x86_64", "FaceShip-Setup-v1.1.2-windows-x64.exe"]);
+        let taken = |latest: &Latest| setup_of(latest).ok().map(|(setup, _)| setup.name.clone());
+        if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            assert_eq!(taken(&both).as_deref(), Some("FaceShip-Setup-v1.1.3-linux-x86_64.AppImage"));
+            assert_eq!(taken(&older).as_deref(), Some("FaceShip-Setup-v1.1.2-linux-x86_64"));
+        } else if cfg!(all(windows, target_arch = "x86_64")) {
+            assert_eq!(taken(&both).as_deref(), Some("FaceShip-Setup-v1.1.3-windows-x64.exe"));
+            assert_eq!(taken(&older).as_deref(), Some("FaceShip-Setup-v1.1.2-windows-x64.exe"));
+        }
+        assert!(is_appimage(Path::new("/c/target/update/FaceShip-Setup-v1.1.3-linux-x86_64.AppImage")));
+        assert!(!is_appimage(Path::new("/c/target/update/FaceShip-Setup-v1.1.2-linux-x86_64")));
+    }
+
     #[test]
     fn githubs_answer_about_a_release_is_read() {
         let name = setup_name("v1.2.0");
@@ -981,6 +1051,7 @@ mod tests {
         if let Some(name) = setup_name("v1.1.1") {
             assert!(name.starts_with("FaceShip-Setup-v1.1.1-"));
             assert_eq!(name.ends_with(".exe"), cfg!(windows));
+            assert_eq!(name.ends_with(".AppImage"), cfg!(target_os = "linux"));
         }
         let (a, b) = ("0f".repeat(32), "A1".repeat(32));
         let sums = format!("{a}  FaceShip-Setup-v1.1.1-windows-x64.exe\n{b} *FaceShip-Setup-v1.1.1-linux-x86_64\r\nshort  x\n");
