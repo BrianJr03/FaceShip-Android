@@ -13,11 +13,12 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -29,6 +30,7 @@ import jr.brian.faceship.settings.SettingsEffect
 import jr.brian.faceship.settings.SettingsEffects
 import jr.brian.faceship.settings.SettingsIntent
 import jr.brian.faceship.settings.SettingsList
+import jr.brian.faceship.settings.SettingsStartFocus
 import jr.brian.faceship.settings.SettingsUiState
 import jr.brian.faceship.ui.components.NebulaBackground
 import jr.brian.faceship.ui.focus.listEndMargin
@@ -64,8 +66,9 @@ fun TopShowcase(
 /**
  * Settings on the top screen: the title, then the [SettingsList] with focus on its first row, or
  * on the "Use the second screen" switch when flipping it just swapped the layout (two screens and
- * the rail each compose their own showcase), so the gamepad stays where it was. No planet here: the rows run the full width under it. It opens the share sheet for [effects],
- * whichever screen asked.
+ * the rail each compose their own showcase), so the gamepad stays where it was. No planet here:
+ * the rows run the full width under it. It opens the share sheet for [effects], whichever screen
+ * asked.
  */
 @Composable
 fun SettingsShowcase(
@@ -77,17 +80,18 @@ fun SettingsShowcase(
     SettingsEffects(effects)
     val first = remember { FocusRequester() }
     val screenSwitch = remember { FocusRequester() }
-    // Read as this showcase composes, before the one it replaces is disposed and spends it.
-    val startOnScreenSwitch = remember { state.refocusScreenSwitch }
+    // The rail's showcase is subcomposed during layout, after the replaced one is gone: whatever
+    // is pending then is ours, so going away never spends it.
+    val pending = remember { state.refocusScreenSwitch }
+    val startFocus = remember { state.startFocus }
+    var switchFocused by remember { mutableStateOf(false) }
     val currentOnIntent by rememberUpdatedState(onIntent)
     LaunchedEffect(Unit) {
         withFrameNanos { }
-        val onSwitch = startOnScreenSwitch && runCatching { screenSwitch.requestFocus() }.isSuccess
+        val onSwitch = startFocus == SettingsStartFocus.ScreenSwitch &&
+            focusScreenSwitch(screenSwitch) { switchFocused }
         if (!onSwitch) runCatching { first.requestFocus() }
-        if (startOnScreenSwitch) currentOnIntent(SettingsIntent.ScreenSwitchRefocusDone)
-    }
-    DisposableEffect(Unit) {
-        onDispose { currentOnIntent(SettingsIntent.ScreenSwitchRefocusDone) }
+        if (pending) currentOnIntent(SettingsIntent.ScreenSwitchRefocusDone)
     }
     NebulaBackground(modifier = modifier.fillMaxSize()) {
         Column(
@@ -109,6 +113,7 @@ fun SettingsShowcase(
                 onIntent = onIntent,
                 firstRow = first,
                 screenSwitch = screenSwitch,
+                onScreenSwitchFocus = { switchFocused = it },
                 contentPadding = PaddingValues(
                     start = FsTheme.spacing.xl,
                     top = FsTheme.spacing.xl,
@@ -120,6 +125,21 @@ fun SettingsShowcase(
         }
     }
 }
+
+/**
+ * Asks for the switch until it holds focus a frame later, for up to [SCREEN_SWITCH_FOCUS_FRAMES]:
+ * the swapped-out layout's focus going away can hand focus to the first row after the first ask.
+ */
+private suspend fun focusScreenSwitch(switch: FocusRequester, focused: () -> Boolean): Boolean {
+    repeat(SCREEN_SWITCH_FOCUS_FRAMES) {
+        runCatching { switch.requestFocus() }
+        withFrameNanos { }
+        if (focused()) return true
+    }
+    return false
+}
+
+private const val SCREEN_SWITCH_FOCUS_FRAMES = 10
 
 @FsPreviews
 @Composable

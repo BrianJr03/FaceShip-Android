@@ -12,6 +12,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -74,14 +75,21 @@ internal fun GameFilesSection(state: SettingsUiState, onIntent: (SettingsIntent)
  * deck beside the showcase; the game reads it as it starts.
  */
 @Composable
-internal fun ScreensSection(useSecondScreen: Boolean, onIntent: (SettingsIntent) -> Unit, switchRow: FocusRequester?) {
+internal fun ScreensSection(
+    useSecondScreen: Boolean,
+    onIntent: (SettingsIntent) -> Unit,
+    switchRow: FocusRequester?,
+    onSwitchFocus: (Boolean) -> Unit,
+) {
     SettingsSection(title = stringResource(R.string.settings_section_screens)) {
         FsSwitchRow(
             title = stringResource(R.string.settings_use_second_screen_title),
             description = stringResource(R.string.settings_use_second_screen_description),
             checked = useSecondScreen,
             onCheckedChange = { onIntent(SettingsIntent.SetUseSecondScreen(it)) },
-            modifier = if (switchRow != null) Modifier.focusRequester(switchRow) else Modifier,
+            modifier = Modifier
+                .then(if (switchRow != null) Modifier.focusRequester(switchRow) else Modifier)
+                .onFocusChanged { onSwitchFocus(it.hasFocus) },
         )
     }
 }

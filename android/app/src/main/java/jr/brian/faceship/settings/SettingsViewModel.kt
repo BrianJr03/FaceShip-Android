@@ -43,10 +43,17 @@ data class SettingsUiState(
     val notice: SettingsNotice? = null,
     /**
      * "Use the second screen" was just flipped, so the layout is about to change under it: the
-     * next top-screen Settings starts its focus on that switch instead of the first row.
+     * next top-screen Settings starts its focus on that switch instead of the first row. Only that
+     * showcase spends it, not the one it replaces going away.
      */
     val refocusScreenSwitch: Boolean = false,
-)
+) {
+    /** Where a top-screen Settings that appears now puts gamepad focus first. */
+    val startFocus: SettingsStartFocus
+        get() = if (refocusScreenSwitch && hasSecondScreen) SettingsStartFocus.ScreenSwitch else SettingsStartFocus.FirstRow
+}
+
+enum class SettingsStartFocus { FirstRow, ScreenSwitch }
 
 sealed interface SettingsIntent {
     data class SetAnimateStars(val on: Boolean) : SettingsIntent
@@ -63,7 +70,10 @@ sealed interface SettingsIntent {
 
     data class SetUseSecondScreen(val on: Boolean) : SettingsIntent
 
-    /** The top screen's Settings went away, so a pending [SettingsUiState.refocusScreenSwitch] is spent. */
+    /**
+     * The top-screen Settings that started with [SettingsUiState.refocusScreenSwitch] put focus
+     * on the switch (or gave up), so it is spent.
+     */
     data object ScreenSwitchRefocusDone : SettingsIntent
 
     /** From the home screen as displays come and go: whether a second display is there. */
@@ -141,7 +151,12 @@ class SettingsViewModel @Inject constructor(
             is SettingsIntent.SetDriver -> viewModelScope.launch { repository.setDriver(intent.choice) }
             is SettingsIntent.SetUseSecondScreen -> {
                 filesState.update { it.copy(refocusScreenSwitch = true) }
-                viewModelScope.launch { repository.setUseSecondScreen(intent.on) }
+                viewModelScope.launch {
+                    // Not saved, so the layout stays and nothing will spend it.
+                    repository.setUseSecondScreen(intent.on).onFailure {
+                        filesState.update { it.copy(refocusScreenSwitch = false) }
+                    }
+                }
             }
             SettingsIntent.ScreenSwitchRefocusDone -> filesState.update { it.copy(refocusScreenSwitch = false) }
             is SettingsIntent.SecondScreenPresent -> filesState.update { it.copy(hasSecondScreen = intent.present) }

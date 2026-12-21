@@ -223,6 +223,43 @@ class SettingsViewModelTest {
     }
 
     @Test
+    fun `only the showcase that focuses the switch spends the request, not looking again or displays coming and going`() =
+        runTest(dispatcher) {
+            val vm = viewModel()
+            vm.onIntent(SettingsIntent.SecondScreenPresent(true))
+            vm.onIntent(SettingsIntent.SetUseSecondScreen(false))
+
+            vm.onIntent(SettingsIntent.Refresh)
+            vm.onIntent(SettingsIntent.SecondScreenPresent(true))
+            vm.onIntent(SettingsIntent.SetAnimateStars(false))
+            assertTrue(vm.state.value.refocusScreenSwitch)
+            assertEquals(SettingsStartFocus.ScreenSwitch, vm.state.value.startFocus)
+
+            vm.onIntent(SettingsIntent.ScreenSwitchRefocusDone)
+            assertEquals(SettingsStartFocus.FirstRow, vm.state.value.startFocus)
+        }
+
+    @Test
+    fun `a new showcase starts on the first row unless the switch is pending and shown`() {
+        assertEquals(SettingsStartFocus.FirstRow, SettingsUiState(hasSecondScreen = true).startFocus)
+        assertEquals(
+            SettingsStartFocus.ScreenSwitch,
+            SettingsUiState(hasSecondScreen = true, refocusScreenSwitch = true).startFocus,
+        )
+        // No second display: the switch isn't there to take focus.
+        assertEquals(SettingsStartFocus.FirstRow, SettingsUiState(refocusScreenSwitch = true).startFocus)
+    }
+
+    @Test
+    fun `a switch flip that is not saved leaves nothing pending`() = runTest(dispatcher) {
+        prefs.failCommits = true
+        val vm = viewModel()
+
+        vm.onIntent(SettingsIntent.SetUseSecondScreen(false))
+        assertFalse(vm.state.value.refocusScreenSwitch)
+    }
+
+    @Test
     fun `spending the switch focus keeps a pending delete confirmation`() = runTest(dispatcher) {
         val vm = viewModel()
         vm.onIntent(SettingsIntent.DeleteCrashReport(FakeGameDataRepository.REPORT))
