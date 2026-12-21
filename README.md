@@ -38,9 +38,18 @@ built for a gamepad first and touch second.
   can also extract your disc image on the device, or show where to copy the files by hand (and
   notice them as they arrive).
 
-| Single screen | First launch | Settings |
-| --- | --- | --- |
-| ![Single-screen rail](docs/android/single.png) | ![Setup checklist](docs/android/setup-top.png) | ![Settings](docs/android/settings-top.png) |
+| First launch | Settings |
+| --- | --- |
+| ![Setup checklist](docs/android/setup-top.png) | ![Settings](docs/android/settings-top.png) |
+
+### One screen
+
+With **Use the second screen** off, or on a phone with one screen, the deck docks beside the
+showcase as a rail. Select moves between the two; L1 and R1 switch the rail's tabs.
+
+| Loadout: the game, Play and Mods beside the rail | Settings in the rail |
+| --- | --- |
+| ![Single screen: Loadout with the rail](docs/android/single.png) | ![Single screen: Settings in the rail](docs/android/single-settings.png) |
 
 ### Themes
 
