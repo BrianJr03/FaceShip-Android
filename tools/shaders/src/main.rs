@@ -43,7 +43,7 @@ impl Shader {
 /// The shaders.
 pub fn shaders() -> Vec<Shader> {
     let dir = shader_dir();
-    let mut list: Vec<Shader> = ["uber", "copy", "overlay", "egui", "present", "moved", "denoise", "sky_albedo", "clear", "linear"]
+    let mut list: Vec<Shader> = ["uber", "copy", "overlay", "egui", "present", "moved", "denoise", "sky_albedo", "clear", "linear", "steady"]
         .iter()
         .map(|name| Shader { sources: vec![dir.join(format!("{name}.wgsl"))], defines: &[], spv: dir.join(format!("{name}.spv")) })
         .collect();

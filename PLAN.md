@@ -2707,6 +2707,13 @@ With no upscaler the default picture is drawn as before.
     jitter, not noise: no setting changed it. In motion (Mario running, the pool, Freezy Flake) the second difference between
     consecutive pictures and the share of up-and-back pixels are those of FSR 3.1 within a tenth (see the track's results).
     The pictures between two of the kit's are as sharp as the kit's own (Laplacian within 3%), so nothing pulses.
+  - *What stands still is steadied* (`steady.rs`, `shaders/steady.wgsl`): right as each picture is, that detail flickered to the
+    eye. Where nothing moves (under a third of a shown pixel, for the four drawn pixels round it), the mask trusts the pictures
+    before, and a pixel is within 14 of 255 of what it was, up to 0.85 of what it was is kept, less the more it changed; anywhere
+    else the network's picture is as it is, and what moves is never read from another place, which would blur it. From one
+    picture to the next, over the pixels of the still hub that hold still with no upscaler: 0.24 of 255 on average and 3.0 for the
+    hundredth that changes most before, 0.10 and 1.3 after (FSR 3.1: 0.15 and 1.2); as sharp as before, and no trails behind Mario
+    running or the gulls (looked at enlarged). `SB4_FSR4_STEADY=0` leaves it out.
 - **A window being dragged** has a new size each picture, and FSR takes 70 to 130 ms to be made for
   one: the picture is stretched until a size has stayed for 150 ms (`Upscale::settled`).
 - **Jitter**: Halton (2, 3) less half a pixel, ceil(8 × ratio²) pictures before it comes round

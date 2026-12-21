@@ -37,6 +37,7 @@ mod sky_albedo;
 mod specialize;
 mod trace;
 mod stats;
+mod steady;
 #[cfg(windows)]
 mod titlebar;
 pub mod kits;

@@ -27,6 +27,7 @@ use crate::kits::{self, dlss, ffx, xess};
 use crate::linear::LinearPass;
 use crate::moved::{self, MovedPass};
 use crate::sky_albedo::SkyAlbedoPass;
+use crate::steady::{Drawn, Steady};
 use ash::vk;
 use std::path::Path;
 
@@ -453,6 +454,10 @@ pub(crate) struct Upscale {
     /// that make it and bring the kit's picture back (see [`crate::linear`]).
     linear: Option<Image>,
     linear_pass: Option<LinearPass>,
+    /// FSR 4: what stands still in its picture is kept from flickering (see [`crate::steady`]); and
+    /// that could not be made, so it is not tried again.
+    steady: Option<Steady>,
+    steady_failed: bool,
     /// FSR's exposure: 1, as it takes it without one (but says so each picture when checking).
     exposure: Option<Image>,
     exposure_set: std::cell::Cell<bool>,
@@ -518,6 +523,9 @@ impl Upscale {
             kit_output: None,
             linear: None,
             linear_pass: None,
+            steady: None,
+            // (Development aid: `SB4_FSR4_STEADY=0` shows the network's picture as it is.)
+            steady_failed: std::env::var("SB4_FSR4_STEADY").as_deref() == Ok("0"),
             exposure: None,
             exposure_set: std::cell::Cell::new(false),
             engine: None,
@@ -946,12 +954,15 @@ impl Upscale {
         // (MetalFX writes the picture's own format: what it writes is shown as it is, as the
         // picture's commands after it run apart from those before.)
         let out_format = if matches!(self.backend, Backend::MetalFx) { color_format } else { kit_format(color_format) };
-        let direct = !kit || out_format == color_format;
+        // (FSR 4's goes into an image of its own always: the steadying pass reads it, and what that
+        // makes is copied over.)
+        let steadied = kit && self.backend.network() && !self.steady_failed;
+        let direct = !kit || (out_format == color_format && !steadied);
         if self.output.as_ref().is_none_or(|o| o.extent != job.output || o.format != color_format)
             || (kit && direct != self.kit_output.is_none())
         {
             // (Also while the picture is only stretched: a kit may take over at this size.)
-            let written_by_a_kit = !matches!(self.backend, Backend::Stretch) && out_format == color_format;
+            let written_by_a_kit = !matches!(self.backend, Backend::Stretch) && out_format == color_format && !steadied;
             let storage = if written_by_a_kit && gpu.format_has(color_format, vk::FormatFeatureFlags::STORAGE_IMAGE) { U::STORAGE } else { U::empty() };
             if kit && direct && !gpu.format_has(color_format, vk::FormatFeatureFlags::STORAGE_IMAGE) {
                 return Err(format!("this graphics card cannot write {color_format:?} pictures from compute shaders"));
@@ -1004,6 +1015,16 @@ impl Upscale {
                 return Ok(());
             }
             self.engine_sizes = Some(sizes);
+        }
+        if steadied {
+            let made = match &mut self.steady {
+                Some(steady) => steady.fit(gpu, alloc, job.output, garbage),
+                None => Steady::new(&gpu.device, gpu.pipeline_cache()).and_then(|steady| self.steady.insert(steady).fit(gpu, alloc, job.output, garbage)),
+            };
+            if let Err(e) = made {
+                eprintln!("[render] {e}: FSR 4's picture is shown as it is");
+                self.steady_failed = true;
+            }
         }
         // FSR 4 on an HDR picture is given linear light: an image of the size it takes, made with
         // the passes that fill it and bring its picture back.
@@ -1253,6 +1274,17 @@ impl Upscale {
                 // The render target's own images as they were; the copies of the motion vectors
                 // and mask ready to be copied from, for `motion_inputs`.
                 let made = self.kit_output.as_ref().unwrap_or(output);
+                let network = self.backend.network() && !self.steady_failed;
+                let steadied = match (&mut self.steady, &self.kit_output) {
+                    (Some(steady), Some(kit_output)) if network => {
+                        let read = (vk::ImageLayout::GENERAL, vk::PipelineStageFlags2::COMPUTE_SHADER, vk::AccessFlags2::SHADER_READ);
+                        barrier(d, cmd, kit_output.image, color, Self::KIT_WRITE, read);
+                        // (The kit is given the region drawn from its corner on, copied where it is not there.)
+                        let drawn = Drawn { motion: given[2].image, mask: given[3].image, at: vk::Offset2D::default(), size: self.kit_input };
+                        steady.record(gpu, cmd, kit_output, &drawn, 1.0 / job.signal, job.reset)
+                    }
+                    _ => None,
+                };
                 let mut after = vec![(made.image, color, Self::KIT_WRITE, src_read)];
                 for (n, (_, aspect, held, copy)) in targets.iter().enumerate() {
                     match copy {
@@ -1262,12 +1294,15 @@ impl Upscale {
                     }
                 }
                 barriers(d, cmd, &after);
-                if let Some(kit_output) = &self.kit_output {
+                if let Some(kit_output) = steadied.or(self.kit_output.as_ref()) {
                     // Into the output's format, at its size.
                     stretch(kit_output, vk::Offset2D::default(), job.output, vk::Filter::NEAREST);
                 }
             }
             Err(e) => {
+                if let Some(steady) = &mut self.steady {
+                    steady.forget();
+                }
                 if !e.is_empty() && self.denoising {
                     // DLSS's upscaler from the next picture, with the game's own denoiser.
                     eprintln!("[render] DLSS Ray Reconstruction: {e}: stretched this once, the game's own denoiser from now on");
@@ -1485,6 +1520,9 @@ impl Upscale {
         }
         if let Some(pass) = self.linear_pass.take() {
             pass.destroy(&gpu.device);
+        }
+        if let Some(steady) = self.steady.take() {
+            steady.destroy(gpu, alloc);
         }
         let images = std::mem::take(&mut self.inputs).into_iter().flatten().chain(self.output.take()).chain(self.moved.take()).chain(self.kept_depth.take()).chain(self.kept_color.take()).chain(self.kept_mask.take()).chain(self.kit_output.take()).chain(self.linear.take()).chain(self.exposure.take());
         for image in images {
