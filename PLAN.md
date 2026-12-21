@@ -2681,6 +2681,32 @@ With no upscaler the default picture is drawn as before.
   another, which on recent Radeons is FSR 4, a network: 3.9 ms a picture on an RX 7900 XT (the game
   fell from 663 to 178 frames a second). It is asked for 3.1 by name (`Ffx::versions`;
   `SB4_FSR=<start of a version>` asks for another, `SB4_FSR_SET=<key>=<value>,...` sets its settings).
+- **What FSR 4 is given, and its noise (20 December, evening)**. Checked against AMD's guide for SDK 2.4.0
+  (`ffx.rs`, `upscale.rs`), item by item:
+  - *Colour*: SDR is the console's gamma-coded picture, told as sRGB (`ENABLE_NON_LINEAR_COLORSPACE` at creation,
+    `NON_LINEAR_COLOR_SRGB` at each dispatch): true. HDR was not: the render target holds the signal divided by eight, which
+    FSR 4 was told was sRGB, so white arrived at a seventieth of its brightness and `ENABLE_HIGH_DYNAMIC_RANGE` was never
+    set. Now FSR 4 in HDR is given linear light (white 1, highlights up to 97, `Context::linear`) with the HDR flag and no
+    non-linear flags: a compute pass makes it from the render target's picture, another brings the kit's picture back to
+    the signal divided by eight in place (`linear.rs`, `shaders/linear.wgsl`), so the pictures between two of the kit's, the
+    interface and the present pass see what they saw. FSR 3.1, XeSS, DLSS, SDR and the stretch are untouched (they take
+    the gamma picture as it is); `SB4_FSR4_SRGB=1` gives FSR 4 the old input to compare. Exposure 1, pre-exposure 1, no auto
+    exposure, as before (a larger exposure on the old input did not help).
+  - *Depth* 0 near to 1 far with the camera's near, far and field of view out of the projection, motion in render-target
+    pixels from here to where it was, jitter as drawn with the picture's content shifted by it, phases ceil(8 n^2), mip bias
+    log2(render/display) - 1: as the guide says. The jitter's sign was tried both ways (wrong: a still hub picture changes
+    2.8 times as many pixels by over 4/255 and 8 times by over 8), a fixed frame time and a mip bias half a level coarser
+    changed nothing. Depth is not inverted: with near 10 and far 100000 the 32-bit float's step at 1000 units is 0.006
+    units, far finer than a surface needs, so it was left.
+  - *The mask* is given as FSR 3.1 has it. FSR 4 needs none; with none at all the pool's and the hub's pictures were the same to
+    three digits, so it is left (the pictures between two of the kit's still need it).
+  - *Measured* (3424x1346 Quality, path tracing on and off, 32 consecutive game frames of a still hub, per-pixel deviation over
+    the pixels the no-upscaler picture holds still): FSR 4 moves fine detail (the flower ring, the compass inlay, the far sea)
+    about six times as often over 4/255 as FSR 3.1 (0.66% against 0.11% of pixels with no tracer, 0.48% against 0.10% with it)
+    and is much closer to the native picture (mean difference 0.97 against 1.40 of 255); it is the detail's own variation under
+    jitter, not noise: no setting changed it. In motion (Mario running, the pool, Freezy Flake) the second difference between
+    consecutive pictures and the share of up-and-back pixels are those of FSR 3.1 within a tenth (see the track's results).
+    The pictures between two of the kit's are as sharp as the kit's own (Laplacian within 3%), so nothing pulses.
 - **A window being dragged** has a new size each picture, and FSR takes 70 to 130 ms to be made for
   one: the picture is stretched until a size has stayed for 150 ms (`Upscale::settled`).
 - **Jitter**: Halton (2, 3) less half a pixel, ceil(8 × ratio²) pictures before it comes round
