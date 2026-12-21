@@ -26,7 +26,7 @@ private const val SECONDARY_REACH = 0.85f
 
 /**
  * A screen's ground: the void lit by two nebula glows, a [Starfield] and, with [planet], the
- * [HeroMark] in the top end corner clear of the system bars, or wherever the player dragged it
+ * [HeroMark] in the bottom end corner clear of the system bars, or wherever the player dragged it
  * ([LocalShipPlacement]). Content gets [FsTheme]'s primary text color.
  */
 @Composable

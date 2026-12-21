@@ -29,7 +29,7 @@ import kotlin.math.roundToInt
 
 /**
  * Where the [HeroMark] sits on screens that draw it: [position] is the saved spot as shares (0 to 1)
- * of the room it can move in, or null for the top end corner; [onMoved] saves a spot when a drag ends.
+ * of the room it can move in, or null for the bottom end corner; [onMoved] saves a spot when a drag ends.
  */
 @Immutable
 data class ShipPlacement(val position: Offset? = null, val onMoved: (Offset) -> Unit = {})
@@ -101,7 +101,7 @@ internal fun Modifier.shipDragGesture(drag: ShipDrag, onMoved: () -> (Offset) ->
 
 /**
  * Fills the screen and places the [HeroMark]: where a finger drags it, else the saved spot, else
- * the top end corner clear of the system bars. Always fully on screen.
+ * the bottom end corner clear of the system bars. Always fully on screen.
  */
 @Composable
 internal fun ShipLayer(drag: ShipDrag, modifier: Modifier = Modifier) {
@@ -123,7 +123,7 @@ internal fun ShipLayer(drag: ShipDrag, modifier: Modifier = Modifier) {
                 } else {
                     insets.getLeft(this@Layout, layoutDirection) + pad
                 },
-                y = insets.getTop(this@Layout) + pad,
+                y = room.height - insets.getBottom(this@Layout) - pad,
             )
             val share = drag.held ?: saved
             val topLeft = drag.clamp(drag.dragging ?: share?.let { Offset(it.x * room.width, it.y * room.height) } ?: corner)
