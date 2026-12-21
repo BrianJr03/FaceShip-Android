@@ -73,6 +73,7 @@ import jr.brian.faceship.ui.components.ShipPlacement
 import jr.brian.faceship.ui.components.releaseThemeArt
 import jr.brian.faceship.ui.focus.ActivationFallback
 import jr.brian.faceship.ui.focus.LocalActivationFallback
+import jr.brian.faceship.ui.system.keepSystemBarsHidden
 import jr.brian.faceship.ui.theme.FsTheme
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -122,6 +123,7 @@ class HomeActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        keepSystemBarsHidden()
         savedTheme = ThemeSetting.theme(this)
         savedStarPointer = ThemeSetting.starPointer(this)
         setContent {

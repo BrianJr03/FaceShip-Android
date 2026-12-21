@@ -4,14 +4,13 @@ import android.app.Activity
 import android.app.Dialog
 import android.os.Bundle
 import android.view.ViewGroup
-import android.view.WindowInsets
-import android.view.WindowInsetsController
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.ComposeView
 import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.lifecycle.setViewTreeViewModelStoreOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import jr.brian.faceship.R
+import jr.brian.faceship.ui.system.fullScreenWithoutBars
 
 /**
  * The [PauseOverlay]'s window, over the game on its own screen. Taking window focus is what
@@ -35,11 +34,7 @@ class PauseOverlayDialog(
         super.onCreate(savedInstanceState)
         val window = checkNotNull(window)
         window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-        window.setDecorFitsSystemWindows(false)
-        window.insetsController?.apply {
-            hide(WindowInsets.Type.systemBars())
-            systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        }
+        fullScreenWithoutBars()
         window.decorView.apply {
             setViewTreeLifecycleOwner(owner)
             setViewTreeViewModelStoreOwner(owner)

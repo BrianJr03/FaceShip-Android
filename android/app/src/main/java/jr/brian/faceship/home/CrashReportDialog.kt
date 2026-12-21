@@ -37,6 +37,7 @@ import jr.brian.faceship.ui.components.FsButton
 import jr.brian.faceship.ui.components.FsButtonStyle
 import jr.brian.faceship.ui.failureReasonText
 import jr.brian.faceship.ui.focus.fsFocusIndication
+import jr.brian.faceship.ui.system.DialogSystemBarsHidden
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
 import kotlinx.coroutines.launch
@@ -50,6 +51,7 @@ private const val SCROLL_STEP = 0.75f
 @Composable
 fun CrashReportDialog(report: ReportView, onClose: () -> Unit) {
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        DialogSystemBarsHidden()
         CrashReportContent(
             report = report,
             onClose = onClose,

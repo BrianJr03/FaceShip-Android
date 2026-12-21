@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -22,6 +21,7 @@ import androidx.compose.ui.semantics.semantics
 import jr.brian.faceship.R
 import jr.brian.faceship.dual.TouchActionButton
 import jr.brian.faceship.ui.components.NebulaBackground
+import jr.brian.faceship.ui.system.safeDrawingAboveGestures
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
 
@@ -45,7 +45,7 @@ fun InGameScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .windowInsetsPadding(WindowInsets.safeDrawingAboveGestures)
                 .padding(FsTheme.spacing.xl),
             verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.lg),
         ) {

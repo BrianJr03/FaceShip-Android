@@ -10,6 +10,7 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.lifecycle.setViewTreeViewModelStoreOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import jr.brian.faceship.ui.system.fullScreenWithoutBars
 
 /**
  * [content] on the bottom display while the game runs, owned by the game's activity. Touch only:
@@ -27,6 +28,7 @@ class InGamePresentation(
         super.onCreate(savedInstanceState)
         val window = checkNotNull(window)
         window.addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+        fullScreenWithoutBars()
         window.decorView.apply {
             setViewTreeLifecycleOwner(owner)
             setViewTreeViewModelStoreOwner(owner)

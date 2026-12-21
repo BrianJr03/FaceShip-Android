@@ -25,6 +25,7 @@ import jr.brian.faceship.game.GameLibraryStatus;
 import jr.brian.faceship.ingame.InGameScreenController;
 import jr.brian.faceship.settings.GameDriverSetting;
 import jr.brian.faceship.settings.ScreenSetting;
+import jr.brian.faceship.ui.system.Immersive;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -91,6 +92,34 @@ public class GameActivity extends SDLActivity {
         if (bottomScreen != null) {
             bottomScreen.start();
         }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        Immersive.hideSystemBars(getWindow());
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            Immersive.hideSystemBars(getWindow());
+        }
+    }
+
+    /**
+     * SDL's window style command (sent from its onCreate, and when the game changes its window)
+     * resets the bars through the old system UI flags; hiding them again after it keeps the game
+     * full screen whichever style the game asks for.
+     */
+    @Override
+    protected boolean sendCommand(int command, Object data) {
+        boolean sent = super.sendCommand(command, data);
+        if (command == COMMAND_CHANGE_WINDOW_STYLE) {
+            mainHandler.post(() -> Immersive.hideSystemBars(getWindow()));
+        }
+        return sent;
     }
 
     @Override

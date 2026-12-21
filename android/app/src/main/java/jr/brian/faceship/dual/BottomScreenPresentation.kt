@@ -12,6 +12,7 @@ import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.lifecycle.setViewTreeViewModelStoreOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import jr.brian.faceship.R
+import jr.brian.faceship.ui.system.fullScreenWithoutBars
 
 /**
  * [content] on the bottom display, owned by [activity] (no overlay permission). Touch only: the
@@ -28,6 +29,7 @@ class BottomScreenPresentation(
         super.onCreate(savedInstanceState)
         val window = checkNotNull(window)
         window.addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+        fullScreenWithoutBars()
         window.decorView.apply {
             setViewTreeLifecycleOwner(activity)
             setViewTreeViewModelStoreOwner(activity)
