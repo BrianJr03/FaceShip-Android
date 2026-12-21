@@ -121,6 +121,12 @@ On the device, copy your extracted game to `Android/data/jr.brian.faceship/files
 (and, if you built it, the HD pack to `files/hd/pack`). The app's first-launch checklist shows
 the paths.
 
+Files copied over USB or `adb push` belong to the user that copied them, and the app can read but
+not write them. That's fine for `extracted/` and `hd/`, which the app only reads. Saves (`nand/`),
+settings (`sb4-recomp/*.toml`), crash reports and `game.log` copied in that way, say when
+restoring a backup, are replaced by the app's own copies (same contents) each time the game
+starts, so they stay writable.
+
 ### Setup: the game bundle (one step)
 
 The easy path. `android/make-game-bundle.sh` (see [Make the game bundle](#make-the-game-bundle))

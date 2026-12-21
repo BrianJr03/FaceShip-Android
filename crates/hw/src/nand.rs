@@ -322,7 +322,15 @@ pub fn take(root: &Path) -> io::Result<()> {
                 std::thread::sleep(std::time::Duration::from_millis(250));
             }
             // A storage that cannot be written to says so when the game saves.
+            #[cfg(not(target_os = "android"))]
             Err(_) => break,
+            // (Said here too: a file copied in over adb belongs to another user, and the game
+            // then runs without holding the storage.)
+            #[cfg(target_os = "android")]
+            Err(e) => {
+                eprintln!("[save] {} could not be opened ({e}): the storage is not held for this game alone", root.join(".in-use").display());
+                break;
+            }
         }
     }
     Ok(())

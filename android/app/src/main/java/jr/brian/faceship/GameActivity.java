@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
+import jr.brian.faceship.game.FileOwnership;
 import jr.brian.faceship.game.GameLibrary;
 import jr.brian.faceship.game.GameLibraryStatus;
 import jr.brian.faceship.ingame.InGameScreenController;
@@ -62,6 +63,8 @@ public class GameActivity extends SDLActivity {
     private static final long QUIT_TIMEOUT_MS = 6000;
     private static final String SDL_LIBRARY = "SDL3";
 
+    private static boolean filesChecked;
+
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private InGameScreenController bottomScreen;
     /** Null when there is no usable game library: SDL then loads alone and this finishes. */
@@ -73,6 +76,11 @@ public class GameActivity extends SDLActivity {
         gameLibrary = status instanceof GameLibraryStatus.Ready ? ((GameLibraryStatus.Ready) status).getFile() : null;
         if (gameLibrary == null) {
             Log.w(TAG, "no usable game library: " + status);
+        } else if (!filesChecked) {
+            // Once per :game process and before SDL loads the game, so the game never has a file
+            // open while it is replaced (a recreated activity shares the running game).
+            filesChecked = true;
+            FileOwnership.repairAndLog(gameHome());
         }
         // Without the game, SDL loads alone, so it never reaches its own error dialog.
         super.onCreate(savedInstanceState);
@@ -203,12 +211,14 @@ public class GameActivity extends SDLActivity {
         return gameLibrary.getAbsolutePath();
     }
 
+    private File gameHome() {
+        File home = getExternalFilesDir(null);
+        return home != null ? home : getFilesDir();
+    }
+
     @Override
     protected String[] getArguments() {
-        File home = getExternalFilesDir(null);
-        if (home == null) {
-            home = getFilesDir();
-        }
+        File home = gameHome();
         List<String> args = new ArrayList<>(Arrays.asList(
             "--android-home", home.getAbsolutePath(),
             "--disc", new File(home, GAME_FILES).getAbsolutePath(),

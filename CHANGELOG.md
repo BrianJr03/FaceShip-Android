@@ -4,6 +4,9 @@ All notable changes to FaceShip Android (the Android app in `android/`) are list
 
 ## [Unreleased]
 
+### Fixed
+- Saves, settings and game.log copied into the app's folder over USB or adb (restoring a backup, say) stayed read-only to the app, and game.log silently stopped updating. The game now takes these files over as its own (same contents) before it starts, and says when a file it needs can't be written (in game.log, or in the system log when game.log itself can't be opened).
+
 ## [0.1.0] - 2026-12-21
 
 ### Added

@@ -72,11 +72,44 @@ fn set_home(home: &std::path::Path) {
         // SAFETY: as above.
         unsafe { std::env::set_var("SB4_HD_PACK", home.join(HD_PACK)) };
     }
-    if let Ok(log) = std::fs::File::create(home.join(LOG_FILE)) {
-        // SAFETY: both descriptors are open; the file stays open as stdout and stderr.
-        unsafe {
-            libc::dup2(log.as_raw_fd(), 1);
-            libc::dup2(log.as_raw_fd(), 2);
+    match open_log(&home.join(LOG_FILE)) {
+        Ok((log, made_anew)) => {
+            // SAFETY: both descriptors are open; the file stays open as stdout and stderr.
+            unsafe {
+                libc::dup2(log.as_raw_fd(), 1);
+                libc::dup2(log.as_raw_fd(), 2);
+            }
+            if let Some(e) = made_anew {
+                eprintln!("[log] {LOG_FILE} could not be written ({e}), so it was made anew: copied in by another user?");
+            }
         }
+        // Nothing the game says reaches a file, so the system log hears why.
+        Err(e) => system_log(&format!("{LOG_FILE} could not be opened in {}: {e}; the game's messages are lost", home.display())),
     }
+}
+
+/// Opens the log afresh. One the app cannot write (copied in over USB or adb, owned by another
+/// user) is deleted and made again, which its folder allows; `Some` says why it was.
+fn open_log(path: &std::path::Path) -> std::io::Result<(std::fs::File, Option<std::io::Error>)> {
+    match std::fs::File::create(path) {
+        Ok(file) => Ok((file, None)),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            std::fs::remove_file(path)?;
+            std::fs::File::create(path).map(|file| (file, Some(e)))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+#[link(name = "log")]
+unsafe extern "C" {
+    fn __android_log_write(priority: c_int, tag: *const c_char, text: *const c_char) -> c_int;
+}
+
+/// A warning in the system log (logcat), for when there is no game.log to say it in.
+fn system_log(text: &str) {
+    const ANDROID_LOG_WARN: c_int = 5;
+    let Ok(text) = std::ffi::CString::new(text) else { return };
+    // SAFETY: both are NUL-terminated strings that outlive the call.
+    unsafe { __android_log_write(ANDROID_LOG_WARN, c"FaceShip".as_ptr(), text.as_ptr()) };
 }
