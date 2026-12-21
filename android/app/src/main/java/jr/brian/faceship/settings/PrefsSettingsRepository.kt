@@ -44,13 +44,40 @@ class PrefsSettingsRepository internal constructor(
         }
     }
 
+    override suspend fun setShipPosition(position: ShipPosition?): Result<Unit> = withContext(io) {
+        runCatching {
+            val saved = position?.let { ShipPosition.clamped(it.x, it.y) ?: error("not a position") }
+            val store = prefs.value
+            store.edit(commit = true) {
+                if (saved == null) {
+                    remove(KEY_SHIP_X)
+                    remove(KEY_SHIP_Y)
+                } else {
+                    putFloat(KEY_SHIP_X, saved.x)
+                    putFloat(KEY_SHIP_Y, saved.y)
+                }
+            }
+            check(store.read().shipPosition == saved) { "settings not saved" }
+        }
+    }
+
     private fun SharedPreferences.read(): AppSettings {
         val defaults = AppSettings()
-        return AppSettings(animateStars = getBoolean(KEY_ANIMATE_STARS, defaults.animateStars))
+        return AppSettings(
+            animateStars = getBoolean(KEY_ANIMATE_STARS, defaults.animateStars),
+            shipPosition = readShipPosition(),
+        )
+    }
+
+    private fun SharedPreferences.readShipPosition(): ShipPosition? {
+        if (!contains(KEY_SHIP_X) || !contains(KEY_SHIP_Y)) return null
+        return ShipPosition.clamped(getFloat(KEY_SHIP_X, Float.NaN), getFloat(KEY_SHIP_Y, Float.NaN))
     }
 
     private companion object {
         const val PREFS = "settings"
         const val KEY_ANIMATE_STARS = "animate_stars"
+        const val KEY_SHIP_X = "ship_x"
+        const val KEY_SHIP_Y = "ship_y"
     }
 }

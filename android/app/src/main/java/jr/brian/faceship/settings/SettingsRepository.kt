@@ -3,13 +3,33 @@ package jr.brian.faceship.settings
 import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.flow.Flow
 
+/**
+ * Where the player dragged the ship on the top screen, as shares (0 to 1) of the room it can move
+ * in: 0 is the start or top edge, 1 the end or bottom edge, so it holds across sizes and rotation.
+ */
+@Immutable
+data class ShipPosition(val x: Float, val y: Float) {
+    companion object {
+        /** [x] and [y] kept on screen; null when either is not a number. */
+        fun clamped(x: Float, y: Float): ShipPosition? =
+            if (x.isNaN() || y.isNaN()) null else ShipPosition(x.coerceIn(0f, 1f), y.coerceIn(0f, 1f))
+    }
+}
+
 /** The player's app settings. Defaults apply until a value is saved. */
 @Immutable
-data class AppSettings(val animateStars: Boolean = true)
+data class AppSettings(
+    val animateStars: Boolean = true,
+    /** Null: the ship's own corner. */
+    val shipPosition: ShipPosition? = null,
+)
 
 interface SettingsRepository {
     /** The current settings, then every change. */
     val settings: Flow<AppSettings>
 
     suspend fun setAnimateStars(on: Boolean): Result<Unit>
+
+    /** Saves [position] (clamped on screen), or forgets it with null. */
+    suspend fun setShipPosition(position: ShipPosition?): Result<Unit>
 }

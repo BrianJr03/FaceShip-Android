@@ -7,6 +7,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -50,5 +51,50 @@ class PrefsSettingsRepositoryTest {
 
         assertTrue(repository.setAnimateStars(false).isFailure)
         assertEquals(AppSettings(animateStars = true), repository.settings.first())
+    }
+
+    @Test
+    fun `the ship starts in its corner`() = runTest(dispatcher) {
+        assertNull(repository().settings.first().shipPosition)
+    }
+
+    @Test
+    fun `a saved ship position survives a new repository`() = runTest(dispatcher) {
+        assertTrue(repository().setShipPosition(ShipPosition(0.25f, 0.75f)).isSuccess)
+
+        assertEquals(ShipPosition(0.25f, 0.75f), repository().settings.first().shipPosition)
+    }
+
+    @Test
+    fun `a ship position off the screen is clamped`() = runTest(dispatcher) {
+        repository().setShipPosition(ShipPosition(-0.5f, 3f))
+
+        assertEquals(ShipPosition(0f, 1f), repository().settings.first().shipPosition)
+    }
+
+    @Test
+    fun `a ship position that is not a number is refused`() = runTest(dispatcher) {
+        val repository = repository()
+        repository.setShipPosition(ShipPosition(0.5f, 0.5f))
+
+        assertTrue(repository.setShipPosition(ShipPosition(Float.NaN, 0.5f)).isFailure)
+        assertEquals(ShipPosition(0.5f, 0.5f), repository.settings.first().shipPosition)
+    }
+
+    @Test
+    fun `resetting the ship forgets its position`() = runTest(dispatcher) {
+        val repository = repository()
+        repository.setShipPosition(ShipPosition(0.1f, 0.2f))
+
+        assertTrue(repository.setShipPosition(null).isSuccess)
+        assertNull(repository().settings.first().shipPosition)
+        assertTrue(repository().settings.first().animateStars)
+    }
+
+    @Test
+    fun `a stored ship position out of range reads clamped`() = runTest(dispatcher) {
+        prefs.edit().putFloat("ship_x", 2f).putFloat("ship_y", -1f).commit()
+
+        assertEquals(ShipPosition(1f, 0f), repository().settings.first().shipPosition)
     }
 }

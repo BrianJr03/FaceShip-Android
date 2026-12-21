@@ -12,10 +12,18 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 @Immutable
-data class SettingsUiState(val animateStars: Boolean = AppSettings().animateStars)
+data class SettingsUiState(
+    val animateStars: Boolean = AppSettings().animateStars,
+    val shipPosition: ShipPosition? = AppSettings().shipPosition,
+)
 
 sealed interface SettingsIntent {
     data class SetAnimateStars(val on: Boolean) : SettingsIntent
+
+    /** The ship let go at [x], [y] (shares of its room); off-screen values are clamped. */
+    data class MoveShip(val x: Float, val y: Float) : SettingsIntent
+
+    data object ResetShipPosition : SettingsIntent
 }
 
 /**
@@ -26,13 +34,17 @@ sealed interface SettingsIntent {
 class SettingsViewModel @Inject constructor(private val repository: SettingsRepository) : ViewModel() {
 
     val state: StateFlow<SettingsUiState> = repository.settings
-        .map { SettingsUiState(animateStars = it.animateStars) }
+        .map { SettingsUiState(animateStars = it.animateStars, shipPosition = it.shipPosition) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, SettingsUiState())
 
     fun onIntent(intent: SettingsIntent) {
         when (intent) {
             // A failed save leaves the switch where it was, which is the feedback.
             is SettingsIntent.SetAnimateStars -> viewModelScope.launch { repository.setAnimateStars(intent.on) }
+            is SettingsIntent.MoveShip -> ShipPosition.clamped(intent.x, intent.y)?.let { position ->
+                viewModelScope.launch { repository.setShipPosition(position) }
+            }
+            SettingsIntent.ResetShipPosition -> viewModelScope.launch { repository.setShipPosition(null) }
         }
     }
 }

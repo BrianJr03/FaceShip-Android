@@ -18,6 +18,8 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import jr.brian.faceship.R
 import jr.brian.faceship.ui.components.FsCard
+import jr.brian.faceship.ui.components.FsFocusRow
+import jr.brian.faceship.ui.components.FsRowText
 import jr.brian.faceship.ui.components.FsSwitchRow
 import jr.brian.faceship.ui.theme.FsPreviews
 import jr.brian.faceship.ui.theme.FsTheme
@@ -50,6 +52,12 @@ fun SettingsList(
                 onCheckedChange = { onIntent(SettingsIntent.SetAnimateStars(it)) },
                 modifier = if (firstRow != null) Modifier.focusRequester(firstRow) else Modifier,
             )
+            FsFocusRow(onClick = { onIntent(SettingsIntent.ResetShipPosition) }) {
+                FsRowText(
+                    title = stringResource(R.string.settings_reset_ship_title),
+                    description = stringResource(R.string.settings_reset_ship_description),
+                )
+            }
         }
     }
 }

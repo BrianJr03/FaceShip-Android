@@ -12,7 +12,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.setSingletonImageLoaderFactory
 import dagger.hilt.android.AndroidEntryPoint
@@ -37,7 +39,10 @@ import jr.brian.faceship.home.HomeEffects
 import jr.brian.faceship.home.ModsIntent
 import jr.brian.faceship.home.ModsViewModel
 import jr.brian.faceship.safemode.SafeModeViewModel
+import jr.brian.faceship.settings.SettingsIntent
 import jr.brian.faceship.settings.SettingsViewModel
+import jr.brian.faceship.ui.components.LocalShipPlacement
+import jr.brian.faceship.ui.components.ShipPlacement
 import jr.brian.faceship.ui.focus.ActivationFallback
 import jr.brian.faceship.ui.focus.LocalActivationFallback
 import jr.brian.faceship.ui.theme.FsTheme
@@ -130,8 +135,22 @@ class HomeActivity : ComponentActivity() {
         FsTheme(animateStars = settingsState.animateStars, content = content)
     }
 
+    /** The top screen's ship goes where the player drags it, saved with the settings. */
     @Composable
-    private fun Showcase() {
+    private fun ShipPlacementProvider(content: @Composable () -> Unit) {
+        val settingsState by settings.state.collectAsStateWithLifecycle()
+        val position = settingsState.shipPosition
+        val placement = remember(position) {
+            ShipPlacement(
+                position = position?.let { Offset(it.x, it.y) },
+                onMoved = { settings.onIntent(SettingsIntent.MoveShip(it.x, it.y)) },
+            )
+        }
+        CompositionLocalProvider(LocalShipPlacement provides placement, content = content)
+    }
+
+    @Composable
+    private fun Showcase() = ShipPlacementProvider {
         val deckState by deck.state.collectAsStateWithLifecycle()
         val toLoadout = { deck.onIntent(DeckIntent.Select(DeckTab.Loadout)) }
         HomeEffects(viewModel = mods, safeMode = safeMode, onPlay = ::startGame, refreshKey = deckState.tab)

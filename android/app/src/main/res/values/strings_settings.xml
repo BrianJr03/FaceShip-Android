@@ -6,4 +6,6 @@
     <string name="settings_animate_stars_title">Animate background stars</string>
     <string name="settings_animate_stars_description">Stars twinkle and slowly drift behind every screen</string>
     <string name="settings_animate_stars_reduced">Stars stay still while system animations are off</string>
+    <string name="settings_reset_ship_title">Reset ship position</string>
+    <string name="settings_reset_ship_description">Drag the ship anywhere on the top screen; this puts it back in the corner</string>
 </resources>
