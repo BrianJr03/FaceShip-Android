@@ -845,18 +845,27 @@ impl DisplaySettings {
 // Graphics
 // ---------------------------------------------------------------------------------------------
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FramerateCap {
+    /// The default on Windows and on a Mac (see [`FramerateCap::default`]).
     Uncapped,
-    /// Cap at the monitor's refresh rate. The default: pictures past the screen's rate are
-    /// never seen, and drawing them kept a handheld's graphics card (Radeon 890M, FSR from
+    /// Cap at the monitor's refresh rate. The default on Linux: pictures past the screen's rate
+    /// are never seen, and drawing them kept a handheld's graphics card (Radeon 890M, FSR from
     /// 961x541 to 1080p at 120 Hz) busy all the time, its clock held down by its power limit,
     /// for 320 pictures a second of which 120 showed; capped, half as busy and as smooth.
-    #[default]
     Monitor,
     /// Cap at `framerate_custom`.
     Custom,
+}
+
+impl Default for FramerateCap {
+    /// The monitor's refresh rate on Linux, where it was measured (see [`FramerateCap::Monitor`]);
+    /// uncapped elsewhere, as it has been since the first release: there the cap is the player's
+    /// to set, and nothing measured asks for another default.
+    fn default() -> Self {
+        if cfg!(target_os = "linux") { Self::Monitor } else { Self::Uncapped }
+    }
 }
 
 impl FramerateCap {
@@ -1389,7 +1398,7 @@ pub struct GraphicsSettings {
 impl Default for GraphicsSettings {
     fn default() -> Self {
         Self {
-            framerate_cap: FramerateCap::Monitor,
+            framerate_cap: FramerateCap::default(),
             framerate_custom: 144,
             vsync: Vsync::Off,
             internal_resolution: InternalResolution::Scale,
@@ -2925,7 +2934,7 @@ mod tests {
     #[test]
     fn defaults_match_the_plan() {
         let s = Settings::default();
-        assert_eq!(s.graphics.framerate_cap, FramerateCap::Monitor);
+        assert_eq!(s.graphics.framerate_cap, if cfg!(target_os = "linux") { FramerateCap::Monitor } else { FramerateCap::Uncapped });
         assert!(s.graphics.frame_interpolation);
         assert!(s.graphics.hd_textures, "the HD texture pack is on by default");
         assert!(!s.graphics.texture_pack && s.graphics.texture_pack_folder.is_none(), "no pack of the player's own until they choose one");
@@ -3302,7 +3311,7 @@ mod tests {
         for needle in [
             "aspect_ratio = \"auto\"",
             "hud = \"centered_16_9\"",
-            "framerate_cap = \"monitor\"",
+            if cfg!(target_os = "linux") { "framerate_cap = \"monitor\"" } else { "framerate_cap = \"uncapped\"" },
             "performance_overlay = \"off\"",
             "window_mode = \"borderless\"",
         ] {

@@ -191,7 +191,8 @@ pub(crate) struct Feeder {
     last: GameFrame,
     /// Times the input ran dry while playing.
     pub gaps: usize,
-    /// The most the device has asked for at once, in the game's frames (see [`ASKED_MARGIN`]).
+    /// What the device asks for at once, in the game's frames: the most of late, falling back
+    /// to what it asks for now (see [`ASKED_MARGIN`], [`ASKED_FORGET`], [`ASKED_MOST`]).
     asked: f64,
     /// The sounds playing over the game's, and their gain before the volume.
     one_shots: OneShots,
@@ -210,6 +211,13 @@ const FADE: usize = 64;
 /// the blocks came fell to 650 to 720 every few seconds, and each was a gap (Ally X, PipeWire).
 /// Where the device asks for 10 ms (WASAPI), the queue's own target is the larger.
 const ASKED_MARGIN: f64 = 0.010;
+/// Seconds over which a large request is forgotten, falling back to what the device asks for
+/// now (by e, so some 2% is left after four times this): WASAPI asks for the whole of its buffer
+/// once after its thread was held up, which must not keep the sound later from then on.
+const ASKED_FORGET: f64 = 2.0;
+/// Seconds of the device's request the queue keeps at the most: a request larger than that,
+/// once or always, is not answered with a queue as long and the delay it makes.
+const ASKED_MOST: f64 = 0.100;
 /// How much of each back channel goes into the front one on its side, for a device without
 /// rear speakers: half the power, so that a sound behind is heard, from a little further off.
 const FOLD: f32 = std::f32::consts::FRAC_1_SQRT_2;
@@ -323,9 +331,11 @@ impl Feeder {
     }
 
     fn fill_game(&mut self, queue: &mut Queue, out: &mut [GameFrame]) {
-        // (What the device takes at once, in the game's frames: the most it has asked for.)
+        // (What the device takes at once, in the game's frames: the most of late, see `asked`.)
         if self.device_rate > 0 {
-            self.asked = self.asked.max(out.len() as f64 * queue.rate as f64 / self.device_rate as f64);
+            let now = out.len() as f64 * queue.rate as f64 / self.device_rate as f64;
+            let forget = (-(out.len() as f64 / self.device_rate as f64) / ASKED_FORGET).exp();
+            self.asked = (now + (self.asked - now).max(0.0) * forget).min(queue.rate as f64 * ASKED_MOST);
         }
         let target = queue.target().max(self.asked + queue.block as f64 + queue.rate as f64 * ASKED_MARGIN);
         let queued = queue.frames.len() as f64;
@@ -728,6 +738,31 @@ mod tests {
         assert_eq!(gaps, 0);
         // A request is 743 of the game's frames: some 10 ms (320) to spare at the least.
         assert!(lowest >= 743 + 250, "lowest {lowest}");
+    }
+
+    #[test]
+    fn a_large_request_is_forgotten_and_kept_within_bounds() {
+        // As WASAPI at 48 kHz: 10 ms at a time, then once a whole second (its thread held up).
+        let mut queue = Queue::default();
+        queue.push(&block(1000), RATE);
+        let mut feeder = Feeder::new(48_000, 1.0);
+        let mut ask = |feeder: &mut Feeder, frames: usize| feeder.fill(&mut queue, &mut vec![[0.0f32; 2]; frames]);
+        ask(&mut feeder, 480);
+        let usual = feeder.asked;
+        assert!((usual - 320.0).abs() < 1e-6, "10 ms is 320 of the game's frames: {usual}");
+        ask(&mut feeder, 48_000);
+        assert!((feeder.asked - RATE as f64 * ASKED_MOST).abs() < 1e-6, "kept to {ASKED_MOST} s: {}", feeder.asked);
+        // Four times `ASKED_FORGET` later, some 2% of the difference is left.
+        for _ in 0..800 {
+            ask(&mut feeder, 480);
+        }
+        assert!(feeder.asked - usual < 0.03 * (RATE as f64 * ASKED_MOST - usual), "{}", feeder.asked);
+        // A device that always asks for much is answered all along (SDL on PipeWire).
+        let mut feeder = Feeder::new(44_100, 1.0);
+        for _ in 0..1000 {
+            feeder.fill(&mut queue, &mut vec![[0.0f32; 2]; 1024]);
+            assert!((feeder.asked - 1024.0 * RATE as f64 / 44_100.0).abs() < 1e-6);
+        }
     }
 
     #[test]

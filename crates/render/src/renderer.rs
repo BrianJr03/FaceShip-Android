@@ -676,14 +676,17 @@ fn fills_picture(frame: &Frame, draw: &Draw, source: Rect) -> bool {
 
 /// Whether a draw's triangles cover all of the picture `source`: its viewport and scissor are
 /// over the picture, and its triangles over the viewport. (What it writes there, and whether its
-/// alpha test leaves holes, is the caller's to ask.)
+/// alpha test leaves holes, is the caller's to ask; and which way its triangles face, where it
+/// culls one way: see `exact::painted_over_first`.)
 pub(crate) fn covers_picture(frame: &Frame, draw: &Draw, source: Rect) -> bool {
     let s = &draw.state;
     let [x, y, w, h] = s.viewport.map(f32::from_bits);
-    let covers = |from: f32, size: f32, need: i32| from.min(from + size) <= 0.0 && from.max(from + size) >= need as f32;
+    let covers = |from: f32, size: f32, start: i32, size_needed: i32| {
+        from.min(from + size) <= start as f32 && from.max(from + size) >= (start + size_needed) as f32
+    };
     let cut = s.scissor;
-    let scissor = cut.x <= 0 && cut.y <= 0 && cut.x + cut.width >= source.width && cut.y + cut.height >= source.height;
-    covers(x, w, source.width) && covers(y, h, source.height) && scissor && pane_share(frame, draw) > 0.999
+    let scissor = cut.x <= source.x && cut.y <= source.y && cut.x + cut.width >= source.x + source.width && cut.y + cut.height >= source.y + source.height;
+    covers(x, w, source.x, source.width) && covers(y, h, source.y, source.height) && scissor && pane_share(frame, draw) > 0.999
 }
 
 /// The commands of `frame` as [`split_run`] sees them, `hud` having how each marks as interface.
@@ -2184,8 +2187,8 @@ impl Builder {
         let mut color_formats = [self.color_format, vk::Format::UNDEFINED, upscale::MOTION_FORMAT, upscale::REACTIVE_FORMAT];
         // Metal refuses a pipeline whose shader has a second colour for blending beside more than
         // one render target ("Dual source blending is used in combination with multiple render
-        // targets", an abort when the pipeline is made). With the upscaler the scene has three,
-        // so on a Mac a dual-source draw's pipeline names the motion targets unused: it writes
+        // targets", an abort when the pipeline is made). With the upscaler the scene has four
+        // (the second left empty: see `MOTION_SLOT`), so on a Mac a dual-source draw's pipeline names the motion targets unused: it writes
         // nothing to them (its shader has no outputs there), and MoltenVK then gives Metal a
         // pipeline of the one target.
         if cfg!(target_os = "macos") && dual_source {
@@ -11862,6 +11865,15 @@ mod tests {
         };
         let needed = |commands: Vec<Command>| crate::exact::needed(&current, &with(&frame, commands));
         assert!(!needed(vec![over.clone(), after.clone(), present.clone()]), "painted all over first");
+        // The same with both faces culled draws nothing; and a picture shown from further right
+        // than the draw reaches is not all painted over.
+        let mut culled = over.clone();
+        if let Command::Draw(draw) = &mut culled {
+            draw.state.cull = 3;
+        }
+        assert!(needed(vec![culled, after.clone(), present.clone()]), "culled both ways");
+        let shifted = Command::Present { source: Rect { x: 8, y: 0, width: 640, height: 456 }, filter: CopyFilter::default(), gamma: 1.0 };
+        assert!(needed(vec![over.clone(), after.clone(), shifted]), "shown from past its edge");
         assert!(!needed(vec![depth_only.clone(), half.clone(), colour_only.clone(), after.clone(), present.clone()]), "depth, then colour, all over");
         assert!(needed(vec![after.clone(), over.clone(), present.clone()]), "read before it is painted over");
         assert!(needed(vec![copy, over.clone(), present.clone()]), "copied before it is painted over");

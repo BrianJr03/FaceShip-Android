@@ -57,6 +57,15 @@ fn painted_over_first(next: &Frame) -> bool {
     let Some(source) = next.commands.iter().find_map(|c| if let Command::Present { source, .. } = c { Some(*source) } else { None }) else {
         return false;
     };
+    // (All of the picture shown, and all of the framebuffer's usual picture beside it: a copy
+    // of any of it may come after.)
+    let (x, y) = (source.x.min(0), source.y.min(0));
+    let area = sb4_gx::frame::Rect {
+        x,
+        y,
+        width: (source.x + source.width).max(PICTURE_WIDTH) - x,
+        height: (source.y + source.height).max(PICTURE_LINES) - y,
+    };
     let first_peek = next.peeks.iter().map(|p| p.at as usize).min().unwrap_or(usize::MAX);
     let (mut colour, mut depth) = (false, false);
     for (i, command) in next.commands.iter().enumerate() {
@@ -82,7 +91,10 @@ fn painted_over_first(next: &Frame) -> bool {
                     return false;
                 }
                 let drops = next.consts.get(draw.blocks.bp as usize + 0xF3).is_none_or(|&t| crate::renderer::alpha_test_drops(t));
-                if drops || !crate::renderer::covers_picture(next, draw, source) {
+                // (A draw that culls both faces draws no triangle. One that culls a face is taken
+                // to face the way drawn, as is one to lie between the near and far planes: a flat
+                // picture over the whole screen that the game starts its frame with and then shows.)
+                if drops || draw.state.cull == 3 || !crate::renderer::covers_picture(next, draw, area) {
                     continue;
                 }
                 // (Only a draw that cannot fail its depth test writes every pixel it covers: one

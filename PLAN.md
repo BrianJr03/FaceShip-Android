@@ -280,13 +280,17 @@ port widens the game by changing that one number rather than every projection:
   frames, is still drawn again, as it must be. A picture held against depth, also this frame's
   own, paints nothing where it fails its test, and does not count as painting it over (a review
   on Windows found it counted once any depth was written; no place in the game was found that
-  does so).
+  does so). Nor does one that culls both faces, and the draws must cover the picture shown where
+  it is, with all of the usual 640 by 456 beside it. One that culls one face is taken to show its
+  front, as the game's flat picture does.
 - **Frames between tried again on Linux too** (`Pace::probes`, as on a Mac): the 890M's clock is
   low as the game starts, and nearly every run gave frames between up in its first seconds and
   never took them up again. Now at 120 Hz with FSR, or 4x MSAA at 1080p: 120 shown a second
   throughout; with HDR at 1080p, which does not fit, tried and left again as on a Mac.
-- **Capped at the monitor's refresh rate by default** (20 December 2026; uncapped is still a
-  choice in the menu). On the Ally X (Radeon 890M, FSR Performance from 961x541 to 1080p, 120 Hz,
+- **Capped at the monitor's refresh rate by default on Linux** (20 December 2026; uncapped is
+  still a choice in the menu; on Windows and a Mac the default stays uncapped, as nothing was
+  measured there to ask for another, and on a desktop card the pictures past the screen's rate
+  cost no clock). On the Ally X (Radeon 890M, FSR Performance from 961x541 to 1080p, 120 Hz,
   vsync off), uncapped drew 320 pictures a second, of which some 120 could show: the card was busy
   all the time and its clock fell to about 1690 MHz under the chip's power limit. Capped: 180
   pictures a second (120 shown, the rest each game frame drawn as the game made it), the card half
@@ -6519,7 +6523,9 @@ ported from Dolphin's `Zelda.cpp` (GPL-2.0-or-later).
   event driven, 32-bit float stereo at the device's own rate with a 20 ms buffer. A queue of
   about 40 ms (more where the device asks for much at once: at least what it asks for, a block
   and 10 ms; on Linux, SDL asking for 1024 frames at 44.1 kHz, about 51 ms, which ended the
-  "arrived late" gaps every few seconds on the Ally X) absorbs the 17.5 ms bursts, and playback leans up to 0.5 % faster or slower to
+  "arrived late" gaps every few seconds on the Ally X; a request larger than usual, as WASAPI's
+  whole buffer after its thread was held up, is forgotten over some seconds, and no more than
+  100 ms of one counts) absorbs the 17.5 ms bursts, and playback leans up to 0.5 % faster or slower to
   keep that queue level, so the console's clock and the device's never meet in a gap. Sound the
   game has made is not thrown away to keep the delay short: where the device was away (its
   thread not run for a while, the stream lost and opened again) the sound made meanwhile waits
