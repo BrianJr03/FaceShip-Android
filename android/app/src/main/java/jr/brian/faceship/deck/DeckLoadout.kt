@@ -1,6 +1,5 @@
 package jr.brian.faceship.deck
 
-import android.content.res.Configuration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -45,9 +44,9 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.zIndex
 import jr.brian.faceship.R
+import jr.brian.faceship.dual.TouchActionButton
 import jr.brian.faceship.home.ModItem
 import jr.brian.faceship.home.ModSectionHeader
 import jr.brian.faceship.home.ModsIntent
@@ -60,6 +59,7 @@ import jr.brian.faceship.ui.focus.LocalDeckGamepad
 import jr.brian.faceship.ui.focus.deckControl
 import jr.brian.faceship.ui.theme.FsDeckPreviews
 import jr.brian.faceship.ui.theme.FsPreviews
+import jr.brian.faceship.ui.theme.FsRailPreviews
 import jr.brian.faceship.ui.theme.FsTheme
 import jr.brian.faceship.ui.theme.toneContainer
 
@@ -67,6 +67,7 @@ private const val KEY_NO_GAME = "no-game"
 private const val KEY_EMPTY = "empty"
 private const val KEY_ON_HINT = "on-hint"
 private const val KEY_OFF_HEADER = "off-header"
+private const val KEY_IMPORT = "import"
 private const val NAME_LINES = 2
 private const val ROW_ART_RATIO = 1f
 
@@ -76,7 +77,9 @@ private const val ROW_ART_RATIO = 1f
  * switch turns it on or off; dragging a handle reorders, saved when let go. After a crash,
  * [suggestedOff] shows struck through with a Suggested off tag: a preview only, its switch and
  * the saved list stay as they are until the player turns it off. The saved [loadouts] picker
- * sits above the list; while a loadout name is typed, its editor takes the whole card.
+ * sits above the list; while a loadout name is typed, its editor takes the whole card. With
+ * [importRow] (the single screen's rail, which has no Import button below), Import a mod is the
+ * list's last row.
  */
 @Composable
 fun DeckLoadout(
@@ -86,6 +89,7 @@ fun DeckLoadout(
     suggestedOff: String? = null,
     loadouts: LoadoutsUiState = LoadoutsUiState(),
     onLoadoutsIntent: (LoadoutsIntent) -> Unit = {},
+    importRow: Boolean = false,
 ) {
     val (on, off) = remember(state.mods) { state.mods.partition { it.enabled } }
     var drag by remember { mutableStateOf<DeckDrag?>(null) }
@@ -166,8 +170,24 @@ fun DeckLoadout(
             items(off, key = { it.name }) { mod ->
                 DeckModRow(mod = mod, position = null, selected = mod.name == selected, onIntent = onIntent)
             }
+            if (importRow) {
+                item(key = KEY_IMPORT) {
+                    DeckImportRow(importing = state.importing, onIntent = onIntent, modifier = Modifier.fillMaxWidth())
+                }
+            }
         }
     }
+}
+
+@Composable
+private fun DeckImportRow(importing: Boolean, onIntent: (ModsIntent) -> Unit, modifier: Modifier = Modifier) {
+    TouchActionButton(
+        text = stringResource(if (importing) R.string.mods_importing else R.string.mods_import),
+        onClick = { onIntent(ModsIntent.PickArchive) },
+        enabled = !importing,
+        compact = true,
+        modifier = modifier.padding(top = FsTheme.spacing.sm),
+    )
 }
 
 /** In the rail, focus goes back to the picker once the name editor closes (its field is gone). */
@@ -356,13 +376,8 @@ private fun DeckLoadoutSuggestedOffPreview() {
     }
 }
 
-/** The single-screen rail at its narrowest ([RailMinWidth]), light and dark. */
-@Preview(name = "Light, rail", uiMode = Configuration.UI_MODE_NIGHT_NO, widthDp = 320, heightDp = 468, showBackground = true)
-@Preview(name = "Dark, rail", uiMode = Configuration.UI_MODE_NIGHT_YES, widthDp = 320, heightDp = 468, showBackground = true)
-private annotation class RailPreviews
-
 @Composable
-private fun PreviewLoadoutOnScreen(modifier: Modifier = Modifier, suggestedOff: String? = null) {
+private fun PreviewLoadoutOnScreen(modifier: Modifier = Modifier, suggestedOff: String? = null, importRow: Boolean = false) {
     val first = stringResource(R.string.preview_mod_name)
     DeckLoadout(
         state = ModsUiState(
@@ -376,16 +391,17 @@ private fun PreviewLoadoutOnScreen(modifier: Modifier = Modifier, suggestedOff: 
         ),
         onIntent = {},
         suggestedOff = suggestedOff,
+        importRow = importRow,
         modifier = modifier
             .background(FsTheme.colors.background)
             .padding(FsTheme.spacing.lg),
     )
 }
 
-@RailPreviews
+@FsRailPreviews
 @Composable
 private fun DeckLoadoutRailPreview() {
-    FsTheme { PreviewLoadoutOnScreen(suggestedOff = stringResource(R.string.preview_mod_name_2)) }
+    FsTheme { PreviewLoadoutOnScreen(suggestedOff = stringResource(R.string.preview_mod_name_2), importRow = true) }
 }
 
 @FsDeckPreviews

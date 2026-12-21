@@ -1,7 +1,9 @@
 package jr.brian.faceship.browse
 
 import android.text.format.Formatter
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.KeyEventType
@@ -46,9 +49,13 @@ import jr.brian.faceship.ui.components.fsFill
 import jr.brian.faceship.ui.components.glassFill
 import jr.brian.faceship.ui.focus.LocalDeckGamepad
 import jr.brian.faceship.ui.focus.deckControl
+import jr.brian.faceship.ui.focus.focusControl
+import jr.brian.faceship.ui.focus.focusEdgeRoom
+import jr.brian.faceship.ui.focus.fsFocusIndication
 import jr.brian.faceship.ui.focus.isBackKey
 import jr.brian.faceship.ui.theme.FsDeckPreviews
 import jr.brian.faceship.ui.theme.FsPreviews
+import jr.brian.faceship.ui.theme.FsRailPreviews
 import jr.brian.faceship.ui.theme.FsTheme
 
 /**
@@ -63,6 +70,7 @@ fun DiscoverDeckRoute(
     typing: Boolean,
     onTypingChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    rail: Boolean = false,
 ) {
     val browseState by browse.state.collectAsStateWithLifecycle()
     val detailsState by details.state.collectAsStateWithLifecycle()
@@ -75,6 +83,7 @@ fun DiscoverDeckRoute(
         typing = typing,
         onTypingChange = onTypingChange,
         modifier = modifier,
+        rail = rail,
     )
 }
 
@@ -82,8 +91,9 @@ fun DiscoverDeckRoute(
  * The search box (while [typing], its keyboard takes the rest of the panel), the list's order and
  * categories at their full height, then Install for the mod in focus on the showcase, with its
  * progress and the Turn on offer, in the space left (it scrolls when that is short), so it never
- * goes under the deck's Import and Play row. Touch only on the bottom screen; in the rail the
- * gamepad reaches it too, and B closes the keyboard.
+ * goes under the deck's Import and Play row. Touch only on the bottom screen. In the single
+ * screen's [rail] (no Import and Play row) the gamepad reaches it too, B closes the keyboard, and
+ * the whole panel scrolls instead, with the card's name and file in full, so all of it can be read.
  */
 @Composable
 fun DiscoverDeck(
@@ -95,8 +105,11 @@ fun DiscoverDeck(
     modifier: Modifier = Modifier,
     typing: Boolean = false,
     onTypingChange: (Boolean) -> Unit = {},
+    rail: Boolean = false,
 ) {
     val searchBox = remember { FocusRequester() }
+    val panelScroll = rememberScrollState()
+    val cardScroll = rememberScrollState()
     val gamepad = LocalDeckGamepad.current
     // In the rail, focus goes back to the box when the keyboard closes under it.
     val closeKeyboard = {
@@ -109,7 +122,8 @@ fun DiscoverDeck(
                 if (!typing || !event.isBackKey()) return@onKeyEvent false
                 if (event.type == KeyEventType.KeyDown) closeKeyboard()
                 true
-            },
+            }
+            .then(if (rail && !typing) Modifier.railScroll(panelScroll) else Modifier),
         verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm),
     ) {
         DeckSearchBox(
@@ -135,11 +149,17 @@ fun DiscoverDeck(
                 state = details,
                 onIntent = onDetailsIntent,
                 onReady = onReady,
-                modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                rail = rail,
+                modifier = if (rail) Modifier else Modifier.weight(1f, fill = false).verticalScroll(cardScroll),
             )
         }
     }
 }
+
+/** Room above and below for the first and last controls' focus rings, which the scroll clips. */
+@Composable
+private fun Modifier.railScroll(state: ScrollState): Modifier =
+    verticalScroll(state).padding(vertical = focusEdgeRoom())
 
 @Composable
 private fun DeckFilters(browse: BrowseUiState, onIntent: (BrowseIntent) -> Unit, modifier: Modifier = Modifier) {
@@ -192,21 +212,38 @@ private fun SortChips(state: BrowseUiState, onIntent: (BrowseIntent) -> Unit, mo
     }
 }
 
-/** The offer after an install, else the running install, else Install for the mod in focus up top. */
+/**
+ * The offer after an install, else the running install, else Install for the mod in focus up top.
+ * In the [rail], a card with no button takes gamepad focus itself, so D-pad scrolls its text into view.
+ */
 @Composable
 private fun DeckInstallCard(
     state: ModDetailsUiState,
     onIntent: (ModDetailsIntent) -> Unit,
     onReady: (ReadyAnswer) -> Unit,
     modifier: Modifier = Modifier,
+    rail: Boolean = false,
 ) {
-    FsCard(modifier = modifier) {
+    FsCard(modifier = modifier.then(if (rail && !state.deckCardHasButton()) Modifier.readOnlyFocus() else Modifier)) {
         when {
             state.readyToPlay -> DeckReady(modName = state.installTarget?.modName.orEmpty(), onReady = onReady)
             state.installing -> DeckInstalling(state = state, onIntent = onIntent)
-            else -> DeckCardContent(card = state.deckCard, install = state.install, onIntent = onIntent)
+            else -> DeckCardContent(card = state.deckCard, install = state.install, onIntent = onIntent, rail = rail)
         }
     }
+}
+
+private fun ModDetailsUiState.deckCardHasButton(): Boolean = when {
+    readyToPlay -> true
+    installing -> install is InstallStatus.Downloading
+    else -> deckCard is DeckCard.Ready
+}
+
+/** A gamepad stop on text with nothing to press: shows the focus ring, A does nothing. */
+private fun Modifier.readOnlyFocus(): Modifier = composed {
+    val source = remember { MutableInteractionSource() }
+    fsFocusIndication(source, FsTheme.shapes.large, FsTheme.focus.scaleRow)
+        .focusControl(onActivate = {}, interactionSource = source)
 }
 
 @Composable
@@ -255,7 +292,7 @@ private fun DeckInstalling(state: ModDetailsUiState, onIntent: (ModDetailsIntent
 }
 
 @Composable
-private fun DeckCardContent(card: DeckCard, install: InstallStatus, onIntent: (ModDetailsIntent) -> Unit) {
+private fun DeckCardContent(card: DeckCard, install: InstallStatus, onIntent: (ModDetailsIntent) -> Unit, rail: Boolean) {
     when (card) {
         DeckCard.None -> CardText(stringResource(R.string.discover_deck_pick))
         is DeckCard.Loading -> CardWithText(card.mod.name, stringResource(R.string.discover_deck_checking))
@@ -271,7 +308,11 @@ private fun DeckCardContent(card: DeckCard, install: InstallStatus, onIntent: (M
             text = card.file?.let { blockerText(it) } ?: stringResource(R.string.details_no_files),
             warning = true,
         )
-        is DeckCard.Ready -> DeckReadyToInstall(card = card, install = install, onIntent = onIntent)
+        is DeckCard.Ready -> if (rail) {
+            RailReadyToInstall(card = card, install = install, onIntent = onIntent)
+        } else {
+            DeckReadyToInstall(card = card, install = install, onIntent = onIntent)
+        }
     }
 }
 
@@ -305,6 +346,35 @@ private fun DeckReadyToInstall(card: DeckCard.Ready, install: InstallStatus, onI
             )
         }
         InstallProgress(last)
+    }
+}
+
+/**
+ * The rail's narrow card: name and file in full, any progress or error, then Install last, so
+ * focusing Install scrolls the whole card into view above it.
+ */
+@Composable
+private fun RailReadyToInstall(card: DeckCard.Ready, install: InstallStatus, onIntent: (ModDetailsIntent) -> Unit) {
+    val last = install.takeIf { it.fileId == card.file.id } ?: InstallStatus.Idle
+    val installed = last is InstallStatus.Installed
+    Column(verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm)) {
+        CardTitle(card.details.name)
+        CardText(
+            stringResource(
+                R.string.discover_file_size,
+                card.file.name,
+                Formatter.formatShortFileSize(LocalContext.current, card.file.sizeBytes),
+            ),
+        )
+        InstallProgress(last)
+        TouchActionButton(
+            text = stringResource(if (installed) R.string.details_installed_short else R.string.details_install),
+            onClick = { onIntent(ModDetailsIntent.InstallDeckCard) },
+            enabled = !installed,
+            primary = true,
+            compact = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 
@@ -495,5 +565,72 @@ private fun DiscoverDeckTypingOnThorPreview() {
                 )
             },
         )
+    }
+}
+
+@Composable
+private fun RailDiscoverPreview(details: ModDetailsUiState) {
+    ControlDeck(
+        tab = DeckTab.Discover,
+        mods = ModsUiState(loading = false),
+        onSelectTab = {},
+        onModsIntent = {},
+        rail = true,
+        discover = { modifier ->
+            DiscoverDeck(
+                browse = BrowseUiState(
+                    status = BrowseStatus.Ready,
+                    categories = listOf(
+                        GbCategory(1, stringResource(R.string.preview_gb_category_files), 25),
+                        GbCategory(2, stringResource(R.string.preview_gb_category_maps), 18),
+                        GbCategory(3, stringResource(R.string.preview_gb_category_skins), 6),
+                    ),
+                ),
+                details = details,
+                onBrowseIntent = {},
+                onDetailsIntent = {},
+                onReady = {},
+                rail = true,
+                modifier = modifier,
+            )
+        },
+    )
+}
+
+/** The rail: no Import and Play row; the panel scrolls to the card's full name, file and error. */
+@FsRailPreviews
+@Composable
+private fun DiscoverDeckOnRailPreview() {
+    FsTheme {
+        val mod = previewMod(
+            id = 1,
+            name = stringResource(R.string.preview_mod_name),
+            author = stringResource(R.string.preview_gb_author),
+            category = stringResource(R.string.preview_gb_category),
+        )
+        val file = previewFile(1, stringResource(R.string.preview_gb_file_zip), GbArchiveFormat.ZIP)
+        RailDiscoverPreview(
+            details = ModDetailsUiState(
+                focused = mod,
+                focusedDetails = previewDetails(mod, file),
+                install = InstallStatus.Failed(file.id, BrowseProblem.Error(stringResource(R.string.preview_gb_install_error))),
+            ),
+        )
+    }
+}
+
+/** The rail with a card that has no button: the card itself takes gamepad focus. */
+@FsRailPreviews
+@Composable
+private fun DiscoverDeckOnRailBlockedPreview() {
+    FsTheme {
+        val mod = previewMod(
+            id = 2,
+            name = stringResource(R.string.preview_mod_name_2),
+            author = stringResource(R.string.preview_gb_author),
+            category = stringResource(R.string.preview_gb_category),
+        )
+        val file = previewFile(2, stringResource(R.string.preview_gb_file_rar), GbArchiveFormat.RAR, GbFileBlocker.RAR)
+        RailDiscoverPreview(details = ModDetailsUiState(focused = mod, focusedDetails = previewDetails(mod, file)))
     }
 }

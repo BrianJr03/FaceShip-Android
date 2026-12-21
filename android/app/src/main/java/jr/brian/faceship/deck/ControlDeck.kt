@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -49,6 +48,7 @@ import jr.brian.faceship.ui.components.EmptyState
 import jr.brian.faceship.ui.components.NebulaBackground
 import jr.brian.faceship.ui.theme.FsDeckPreviews
 import jr.brian.faceship.ui.theme.FsPreviews
+import jr.brian.faceship.ui.theme.FsRailPreviews
 import jr.brian.faceship.ui.theme.FsTheme
 
 private const val PLAY_WEIGHT = 1.4f
@@ -98,8 +98,9 @@ fun ControlDeckRoute(
  * The tabs across the top, the selected tab's panel, and Import and "Play (n mods)" fixed at the
  * bottom end, the same on every tab. Panels scroll inside their own space above that row. While a
  * loadout name or a Discover search is typed ([typing]) the row steps aside, so the field and the
- * whole keyboard fit. Touch only on the bottom screen; as the single screen's [rail] it is narrower
- * and its controls also take gamepad focus.
+ * whole keyboard fit. Touch only on the bottom screen; as the single screen's [rail] it is narrower,
+ * its controls also take gamepad focus, and it has no Import and Play row (the showcase beside it
+ * has Play): panels take the full height and Import is the Loadout list's last row.
  */
 @Composable
 fun ControlDeck(
@@ -137,9 +138,10 @@ fun ControlDeck(
                 suggestedOff = suggestedOff,
                 loadouts = loadouts,
                 onLoadoutsIntent = onLoadoutsIntent,
+                rail = rail,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
-            if (!keyboardOpen) {
+            if (!keyboardOpen && !rail) {
                 DeckActions(mods = mods, onModsIntent = onModsIntent, modifier = Modifier.fillMaxWidth())
             }
         }
@@ -157,6 +159,7 @@ private fun DeckPanel(
     suggestedOff: String?,
     loadouts: LoadoutsUiState,
     onLoadoutsIntent: (LoadoutsIntent) -> Unit,
+    rail: Boolean,
     modifier: Modifier = Modifier,
 ) {
     when (tab) {
@@ -166,6 +169,7 @@ private fun DeckPanel(
             suggestedOff = suggestedOff,
             loadouts = loadouts,
             onLoadoutsIntent = onLoadoutsIntent,
+            importRow = rail,
             modifier = modifier.fillMaxHeight(),
         )
         DeckTab.Discover -> discover(modifier)
@@ -263,19 +267,19 @@ private fun ControlDeckDiscoverPreview() {
     }
 }
 
-@FsPreviews
+@FsRailPreviews
 @Composable
 private fun ControlDeckRailPreview() {
     FsTheme {
-        ControlDeck(
-            tab = DeckTab.Loadout,
-            mods = previewMods(),
-            onSelectTab = {},
-            onModsIntent = {},
-            discover = {},
-            rail = true,
-            modifier = Modifier.width(RailMinWidth),
-        )
+        ControlDeck(tab = DeckTab.Loadout, mods = previewMods(), onSelectTab = {}, onModsIntent = {}, discover = {}, rail = true)
+    }
+}
+
+@FsRailPreviews
+@Composable
+private fun ControlDeckRailSettingsPreview() {
+    FsTheme {
+        ControlDeck(tab = DeckTab.Settings, mods = previewMods(), onSelectTab = {}, onModsIntent = {}, discover = {}, rail = true)
     }
 }
 

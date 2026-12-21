@@ -220,6 +220,7 @@ class HomeActivity : ComponentActivity() {
                     typing = deckState.typing,
                     onTypingChange = { deck.onIntent(DeckIntent.Typing(it)) },
                     modifier = modifier,
+                    rail = rail,
                 )
             },
             rail = rail,

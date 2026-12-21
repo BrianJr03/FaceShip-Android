@@ -96,6 +96,11 @@ annotation class FsSingleScreenPreviews
 )
 annotation class FsBesideRailPreviews
 
+/** The single screen's rail on the Thor's top screen at its narrowest (320 x 468 dp), light and dark. */
+@Preview(name = "Light, rail", uiMode = Configuration.UI_MODE_NIGHT_NO, widthDp = 320, heightDp = 468, showBackground = true)
+@Preview(name = "Dark, rail", uiMode = Configuration.UI_MODE_NIGHT_YES, widthDp = 320, heightDp = 468, showBackground = true)
+annotation class FsRailPreviews
+
 /** The bottom screen's deck on the Thor (538 x 468 dp), light and dark. */
 @Preview(name = "Light, deck", uiMode = Configuration.UI_MODE_NIGHT_NO, widthDp = 538, heightDp = 468, showBackground = true)
 @Preview(name = "Dark, deck", uiMode = Configuration.UI_MODE_NIGHT_YES, widthDp = 538, heightDp = 468, showBackground = true)
