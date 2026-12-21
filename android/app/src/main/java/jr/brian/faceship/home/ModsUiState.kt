@@ -16,6 +16,9 @@ data class ModsUiState(
 ) {
     val canPlay: Boolean get() = !loading && gameFilesPresent
 
+    /** How many mods the next Play loads. */
+    val enabledCount: Int get() = mods.count { it.enabled }
+
     /** [selectedMod] if it is still in the list. */
     val selectedItem: ModItem? get() = selectedMod?.let { name -> mods.firstOrNull { it.name == name } }
 }

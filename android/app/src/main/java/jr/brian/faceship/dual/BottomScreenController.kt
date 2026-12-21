@@ -37,6 +37,10 @@ class BottomScreenController(
     private var started = false
     private var shown: Presentation? = null
 
+    /** True while the bottom screen is up (two screens and the activity started). */
+    val showing: Boolean
+        get() = shown != null
+
     fun start() {
         started = true
         displays.registerDisplayListener(this, main)

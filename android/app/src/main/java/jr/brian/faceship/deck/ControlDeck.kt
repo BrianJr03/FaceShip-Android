@@ -1,0 +1,173 @@
+package jr.brian.faceship.deck
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import jr.brian.faceship.R
+import jr.brian.faceship.dual.HomeSummary
+import jr.brian.faceship.dual.ModDetails
+import jr.brian.faceship.dual.TouchActionButton
+import jr.brian.faceship.home.ModItem
+import jr.brian.faceship.home.ModsIntent
+import jr.brian.faceship.home.ModsUiState
+import jr.brian.faceship.home.ModsViewModel
+import jr.brian.faceship.ui.components.EmptyState
+import jr.brian.faceship.ui.components.FsCard
+import jr.brian.faceship.ui.components.NebulaBackground
+import jr.brian.faceship.ui.theme.FsPreviews
+import jr.brian.faceship.ui.theme.FsTheme
+
+private const val IMPORT_WEIGHT = 0.6f
+
+/** The bottom screen's control deck wired to the shared [deck] and the home screen's [mods]. */
+@Composable
+fun ControlDeckRoute(deck: DeckViewModel, mods: ModsViewModel, modifier: Modifier = Modifier) {
+    val deckState by deck.state.collectAsStateWithLifecycle()
+    val modsState by mods.state.collectAsStateWithLifecycle()
+    ControlDeck(
+        tab = deckState.tab,
+        mods = modsState,
+        onSelectTab = { deck.onIntent(DeckIntent.Select(it)) },
+        onModsIntent = mods::onIntent,
+        modifier = modifier,
+    )
+}
+
+/**
+ * Touch only: the tabs across the top, the selected tab's panel, and Import and "Play (n mods)"
+ * fixed at the bottom end, the same on every tab.
+ */
+@Composable
+fun ControlDeck(
+    tab: DeckTab,
+    mods: ModsUiState,
+    onSelectTab: (DeckTab) -> Unit,
+    onModsIntent: (ModsIntent) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    NebulaBackground(modifier = modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(FsTheme.spacing.xl),
+            verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.lg),
+        ) {
+            DeckTabs(selected = tab, onSelect = onSelectTab, modifier = Modifier.fillMaxWidth())
+            DeckPanel(tab = tab, mods = mods, modifier = Modifier.weight(1f).fillMaxWidth())
+            DeckActions(mods = mods, onModsIntent = onModsIntent, modifier = Modifier.fillMaxWidth())
+        }
+    }
+}
+
+@Composable
+private fun DeckPanel(tab: DeckTab, mods: ModsUiState, modifier: Modifier = Modifier) {
+    when (tab) {
+        DeckTab.Loadout -> FsCard(modifier = modifier.fillMaxHeight()) {
+            val selected = mods.selectedItem
+            if (selected != null) ModDetails(selected) else HomeSummary(mods)
+        }
+        DeckTab.Discover -> DeckPlaceholder(
+            title = stringResource(R.string.deck_discover_title),
+            message = stringResource(R.string.deck_discover_message),
+            modifier = modifier,
+        )
+        DeckTab.Settings -> DeckPlaceholder(
+            title = stringResource(R.string.deck_settings_title),
+            message = stringResource(R.string.deck_settings_message),
+            modifier = modifier,
+        )
+    }
+}
+
+@Composable
+private fun DeckPlaceholder(title: String, message: String, modifier: Modifier = Modifier) {
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        EmptyState(
+            title = title,
+            message = message,
+            showMark = false,
+            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+        )
+    }
+}
+
+/** Import, then Play at the bottom end; Play keeps its place and size on every tab. */
+@Composable
+private fun DeckActions(mods: ModsUiState, onModsIntent: (ModsIntent) -> Unit, modifier: Modifier = Modifier) {
+    Row(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(FsTheme.spacing.lg)) {
+        TouchActionButton(
+            text = stringResource(if (mods.importing) R.string.mods_importing else R.string.mods_import),
+            onClick = { onModsIntent(ModsIntent.PickZip) },
+            enabled = !mods.importing,
+            modifier = Modifier.weight(IMPORT_WEIGHT),
+        )
+        TouchActionButton(
+            text = playLabel(mods.enabledCount),
+            onClick = { onModsIntent(ModsIntent.Play) },
+            enabled = mods.canPlay,
+            primary = true,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun playLabel(modsOn: Int): String =
+    if (modsOn <= 0) {
+        stringResource(R.string.deck_play_no_mods)
+    } else {
+        pluralStringResource(R.plurals.deck_play_mods, modsOn, modsOn)
+    }
+
+@Composable
+private fun previewMods(): ModsUiState {
+    val name = stringResource(R.string.preview_mod_name)
+    return ModsUiState(
+        loading = false,
+        mods = listOf(
+            ModItem(name, enabled = true, position = 1, xmls = listOf(stringResource(R.string.preview_mod_xml))),
+            ModItem(stringResource(R.string.preview_mod_name_2), enabled = true, position = 2),
+            ModItem(stringResource(R.string.preview_mod_name_3), enabled = false),
+        ),
+        selectedMod = name,
+    )
+}
+
+@FsPreviews
+@Composable
+private fun ControlDeckLoadoutPreview() {
+    FsTheme {
+        ControlDeck(tab = DeckTab.Loadout, mods = previewMods(), onSelectTab = {}, onModsIntent = {})
+    }
+}
+
+@FsPreviews
+@Composable
+private fun ControlDeckDiscoverPreview() {
+    FsTheme {
+        ControlDeck(
+            tab = DeckTab.Discover,
+            mods = ModsUiState(loading = false, importing = true),
+            onSelectTab = {},
+            onModsIntent = {},
+        )
+    }
+}

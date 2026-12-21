@@ -24,6 +24,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -62,21 +63,19 @@ private const val KEY_IMPORT = "import"
 private const val KEY_BROWSE = "browse"
 
 /**
- * The home screen wired to [viewModel] and [safeMode]: reloads and looks for a crash on every
- * resume, such as back from the game. Every Play goes through [safeMode], which records the launch.
+ * The home screen's effects, for the activity's top level so they run whichever tab shows: reloads
+ * and looks for a crash on every resume (such as back from the game) and whenever [refreshKey]
+ * changes, opens the file picker, and sends every Play through [safeMode], which records the launch.
  */
 @Composable
-fun HomeRoute(
+fun HomeEffects(
     viewModel: ModsViewModel,
     safeMode: SafeModeViewModel,
     onPlay: (noMods: Boolean) -> Unit,
-    modifier: Modifier = Modifier,
-    onBrowse: () -> Unit = {},
+    refreshKey: Any? = null,
 ) {
-    val state by viewModel.state.collectAsStateWithLifecycle()
-    val safeModeState by safeMode.state.collectAsStateWithLifecycle()
     val currentOnPlay by rememberUpdatedState(onPlay)
-    LifecycleResumeEffect(viewModel) {
+    LifecycleResumeEffect(viewModel, refreshKey) {
         viewModel.onIntent(ModsIntent.Refresh)
         safeMode.onIntent(SafeModeIntent.Check)
         onPauseOrDispose { }
@@ -100,10 +99,22 @@ fun HomeRoute(
             }
         }
     }
+}
+
+/** The home screen wired to [viewModel] and [safeMode]; [HomeEffects] must be composed too. */
+@Composable
+fun HomeRoute(
+    viewModel: ModsViewModel,
+    safeMode: SafeModeViewModel,
+    modifier: Modifier = Modifier,
+    onBrowse: () -> Unit = {},
+) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val safeModeState by safeMode.state.collectAsStateWithLifecycle()
     HomeScreen(
         state = state,
         onIntent = viewModel::onIntent,
-        onImport = { picker.launch(ZIP_TYPES) },
+        onImport = { viewModel.onIntent(ModsIntent.PickZip) },
         modifier = modifier,
         safeMode = safeModeState,
         onSafeModeIntent = safeMode::onIntent,
@@ -187,7 +198,11 @@ fun HomeScreen(
 @Composable
 private fun HomeFocusEffects(state: ModsUiState, primary: FocusRequester, listState: LazyListState) {
     val reducedMotion = FsTheme.motion.reduced
-    LaunchedEffect(state.gameFilesPresent) { primary.requestFocus() }
+    LaunchedEffect(state.gameFilesPresent) {
+        // Play is a list item, composed at the first layout after this effect starts.
+        withFrameNanos { }
+        runCatching { primary.requestFocus() }
+    }
     var messageShown by remember { mutableStateOf(false) }
     LaunchedEffect(state.message) {
         when {

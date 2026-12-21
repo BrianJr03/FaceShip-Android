@@ -8,40 +8,61 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil3.compose.setSingletonImageLoaderFactory
 import dagger.hilt.android.AndroidEntryPoint
-import jr.brian.faceship.browse.BrowseActivity
+import jr.brian.faceship.browse.BrowseRoute
+import jr.brian.faceship.browse.BrowseViewModel
+import jr.brian.faceship.browse.GbImages
+import jr.brian.faceship.browse.ModDetailsViewModel
+import jr.brian.faceship.deck.ControlDeckRoute
+import jr.brian.faceship.deck.DeckIntent
+import jr.brian.faceship.deck.DeckKeyCallback
+import jr.brian.faceship.deck.DeckKey
+import jr.brian.faceship.deck.DeckKeys
+import jr.brian.faceship.deck.DeckTab
+import jr.brian.faceship.deck.DeckViewModel
+import jr.brian.faceship.deck.TopShowcase
 import jr.brian.faceship.dual.BottomScreenController
 import jr.brian.faceship.dual.BottomScreenPresentation
-import jr.brian.faceship.dual.BottomScreenRoute
+import jr.brian.faceship.home.HomeEffects
 import jr.brian.faceship.home.HomeRoute
+import jr.brian.faceship.home.ModsIntent
 import jr.brian.faceship.home.ModsViewModel
 import jr.brian.faceship.safemode.SafeModeViewModel
 import jr.brian.faceship.ui.focus.ActivationFallback
 import jr.brian.faceship.ui.focus.LocalActivationFallback
 import jr.brian.faceship.ui.theme.FsTheme
 
-/** The launcher. Lives in the main process and never loads the game's libraries. */
+/**
+ * The launcher. Lives in the main process and never loads the game's libraries. With two screens
+ * the bottom one is the control deck and this activity's window is the showcase that follows its
+ * tab; L1/R1 switch the tab and Start plays from anywhere on the top screen. One screen: the
+ * Loadout, with Discover opened from its Browse row.
+ */
 @AndroidEntryPoint
 class HomeActivity : ComponentActivity() {
 
     private val mods: ModsViewModel by viewModels()
     private val safeMode: SafeModeViewModel by viewModels()
+    private val deck: DeckViewModel by viewModels()
+
+    // Only made once Discover first shows: Browse loads GameBanana's list as it starts.
+    private val browse: BrowseViewModel by viewModels()
+    private val details: ModDetailsViewModel by viewModels()
     private val activationFallback = ActivationFallback()
+    private lateinit var bottomScreen: BottomScreenController
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
+            setSingletonImageLoaderFactory(GbImages::imageLoader)
             CompositionLocalProvider(LocalActivationFallback provides activationFallback) {
-                FsTheme {
-                    HomeRoute(
-                        viewModel = mods,
-                        safeMode = safeMode,
-                        onPlay = ::startGame,
-                        onBrowse = ::openBrowse,
-                    )
-                }
+                FsTheme { Showcase() }
             }
         }
         // Runs after the views and this activity passed on a key.
@@ -52,13 +73,14 @@ class HomeActivity : ComponentActivity() {
                 }
             }
         }
-        lifecycle.addObserver(
-            BottomScreenController(this) { display ->
-                BottomScreenPresentation(this, display) {
-                    FsTheme { BottomScreenRoute(viewModel = mods, onBrowse = ::openBrowse) }
-                }
-            },
-        )
+        bottomScreen = BottomScreenController(this) { display ->
+            BottomScreenPresentation(this, display) {
+                FsTheme { ControlDeckRoute(deck = deck, mods = mods) }
+            }
+        }
+        lifecycle.addObserver(bottomScreen)
+        // Ahead of the views, so a text field or list never swallows the deck's buttons.
+        window.callback = DeckKeyCallback(window.callback, ::onDeckKey)
         if (savedInstanceState == null && BuildConfig.DEV_EXTRAS &&
             intent.getBooleanExtra(EXTRA_AUTOSTART, false)
         ) {
@@ -66,9 +88,38 @@ class HomeActivity : ComponentActivity() {
         }
     }
 
-    /** From this activity, so GameBanana opens on the top screen even after a bottom screen tap. */
-    private fun openBrowse() {
-        startActivity(Intent(this, BrowseActivity::class.java))
+    /** True when [event] was a deck button (L1, R1, Start), handled on its first down. */
+    private fun onDeckKey(event: KeyEvent): Boolean {
+        val key = DeckKeys.of(event.keyCode) ?: return false
+        // Tabs only switch while the deck shows them; one screen keeps the Loadout until T24's rail.
+        if (key != DeckKey.Play && !bottomScreen.showing) return false
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+            when (key) {
+                DeckKey.PreviousTab -> deck.onIntent(DeckIntent.Previous)
+                DeckKey.NextTab -> deck.onIntent(DeckIntent.Next)
+                DeckKey.Play -> mods.onIntent(ModsIntent.Play)
+            }
+        }
+        return true
+    }
+
+    @Composable
+    private fun Showcase() {
+        val deckState by deck.state.collectAsStateWithLifecycle()
+        val toLoadout = { deck.onIntent(DeckIntent.Select(DeckTab.Loadout)) }
+        HomeEffects(viewModel = mods, safeMode = safeMode, onPlay = ::startGame, refreshKey = deckState.tab)
+        TopShowcase(
+            tab = deckState.tab,
+            onBackToLoadout = toLoadout,
+            loadout = {
+                HomeRoute(
+                    viewModel = mods,
+                    safeMode = safeMode,
+                    onBrowse = { deck.onIntent(DeckIntent.Select(DeckTab.Discover)) },
+                )
+            },
+            discover = { BrowseRoute(browse = browse, details = details, onExit = toLoadout) },
+        )
     }
 
     /** With [noMods], this run only skips the mods (safe mode after a crash). */

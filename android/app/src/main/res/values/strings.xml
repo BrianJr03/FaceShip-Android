@@ -46,7 +46,7 @@
     <string name="bottom_mod_xmls">Riivolution files</string>
     <string name="bottom_mod_no_xmls">No Riivolution XML files found</string>
     <string name="bottom_summary_title">Your mods</string>
-    <string name="bottom_summary_none_installed">No mods yet. Import one on the top screen.</string>
+    <string name="bottom_summary_none_installed">No mods yet. Import one, or find one in Discover.</string>
     <plurals name="bottom_summary_all_on">
         <item quantity="one">Your mod is on</item>
         <item quantity="other">All %1$d mods are on</item>
