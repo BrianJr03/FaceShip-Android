@@ -518,7 +518,7 @@ private fun DiscoverDeckBlockedPreview() {
             author = stringResource(R.string.preview_gb_author),
             category = stringResource(R.string.preview_gb_category),
         )
-        val file = previewFile(2, stringResource(R.string.preview_gb_file_rar), GbArchiveFormat.RAR, GbFileBlocker.RAR)
+        val file = previewFile(2, stringResource(R.string.preview_gb_file_archived), GbArchiveFormat.ZIP, GbFileBlocker.ARCHIVED)
         DiscoverDeck(
             browse = BrowseUiState(
                 sort = GbSort.Newest,
@@ -685,7 +685,7 @@ private fun DiscoverDeckOnRailBlockedPreview() {
             author = stringResource(R.string.preview_gb_author),
             category = stringResource(R.string.preview_gb_category),
         )
-        val file = previewFile(2, stringResource(R.string.preview_gb_file_rar), GbArchiveFormat.RAR, GbFileBlocker.RAR)
+        val file = previewFile(2, stringResource(R.string.preview_gb_file_archived), GbArchiveFormat.ZIP, GbFileBlocker.ARCHIVED)
         RailDiscoverPreview(details = ModDetailsUiState(focused = mod, focusedDetails = previewDetails(mod, file)))
     }
 }

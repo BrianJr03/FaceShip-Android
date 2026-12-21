@@ -40,7 +40,8 @@ class GameBananaJsonTest {
         assertEquals(GbArchiveFormat.ZIP, zip.format)
         assertEquals(100L, zip.sizeBytes)
         assertFalse(rar.installable)
-        assertEquals(GbFileBlocker.RAR, rar.blocker)
+        // An old blocker key the app no longer knows reads as no reason, still not installable.
+        assertNull(rar.blocker)
         assertEquals(GbArchiveFormat.RAR, rar.format)
     }
 

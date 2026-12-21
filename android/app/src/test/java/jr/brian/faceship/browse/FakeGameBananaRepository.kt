@@ -132,7 +132,7 @@ class FakeGameBananaRepository(
             updatedEpochSeconds = 0,
             screenshots = emptyList(),
             files = listOf(
-                file(RAR_ID, GbArchiveFormat.RAR, GbFileBlocker.RAR),
+                file(RAR_ID, GbArchiveFormat.RAR, GbFileBlocker.ARCHIVED),
                 file(ZIP_ID, GbArchiveFormat.ZIP, null),
             ),
             elsewhere = emptyList(),

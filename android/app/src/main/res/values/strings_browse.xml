@@ -50,7 +50,6 @@
     <string name="blocker_archived">GameBanana archived this file, so it can\'t be downloaded.</string>
     <string name="blocker_not_clean">GameBanana\'s virus scan didn\'t mark this file clean, so it won\'t be installed.</string>
     <string name="blocker_no_md5">GameBanana gives no checksum for this file, so the download can\'t be checked.</string>
-    <string name="blocker_rar">This file is a .rar, which can\'t be installed on Android. Look for a .zip or .7z of the mod, or unpack it on a computer.</string>
     <string name="blocker_not_archive">This file isn\'t an archive; only .zip, .7z and .rar mods install on Android.</string>
     <string name="blocker_unknown">This file can\'t be installed on Android.</string>
 </resources>

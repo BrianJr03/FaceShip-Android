@@ -274,9 +274,9 @@ private fun ModDetailsScreenPreview() {
                         zip,
                         previewFile(
                             2,
-                            stringResource(R.string.preview_gb_file_rar),
-                            GbArchiveFormat.RAR,
-                            GbFileBlocker.RAR,
+                            stringResource(R.string.preview_gb_file_archived),
+                            GbArchiveFormat.ZIP,
+                            GbFileBlocker.ARCHIVED,
                         ),
                     ),
                     elsewhere = emptyList(),
