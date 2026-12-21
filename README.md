@@ -93,6 +93,12 @@ An APK built this way holds parts made from your disc (the game library and, aft
 `make-icon.sh`, the icon), so keep it on your own devices. `-Pfaceship.shared=true` marks a build
 meant for others: it leaves out the icon and stops if the game library is in the build.
 
+**Releases.** The APK on the [Releases](https://github.com/BrianJr03/FaceShip-Android/releases)
+page has no game in it: it is the front end only, built by `.github/workflows/build-release.yml`
+with `-Pfaceship.shared=true`, which never builds the game or the icon and fails if either ends
+up in the APK. Each APK comes with a `.sha256` file to check the download. Play needs the game
+built from your own disc.
+
 The mods bridge unpacks rar mods with [libarchive](https://www.libarchive.org/) (BSD-2-Clause,
 GPL-compatible, unlike UnRAR's license): `android/build-libarchive.sh` downloads a pinned release,
 checks its SHA-256 and builds it as a static library with none of its optional dependencies. Its

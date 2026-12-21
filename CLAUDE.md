@@ -29,9 +29,18 @@ Fork of tangerineturtle1/FaceShip (GPL-3.0-or-later): a Rust static recompilatio
 
 ## Release
 
-- No releases yet. APKs are built locally and installed with adb; nothing is published.
-- Local APKs carry game-derived parts: `libmain.so` (from `game/code`) and, after `make-icon.sh`, the launcher icon (`app/icon-from-game`). Any APK meant to leave this machine is built with `./gradlew assembleRelease -Pfaceship.shared=true`, which leaves out the icon and fails while `libmain.so` is in `jniLibs`.
+- Ships from: `android`, directly. Steps and checklist in `.claude/release.md`.
+- Cut: push the release commit to `android`, then `gh workflow run build-release.yml --ref android -f create_release=true -f release_tag=v<version> -f release_name="FaceShip Android <version>"`. The workflow (`.github/workflows/build-release.yml`, manual only) builds the APK with `-Pfaceship.shared=true`, signs it with the repo secrets, fails if the APK holds `lib/*/libmain.so` or the game icon, and attaches `faceship-<version>.apk` plus its `.sha256`. `-f include_turnip=true` also attaches `turnip-<mesa version>-adrenotools.zip`. The release body is `RELEASE_NOTES.md`.
+- Version: `versionName` / `versionCode` in `android/app/build.gradle.kts`; commit `chore: release <version>`.
+- Build check: `cd android && ./gradlew :app:compileReleaseKotlin :app:testDebugUnitTest lint`.
+- Hotfix: workflow upload mode (`create_release=false`, `release_tag=v<version>`); it replaces the same-named assets.
+- Install: app id `jr.brian.faceship`, Thor serial `114202`. Local release signing from `android/keystore.properties` (gitignored, see `android/keystore.properties.example`); without it local release builds are debug-signed.
+- Never put `libmain.so` (from `game/code`) or anything from `make-icon.sh` in a shared build. Local APKs carry both; any APK meant to leave this machine is built with `-Pfaceship.shared=true`, which leaves out the icon, turns off the adb development extras (`DEV_EXTRAS`) and fails while `libmain.so` is in `jniLibs`. CI never runs `build-game.sh` or `make-icon.sh`.
 
 ## Release notes
 
-- None yet. When releases start, add the file and format here.
+- Two files, both kept:
+  - `CHANGELOG.md`: Keep a Changelog (`## [Unreleased]`, `### Added` / `### Changed` / `### Fixed`). Every user-facing commit adds its entry under `## [Unreleased]` in the same commit.
+  - `RELEASE_NOTES.md`: the current release only (`FaceShip Android <version>` then plain bullets). The workflow uses it as the GitHub release body. Rewritten at release time from that version's changelog section.
+- Version: `versionName` in `android/app/build.gradle.kts`; at release, `## [Unreleased]` becomes `## [<version>] - <date>`.
+- No em dashes. Say plainly that the APK has nothing from the game in it.

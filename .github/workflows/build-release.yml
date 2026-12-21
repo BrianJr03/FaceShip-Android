@@ -1,0 +1,225 @@
+# Signed release APK of the Android front end, without the game: no libmain.so (built from the
+# player's disc) and no icon drawn from the game files (CLAUDE.md hard rules). Never runs
+# android/build-game.sh or android/make-icon.sh.
+name: Build Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      create_release:
+        description: 'Create a new GitHub release?'
+        required: true
+        type: boolean
+        default: true
+      release_tag:
+        description: 'Release tag (e.g., v0.1.0): new release, or existing release to attach to'
+        required: true
+        type: string
+      release_name:
+        description: 'Release name (only used if creating a new release)'
+        required: false
+        type: string
+        default: ''
+      prerelease:
+        description: 'Mark as pre-release?'
+        required: false
+        type: boolean
+        default: false
+      include_turnip:
+        description: 'Also build Mesa Turnip from source and attach it as an AdrenoTools package?'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+env:
+  NDK_VERSION: '29.0.14206865'
+  CARGO_NDK_VERSION: '4.1.2'
+
+jobs:
+  build-release:
+    name: Build Signed Release APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install the Android NDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" >/dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache Rust builds
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: android/front
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --version "$CARGO_NDK_VERSION" --locked
+
+      - name: Grant execute permission for the scripts
+        run: chmod +x android/gradlew android/fetch-sdl.sh android/build-front.sh android/build-libarchive.sh android/build-adrenotools.sh
+
+      - name: Fetch SDL
+        run: android/fetch-sdl.sh
+
+      - name: Build the mods bridge (with libarchive)
+        run: android/build-front.sh
+
+      - name: Build libadrenotools
+        run: android/build-adrenotools.sh
+
+      - name: Extract version info
+        id: version
+        run: |
+          VERSION_NAME=$(grep 'versionName' android/app/build.gradle.kts | head -1 | sed 's/.*"\(.*\)".*/\1/')
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "Extracted version: ${VERSION_NAME}"
+
+      - name: Decode keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/keystore.jks"
+
+      - name: Build signed release APK
+        working-directory: android
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          ./gradlew :app:assembleRelease \
+            -Pfaceship.shared=true \
+            -Pandroid.injected.signing.store.file="$RUNNER_TEMP/keystore.jks" \
+            -Pandroid.injected.signing.store.password="$KEYSTORE_PASSWORD" \
+            -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
+            -Pandroid.injected.signing.key.password="$KEY_PASSWORD" \
+            --stacktrace
+
+      - name: Check the APK holds nothing from the game
+        run: |
+          APK=android/app/build/outputs/apk/release/app-release.apk
+          unzip -l "$APK" | awk 'NR > 3 { print $4 }' > "$RUNNER_TEMP/apk-files.txt"
+          # libmain.so is the game (game/code); the mipmap icon and ship_hero come from make-icon.sh.
+          if grep -E '^lib/[^/]+/libmain\.so$|^res/mipmap-[^/]+/ic_launcher|ship_hero' "$RUNNER_TEMP/apk-files.txt"; then
+            echo "::error::The APK holds files made from the game (listed above)"
+            exit 1
+          fi
+          echo "No game files in the APK. Native libraries:"
+          grep '^lib/' "$RUNNER_TEMP/apk-files.txt"
+
+      - name: Verify the signature
+        run: |
+          APKSIGNER=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner
+          APK=android/app/build/outputs/apk/release/app-release.apk
+          "$APKSIGNER" verify --print-certs "$APK" | tee "$RUNNER_TEMP/certs.txt"
+          if grep -q 'CN=Android Debug' "$RUNNER_TEMP/certs.txt"; then
+            echo "::error::The APK is debug-signed"
+            exit 1
+          fi
+
+      - name: Rename APK and write its checksum
+        id: rename
+        run: |
+          VERSION_NAME="${{ steps.version.outputs.version_name }}"
+          APK_NAME="faceship-${VERSION_NAME}.apk"
+          cd android/app/build/outputs/apk/release
+          mv app-release.apk "${APK_NAME}"
+          sha256sum "${APK_NAME}" > "${APK_NAME}.sha256"
+          cat "${APK_NAME}.sha256"
+          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Create release and upload APK
+        if: inputs.create_release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag }}
+          target_commitish: ${{ github.sha }}
+          name: ${{ inputs.release_name || inputs.release_tag }}
+          prerelease: ${{ inputs.prerelease }}
+          body_path: RELEASE_NOTES.md
+          files: |
+            android/app/build/outputs/apk/release/${{ steps.rename.outputs.apk_name }}
+            android/app/build/outputs/apk/release/${{ steps.rename.outputs.apk_name }}.sha256
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Upload APK to existing release
+        if: ${{ !inputs.create_release }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag }}
+          files: |
+            android/app/build/outputs/apk/release/${{ steps.rename.outputs.apk_name }}
+            android/app/build/outputs/apk/release/${{ steps.rename.outputs.apk_name }}.sha256
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Cleanup keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/keystore.jks"
+
+  turnip:
+    name: Build Mesa Turnip (AdrenoTools package)
+    needs: build-release
+    if: inputs.include_turnip
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install the Android NDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" >/dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+
+      - name: Install Mesa's build tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q glslang-tools bison flex python3-venv
+
+      - name: Build Turnip
+        run: |
+          chmod +x android/build-turnip.sh
+          android/build-turnip.sh
+
+      - name: Package for AdrenoTools
+        id: package
+        run: |
+          VERSION=$(cat android/turnip/mesa/VERSION)
+          ZIP="turnip-${VERSION}-adrenotools.zip"
+          cp android/turnip/mesa/docs/license.rst android/turnip/out/MESA-LICENSE.rst
+          (cd android/turnip/out && zip -q "../${ZIP}" meta.json vulkan.turnip.so MESA-LICENSE.rst)
+          (cd android/turnip && sha256sum "${ZIP}" > "${ZIP}.sha256" && cat "${ZIP}.sha256")
+          echo "zip=${ZIP}" >> "$GITHUB_OUTPUT"
+
+      - name: Attach to the release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag }}
+          files: |
+            android/turnip/${{ steps.package.outputs.zip }}
+            android/turnip/${{ steps.package.outputs.zip }}.sha256
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

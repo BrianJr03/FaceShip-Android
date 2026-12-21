@@ -39,7 +39,8 @@ texture-dump/
 /android/libarchive
 /android/app/icon-from-game
 CLAUDE.local.md
-/.claude/
+/.claude/*
+!/.claude/release.md
 /android/.kotlin/
 # Art drawn from the player's game files at runtime or by tools: never committed.
 **/theme-art/
@@ -55,3 +56,8 @@ motion-*.png
 eye-*.png
 room-*.png
 prompts-*x.png
+# Release signing: the keystore, its password and the local properties that point at them.
+/android/keystore.properties
+*.jks
+*.keystore
+*.password

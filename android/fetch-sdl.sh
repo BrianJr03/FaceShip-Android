@@ -9,7 +9,15 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 curl --proto '=https' --tlsv1.2 -fsSL -o "$WORK/sdl.zip" \
   "https://github.com/libsdl-org/SDL/releases/download/release-$VERSION/SDL3-devel-$VERSION-android.zip"
-echo "$SHA256  $WORK/sdl.zip" | shasum -a 256 -c - >/dev/null
+if command -v sha256sum >/dev/null 2>&1; then
+  GOT=$(sha256sum "$WORK/sdl.zip" | cut -d' ' -f1)
+else
+  GOT=$(shasum -a 256 "$WORK/sdl.zip" | cut -d' ' -f1)
+fi
+if [ "$GOT" != "$SHA256" ]; then
+  echo "SDL3-devel-$VERSION-android.zip has SHA-256 $GOT, expected $SHA256" >&2
+  exit 1
+fi
 unzip -q "$WORK/sdl.zip" "SDL3-$VERSION.aar" -d "$WORK"
 unzip -q -o "$WORK/SDL3-$VERSION.aar" classes.jar 'prefab/modules/SDL3-shared/libs/android.arm64-v8a/libSDL3.so' -d "$WORK/aar"
 mkdir -p "$HERE/app/libs" "$HERE/app/src/main/jniLibs/arm64-v8a"
