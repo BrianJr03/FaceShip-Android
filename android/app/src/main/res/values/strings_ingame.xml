@@ -1,12 +1,28 @@
 <resources>
-    <string name="ingame_mods_title">Mods this run</string>
+    <string name="ingame_run_title">This run</string>
     <string name="ingame_mods_none">No mods</string>
     <string name="ingame_mods_unknown">Couldn\'t read which mods are on</string>
-    <string name="ingame_mod_entry">%1$d. %2$s</string>
+    <string name="ingame_time_played">Played %1$s</string>
+    <string name="ingame_time_minutes">%1$02d:%2$02d</string>
+    <string name="ingame_time_hours">%1$d:%2$02d:%3$02d</string>
     <string name="ingame_quit">Quit to mods</string>
     <string name="ingame_quitting">Quitting…</string>
     <string name="ingame_quit_confirm_title">Quit to mods?</string>
     <string name="ingame_quit_confirm_message">Unsaved progress is lost.</string>
     <string name="ingame_quit_confirm_yes">Quit</string>
     <string name="ingame_quit_confirm_no">Keep playing</string>
+    <string name="ingame_report">Report a problem</string>
+    <string name="ingame_report_title">What went wrong?</string>
+    <string name="ingame_report_message">The report is saved on this device with the last lines of the game\'s log. Nothing is sent.</string>
+    <string name="ingame_report_save">Save report</string>
+    <string name="ingame_report_saving">Saving…</string>
+    <string name="ingame_report_cancel">Cancel</string>
+    <string name="ingame_report_saved">Report saved as %1$s</string>
+    <string name="ingame_report_failed">Couldn\'t save the report</string>
+    <string name="ingame_problem_graphics">Something looks wrong</string>
+    <string name="ingame_problem_sound">Sound is off</string>
+    <string name="ingame_problem_slow">Slow or stuttering</string>
+    <string name="ingame_problem_controls">Controls act up</string>
+    <string name="ingame_problem_mod">A mod isn\'t working</string>
+    <string name="ingame_problem_other">Something else</string>
 </resources>

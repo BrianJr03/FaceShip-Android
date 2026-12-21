@@ -1,8 +1,6 @@
 package jr.brian.faceship.ingame
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ActiveModsTest {
@@ -48,21 +46,5 @@ class ActiveModsTest {
     @Test
     fun `an unreadable enabled list is unknown`() {
         assertEquals(ActiveMods.Unknown, ActiveMods.resolve(false, Result.failure(Exception()), installed))
-    }
-
-    @Test
-    fun `quit asks first and cancel keeps playing`() {
-        val asking = InGameUiState().reduce(InGameIntent.RequestQuit)
-        assertTrue(asking.confirmingQuit)
-        val canceled = asking.reduce(InGameIntent.CancelQuit)
-        assertFalse(canceled.confirmingQuit || canceled.quitting)
-    }
-
-    @Test
-    fun `confirming quits once`() {
-        val quitting = InGameUiState().reduce(InGameIntent.RequestQuit).reduce(InGameIntent.ConfirmQuit)
-        assertTrue(quitting.quitting)
-        assertFalse(quitting.confirmingQuit)
-        assertFalse(quitting.reduce(InGameIntent.RequestQuit).confirmingQuit)
     }
 }

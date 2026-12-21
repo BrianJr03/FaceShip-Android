@@ -36,23 +36,3 @@ sealed interface ActiveMods {
             name.isNotBlank() && name != "." && name != ".." && '/' !in name && '\\' !in name
     }
 }
-
-/** The bottom screen while the game runs. */
-data class InGameUiState(
-    val mods: ActiveMods = ActiveMods.Loading,
-    val confirmingQuit: Boolean = false,
-    val quitting: Boolean = false,
-)
-
-sealed interface InGameIntent {
-    data object RequestQuit : InGameIntent
-    data object ConfirmQuit : InGameIntent
-    data object CancelQuit : InGameIntent
-}
-
-/** The next state for [intent]; whether to quit now is [InGameUiState.quitting] turning on. */
-fun InGameUiState.reduce(intent: InGameIntent): InGameUiState = when (intent) {
-    InGameIntent.RequestQuit -> if (quitting) this else copy(confirmingQuit = true)
-    InGameIntent.CancelQuit -> copy(confirmingQuit = false)
-    InGameIntent.ConfirmQuit -> copy(confirmingQuit = false, quitting = true)
-}
