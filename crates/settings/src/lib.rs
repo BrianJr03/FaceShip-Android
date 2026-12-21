@@ -855,21 +855,23 @@ impl DisplaySettings {
 pub enum FramerateCap {
     /// The default on Windows and on a Mac (see [`FramerateCap::default`]).
     Uncapped,
-    /// Cap at the monitor's refresh rate. The default on Linux: pictures past the screen's rate
-    /// are never seen, and drawing them kept a handheld's graphics card (Radeon 890M, FSR from
-    /// 961x541 to 1080p at 120 Hz) busy all the time, its clock held down by its power limit,
-    /// for 320 pictures a second of which 120 showed; capped, half as busy and as smooth.
+    /// Cap at the monitor's refresh rate. The default on Linux and Android: pictures past the
+    /// screen's rate are never seen, and drawing them kept a handheld's graphics card (Radeon
+    /// 890M, FSR from 961x541 to 1080p at 120 Hz) busy all the time, its clock held down by its
+    /// power limit, for 320 pictures a second of which 120 showed; capped, half as busy and as
+    /// smooth. On an AYN Thor at 60 Hz, capped against uncapped: the same 59.5 pictures a
+    /// second, steadier (2.08 against 2.53 ms between them), the GPU's p95 12.6 against 14.5 ms.
     Monitor,
     /// Cap at `framerate_custom`.
     Custom,
 }
 
 impl Default for FramerateCap {
-    /// The monitor's refresh rate on Linux, where it was measured (see [`FramerateCap::Monitor`]);
-    /// uncapped elsewhere, as it has been since the first release: there the cap is the player's
-    /// to set, and nothing measured asks for another default.
+    /// The monitor's refresh rate on Linux and Android, where it was measured (see
+    /// [`FramerateCap::Monitor`]); uncapped elsewhere, as it has been since the first release:
+    /// there the cap is the player's to set, and nothing measured asks for another default.
     fn default() -> Self {
-        if cfg!(target_os = "linux") { Self::Monitor } else { Self::Uncapped }
+        if cfg!(any(target_os = "linux", target_os = "android")) { Self::Monitor } else { Self::Uncapped }
     }
 }
 
@@ -2939,7 +2941,8 @@ mod tests {
     #[test]
     fn defaults_match_the_plan() {
         let s = Settings::default();
-        assert_eq!(s.graphics.framerate_cap, if cfg!(target_os = "linux") { FramerateCap::Monitor } else { FramerateCap::Uncapped });
+        let monitor = cfg!(any(target_os = "linux", target_os = "android"));
+        assert_eq!(s.graphics.framerate_cap, if monitor { FramerateCap::Monitor } else { FramerateCap::Uncapped });
         assert!(s.graphics.frame_interpolation);
         assert!(s.graphics.hd_textures, "the HD texture pack is on by default");
         assert!(!s.graphics.texture_pack && s.graphics.texture_pack_folder.is_none(), "no pack of the player's own until they choose one");
@@ -3316,7 +3319,7 @@ mod tests {
         for needle in [
             "aspect_ratio = \"auto\"",
             "hud = \"centered_16_9\"",
-            if cfg!(target_os = "linux") { "framerate_cap = \"monitor\"" } else { "framerate_cap = \"uncapped\"" },
+            if cfg!(any(target_os = "linux", target_os = "android")) { "framerate_cap = \"monitor\"" } else { "framerate_cap = \"uncapped\"" },
             "performance_overlay = \"off\"",
             "window_mode = \"borderless\"",
         ] {

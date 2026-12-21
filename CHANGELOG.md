@@ -7,6 +7,9 @@ All notable changes to FaceShip Android (the Android app in `android/`) are list
 ### Added
 - Crash reports now name the file a crash happened in on Android (the game library, the GPU driver or another library) and how far into it, so a driver crash can be told from a game one.
 
+### Changed
+- The game's frame cap now follows the screen's refresh rate by default (Monitor refresh) instead of drawing as fast as it can: the same frame rate, steadier, with less work for the GPU. This is for new settings: once settings have been saved (changing any game setting or turning a mod on or off saves them), the frame cap stays as it was until you change it in the game's settings menu.
+
 ### Fixed
 - Saves, settings and game.log copied into the app's folder over USB or adb (restoring a backup, say) stayed read-only to the app, and game.log silently stopped updating. The game now takes these files over as its own (same contents) before it starts, and says when a file it needs can't be written (in game.log, or in the system log when game.log itself can't be opened).
 
