@@ -4,6 +4,8 @@ All notable changes to FaceShip Android (the Android app in `android/`) are list
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-21
+
 ### Added
 - Back now opens the pause screen in game, and Back again (or B) goes back to the game; on a question like Quit to mods, Back closes the question first. This works with a phone's gesture or navigation bar and the AYN Thor's Back key, from either of the Thor's screens. Select and the other gamepad buttons still go to the game.
 - Pause button in Settings > In game: hide the pause button over the game if you'd rather pause with Back. The first time you play with it hidden, a short "Back pauses" note shows in its corner.
