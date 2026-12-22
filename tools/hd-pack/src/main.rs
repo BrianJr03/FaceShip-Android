@@ -1,5 +1,5 @@
 //! `sb4-hd-pack`: builds the HD texture pack from the game's own textures.
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod audit;
 mod clean;
@@ -23,6 +23,7 @@ mod weights;
 // libraries (rust-lld, the default for Rust on Linux now) then fail on it.
 #[cfg(target_os = "linux")]
 #[link(name = "stdc++")]
+#[allow(unsafe_code)] // An empty block: it only names the library to link.
 unsafe extern "C" {}
 
 use burn::tensor::{Device, DeviceKind, Tensor, TensorData};
