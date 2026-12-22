@@ -37,6 +37,7 @@ mod trace;
 mod stats;
 #[cfg(windows)]
 mod titlebar;
+mod touch_controls;
 pub mod kits;
 pub mod upscale;
 #[cfg(not(target_os = "macos"))]

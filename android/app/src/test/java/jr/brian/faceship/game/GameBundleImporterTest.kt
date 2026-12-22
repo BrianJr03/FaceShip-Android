@@ -3,7 +3,6 @@ package jr.brian.faceship.game
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
-import java.security.MessageDigest
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -127,7 +126,8 @@ class GameBundleImporterTest {
         val last = progress.last { it.phase == BundlePhase.Unpacking }
         assertEquals(imported.files, last.files)
         assertEquals(last.totalBytes, last.bytes)
-        assertEquals(BundlePhase.Finishing, progress.last().phase)
+        // Put in place, and then the old game's files go.
+        assertEquals(listOf(BundlePhase.Finishing, BundlePhase.CleaningUp), progress.takeLast(2).map { it.phase })
     }
 
     @Test
@@ -367,8 +367,5 @@ class GameBundleImporterTest {
 
     private companion object {
         const val LIB_PATH = "lib/arm64-v8a/libmain.so"
-
-        fun sha256(bytes: ByteArray): String =
-            MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
     }
 }

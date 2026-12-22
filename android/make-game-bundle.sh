@@ -15,7 +15,7 @@
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd -P)
 ROOT=$(dirname "$HERE")
-APP_ID=jr.brian.faceship
+APP_ID=io.github.tangerineturtle1.faceship
 
 die() {
   echo "make-game-bundle: $*" >&2
@@ -52,8 +52,8 @@ case "$OUT/" in
     die "--out $OUT is inside the checkout; the bundle holds the game, so it goes outside it" ;;
 esac
 
-VERSION=$(sed -n 's/^ *versionName *= *"\([^"]*\)".*/\1/p' "$HERE/app/build.gradle.kts" | head -1)
-[ -n "$VERSION" ] || die "no versionName in android/app/build.gradle.kts"
+VERSION=$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' "$ROOT/Cargo.toml" | head -1)
+[ -n "$VERSION" ] || die "no version in Cargo.toml"
 
 SB4="$ROOT/target/release/sb4"
 # (Always: one from before the checkout was updated would recompile the game for the old crates.
@@ -98,6 +98,6 @@ fi
 echo
 echo "Done: $BUNDLE"
 echo "It is made from your disc: keep it on your own devices."
-echo "Put it on the phone, then import it in FaceShip's setup checklist:"
+echo "Copy it to the device and choose it in the app (Game Files, Import Game Bundle), or, with the"
+echo "device connected and the app started once, put it in the app's folder and choose the same:"
 echo "  adb push \"$BUNDLE\" /sdcard/Android/data/$APP_ID/files/import/"
-echo "or copy it to the phone's Download folder (USB or cloud) and pick it there."

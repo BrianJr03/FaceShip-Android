@@ -24,6 +24,7 @@ pub use sdl::Sdl as SdlPads;
 #[cfg(all(windows, not(test)))]
 pub use xinput::Gamepads as XInputPads;
 pub mod tilt;
+pub mod touch;
 pub mod wiimote;
 #[cfg(all(windows, not(test)))]
 mod xinput;
@@ -33,7 +34,7 @@ pub use motion::Motion;
 use motion::{Feel, Felt};
 use sb4_settings::{
     Action, CoStar, Device, GamepadBind, InputBind, InputSettings, Key, MouseButton, PadAxis, PadButton, PadKind,
-    PointerSource, PromptStyle, Prompts, VrPad,
+    PointerSource, PromptStyle, Prompts, TouchControls, VrPad,
 };
 use std::sync::Mutex;
 use std::time::Instant;
@@ -657,6 +658,55 @@ enum Pointing {
     Stick,
 }
 
+/// A finger on the picture: the pointer goes to it, and its tap is a press the game hears once
+/// its own pointer has got there. (A menu lights up what is pointed at and only then takes the
+/// press; both told at once, the press would go to what was pointed at before.)
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct OnPicture {
+    /// Where it is, or was last (`None` before the first).
+    at: Option<[f32; 2]>,
+    /// When it landed, and how often the game has read the remote since (or since the press).
+    landed: f64,
+    reads: u8,
+    /// The button its tap is, once it tapped; and when the game first heard it, if it has.
+    tap: Option<(u32, Option<f64>)>,
+}
+
+impl OnPicture {
+    /// How long the pointer is where the finger landed before a press in a menu, in seconds and
+    /// in the game's reads. (Star Bits fly to where the pointer is, lit up or not: one read.)
+    const FIRST: (f64, u8) = (0.05, 3);
+    /// How long a press is.
+    const LONG: (f64, u8) = (0.06, 3);
+
+    fn lands(&mut self, at: [f32; 2], now: f64) {
+        // (One that tapped a moment ago and was not heard yet still is.)
+        *self = OnPicture { at: Some(at), landed: now, reads: 0, tap: self.tap.filter(|(_, heard)| heard.is_none()) };
+    }
+
+    /// The game reads the remote at `now`: the button its tap holds.
+    fn read(&mut self, now: f64) -> u32 {
+        let reads = self.reads;
+        self.reads = reads.saturating_add(1);
+        let Some((button, heard)) = self.tap else { return 0 };
+        match heard {
+            None => {
+                let there = if button == button::A { reads >= Self::FIRST.1 && now - self.landed >= Self::FIRST.0 } else { reads > 0 };
+                if !there {
+                    return 0;
+                }
+                (self.tap, self.reads) = (Some((button, Some(now))), 1);
+                button
+            }
+            Some(from) if reads >= Self::LONG.1 && now - from >= Self::LONG.0 => {
+                self.tap = None;
+                0
+            }
+            Some(_) => button,
+        }
+    }
+}
+
 struct Host {
     settings: InputSettings,
     desk: Desk,
@@ -699,6 +749,11 @@ struct Host {
     started: Instant,
     /// What the VR headset's controllers are doing, set by [`vr`].
     vr: Option<Remote>,
+    /// What the fingers on a touch screen's controls hold ([`touch_held`]), whether those are
+    /// shown, and the finger on the picture.
+    fingers: touch::Held,
+    fingers_shown: bool,
+    finger: OnPicture,
     second: Second,
     /// The game wants the remote's motor on.
     rumbling: bool,
@@ -756,6 +811,9 @@ impl Host {
             pad_gone: None,
             started: Instant::now(),
             vr: None,
+            fingers: touch::Held::default(),
+            fingers_shown: false,
+            finger: OnPicture::default(),
             second: Second::default(),
             rumbling: false,
             rumbling_second: false,
@@ -925,6 +983,18 @@ impl Host {
     }
 
     /// Seconds since this host was made (a test sets the clock itself).
+    /// What the fingers on a touch screen hold, as the game reads it.
+    fn by_finger(&mut self) -> Remote {
+        let tap = self.finger.read(self.now());
+        Remote { buttons: self.fingers.buttons | tap, stick: self.fingers.stick, shake: self.fingers.shake, ..Remote::default() }
+    }
+
+    /// A finger on a touch screen, which takes over from a gamepad as another device does.
+    fn touched_by_finger(&mut self) {
+        let now = self.now();
+        self.tracker.finger(now);
+    }
+
     fn now(&self) -> f64 {
         #[cfg(test)]
         if let Some(now) = self.test_now {
@@ -1059,6 +1129,7 @@ impl Host {
             // What is pressed works the menu, not the game; taps made for the menu stay there.
             self.tapped = 0;
             self.tapped_shake = false;
+            self.finger.tap = None;
             self.desk.clear_taps();
             self.feel.forget();
             return Remote::default();
@@ -1073,6 +1144,10 @@ impl Host {
                 shake: std::mem::take(&mut self.tapped_shake),
                 ..Remote::default()
             };
+            // (So do fingers: there are none on another program's window, and a script's are part of
+            // it.)
+            let fingers = self.by_finger();
+            let scripted = Remote { pointer: scripted.pointer.or(self.finger.at), ..join(scripted, fingers) };
             return vr.map_or(scripted, |vr| join(scripted, vr));
         }
         if !self.focused {
@@ -1092,6 +1167,7 @@ impl Host {
             sdl.in_hand(name, if self.settings.touchpad_pointer { felt.travel } else { 0.0 });
         }
         let mut remote = map_picking(&self.settings, &self.desk, pad.as_ref(), self.picking);
+        remote = join(remote, self.by_finger());
         remote.buttons |= std::mem::take(&mut self.tapped) | self.held;
         remote.shake |= std::mem::take(&mut self.tapped_shake) || felt.shake && self.settings.motion_shake;
         // The mouse's taps are the second player's to use up, if that player's remote is
@@ -1407,6 +1483,10 @@ impl Host {
         if self.settings.prompts == PromptStyle::Auto && self.real_leads() {
             return Prompts::Wii;
         }
+        // On a touch screen's controls likewise: they show the same pictures.
+        if self.settings.prompts == PromptStyle::Auto && self.fingers_shown && !self.tracker.on_gamepad() {
+            return Prompts::Wii;
+        }
         self.settings.prompts.shown(self.tracker.device())
     }
 
@@ -1568,6 +1648,7 @@ pub fn focus(focused: bool) {
         h.focused = focused;
         if !focused {
             h.desk.release_all();
+            (h.fingers, h.finger.tap) = (touch::Held::default(), None);
         }
         h.update_rumble();
     });
@@ -1716,6 +1797,55 @@ pub fn stop_rumble_now() {
 /// settings switch vibration off or a menu of the PC port's is open.
 pub fn rumbling() -> bool {
     with_host(|h| h.rumbling && h.settings.rumble && !h.menu_open)
+}
+
+/// What the fingers on a touch screen's controls hold now. What they press counts once, even if
+/// it is let go again before the game reads it.
+pub fn touch_held(held: touch::Held) {
+    with_host(|h| {
+        h.tapped |= held.buttons & !h.fingers.buttons;
+        h.tapped_shake |= held.shake && !h.fingers.shake;
+        if held != h.fingers {
+            h.fingers = held;
+            h.touched_by_finger();
+        }
+    });
+}
+
+/// Whether the touch screen's controls belong on the screen now: always or never as the settings
+/// say, or while nothing else is played on.
+pub fn touch_wanted() -> bool {
+    with_host(|h| match h.settings.touch_controls {
+        TouchControls::On => true,
+        TouchControls::Off => false,
+        TouchControls::Auto => !h.tracker.on_gamepad() && !h.real_leads(),
+    })
+}
+
+/// The touch screen's controls are shown: the prompts then show the remote's own buttons, as they
+/// do.
+pub fn touch_shown(shown: bool) {
+    with_host(|h| h.fingers_shown = shown);
+}
+
+/// A finger landed on the picture, which the pointer goes to (`at` as in [`cursor`]).
+pub fn touch_lands(at: [f32; 2]) {
+    with_host(|h| {
+        let now = h.now();
+        h.desk.cursor = Some(at);
+        h.finger.lands(at, now);
+        h.touched_by_finger();
+    });
+}
+
+/// It is drawn across the picture, and the pointer with it.
+pub fn touch_drags(at: [f32; 2]) {
+    with_host(|h| (h.desk.cursor, h.finger.at) = (Some(at), Some(at)));
+}
+
+/// It tapped: in a menu that is A, and where the game is played B, which shoots a Star Bit there.
+pub fn touch_taps() {
+    with_host(|h| h.finger.tap = Some((if menu_pick() { button::A } else { button::B }, None)));
 }
 
 /// What the VR headset's controllers are doing now, as a remote and Nunchuk, played along
@@ -2074,6 +2204,42 @@ pub fn menu_open(open: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_finger_plays_through_the_controls_on_the_screen() {
+        let mut h = Host::new();
+        h.fingers = touch::Held { buttons: button::Z, stick: [0.0, 1.0], shake: true };
+        let remote = h.sample();
+        assert_eq!((remote.buttons, remote.stick, remote.shake), (button::Z, [0.0, 1.0], true));
+        // Not while the settings menu is open.
+        h.menu_open = true;
+        assert_eq!(h.sample(), Remote::default());
+    }
+
+    #[test]
+    fn a_tap_on_the_picture_is_heard_once_the_pointer_is_there() {
+        // In a menu: a few reads at the place first, then A for a few, then let go.
+        let mut finger = OnPicture::default();
+        finger.lands([0.0; 2], 1.0);
+        finger.tap = Some((button::A, None));
+        let read: Vec<u32> = (1..=12).map(|i| finger.read(1.0 + f64::from(i) / 60.0)).collect();
+        let first = read.iter().position(|b| *b != 0).unwrap();
+        let long = read.iter().filter(|b| **b == button::A).count();
+        assert!((3..=4).contains(&first) && (3..=5).contains(&long), "{read:?}");
+        assert!(read[first..first + long].iter().all(|b| *b == button::A) && read[first + long..].iter().all(|b| *b == 0), "{read:?}");
+        // Where the game is played: at once, as the finger has been there for a while.
+        let mut finger = OnPicture::default();
+        finger.lands([0.0; 2], 1.0);
+        assert_eq!((finger.read(1.02), finger.read(1.04)), (0, 0));
+        finger.tap = Some((button::B, None));
+        assert_eq!(finger.read(1.06), button::B);
+        // The next finger lands: that press is over, and one not heard yet is not lost.
+        finger.lands([0.0; 2], 1.07);
+        assert_eq!(finger.read(1.08), 0);
+        finger.tap = Some((button::B, None));
+        finger.lands([0.0; 2], 1.09);
+        assert_eq!((finger.read(1.1), finger.read(1.12)), (0, button::B));
+    }
 
     #[test]
     fn a_click_held_as_a_menu_opens_or_closes_stays_what_it_was() {

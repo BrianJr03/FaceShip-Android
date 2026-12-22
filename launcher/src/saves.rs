@@ -30,7 +30,7 @@ use crate::state::State;
 use crate::ui::widgets::{self, Rows, TEXT};
 use crate::ui::{Cx, color};
 use crate::wiisave;
-use eframe::egui::{self, Id, Rect, Ui, pos2, vec2};
+use egui::{self, Id, Rect, Ui, pos2, vec2};
 use sb4_look::page::Popup;
 use sb4_settings::Region as Version;
 use std::fs;
@@ -1420,7 +1420,8 @@ pub fn game_process_running(exe_name: &str) -> bool {
     })
 }
 
-/// Shows a folder in the system's file browser.
+/// Shows a folder in the system's file browser. (An app on Android has none to show it in: nothing
+/// there offers it.)
 pub(crate) fn open_folder(path: &Path) -> io::Result<()> {
     #[cfg(windows)]
     let (program, path) = ("explorer", PathBuf::from(path.to_string_lossy().replace('/', "\\")));
@@ -1443,6 +1444,14 @@ enum Pick {
     ExportTo,
     /// The player's key file for a console's locked `data.bin`.
     SaveKey,
+}
+
+/// The copy an app's file picker made.
+fn path_of(picked: Option<crate::host::Picked>) -> Option<PathBuf> {
+    match picked {
+        Some(crate::host::Picked::At(path)) => Some(path),
+        _ => None,
+    }
 }
 
 /// A change waiting for the player's yes.
@@ -1503,7 +1512,7 @@ pub struct SaveUi {
     pub own_game_only: bool,
     view: Option<View>,
     next_read: f64,
-    dialog: Option<(Pick, Receiver<Option<PathBuf>>)>,
+    dialog: Option<(Pick, Receiver<Result<Option<PathBuf>, String>>)>,
     confirm: Option<Confirm>,
     import_choices: Vec<ImportChoice>,
     restore_choices: Vec<PathBuf>,
@@ -1519,6 +1528,12 @@ impl SaveUi {
     #[cfg(test)]
     pub(crate) fn put_question(&mut self) {
         self.confirm = Some(Confirm { pending: Pending::Delete, title: String::new(), lines: Vec::new(), yes: "Delete", no: "Keep it", focus: 1 });
+    }
+
+    /// Whether a question about the save is up.
+    #[cfg(test)]
+    pub(crate) fn question_up(&self) -> bool {
+        self.confirm.is_some()
     }
 
     /// Takes the question away without answering it.
@@ -1545,7 +1560,8 @@ fn restore_list() -> Id {
     Id::new("save_restore_list")
 }
 
-const OPTIONS: [&str; 6] = ["Back Up Save", "Restore a Backup", "Export Save", "Open Save Folder", "Delete Save", "Save Key File"];
+const OPTIONS: [&str; 6] = ["Back Up Save", "Restore a Backup", "Export Save", OPEN_FOLDER, "Delete Save", "Save Key File"];
+const OPEN_FOLDER: &str = "Open Save Folder";
 
 impl State {
     /// The version of the game whose save the page works on: the files chosen are of it, and so is the
@@ -1560,7 +1576,7 @@ impl State {
 
     /// Where the save of `version` is: the same storage, its own title folder.
     fn place_of(&self, version: Version) -> Place {
-        let nand = self.saves.nand.clone().unwrap_or_else(|| find_nand(&self.game_exe));
+        let nand = self.saves.nand.clone().or_else(|| self.host.as_ref().map(crate::host::Host::nand)).unwrap_or_else(|| find_nand(&self.game_exe));
         Place { nand, backups: version.backups_in(&backups_beside(&self.settings_path)), version }
     }
 
@@ -1582,8 +1598,11 @@ impl State {
             match rx.try_recv() {
                 Ok(picked) => {
                     self.saves.dialog = None;
-                    if let Some(path) = picked {
-                        self.picked(pick, path, now);
+                    match picked {
+                        Ok(Some(path)) => self.picked(pick, path, now),
+                        Ok(None) => {}
+                        Err(why) if pick == Pick::ExportTo => self.show_modal("Couldn't export your save", vec![why]),
+                        Err(why) => self.show_modal("This file can't be used", vec![why]),
                     }
                 }
                 Err(TryRecvError::Disconnected) => self.saves.dialog = None,
@@ -1620,8 +1639,11 @@ impl State {
 
     /// The reason the save must not be touched now, in words for a message, if there is one.
     fn game_is_running(&mut self) -> bool {
-        let exe = crate::state::game_exe_name();
-        if !self.game_running && (self.saves.own_game_only || !game_process_running(exe)) {
+        let elsewhere = || match &self.host {
+            Some(host) => host.playing(),
+            None => game_process_running(crate::state::game_exe_name()),
+        };
+        if !self.game_running && (self.saves.own_game_only || !elsewhere()) {
             return false;
         }
         self.show_modal(
@@ -1640,7 +1662,8 @@ impl State {
 
     /// Import Save: where the save is to come from.
     pub fn open_import_list(&mut self, now: f64) {
-        let roots = self.saves.dolphin_roots.clone().unwrap_or_else(dolphin_roots);
+        let app = self.host.is_some();
+        let roots = self.saves.dolphin_roots.clone().unwrap_or_else(|| if app { Vec::new() } else { dolphin_roots() });
         let version = self.save_version();
         let mut choices = Vec::new();
         let mut items = Vec::new();
@@ -1665,14 +1688,23 @@ impl State {
         }
         items.push("Choose a save file...".into());
         choices.push(ImportChoice::File);
-        items.push("Choose a save folder...".into());
-        choices.push(ImportChoice::Folder);
+        // (An app is given files, one at a time.)
+        if !app {
+            items.push("Choose a save folder...".into());
+            choices.push(ImportChoice::Folder);
+        }
         self.saves.import_choices = choices;
         self.open_list(import_list(), items, now);
     }
 
     pub fn open_options_list(&mut self, now: f64) {
-        self.open_list(options_list(), OPTIONS.iter().map(|s| s.to_string()).collect(), now);
+        self.open_list(options_list(), self.save_options().map(|(_, s)| s.to_string()).collect(), now);
+    }
+
+    /// The options there are, each with its number: an app has no folder to open.
+    fn save_options(&self) -> impl Iterator<Item = (usize, &'static str)> + use<> {
+        let app = self.host.is_some();
+        OPTIONS.into_iter().enumerate().filter(move |(_, name)| !(app && *name == OPEN_FOLDER))
     }
 
     fn open_restore_list(&mut self, now: f64) {
@@ -1696,7 +1728,8 @@ impl State {
     }
 
     fn chose_option(&mut self, index: usize, now: f64) {
-        match index {
+        let Some((option, _)) = self.save_options().nth(index) else { return };
+        match option {
             0 => {
                 if self.game_is_running() {
                     return;
@@ -1760,10 +1793,46 @@ impl State {
         });
     }
 
+    /// Asks the player for a file with the app's file picker; the save to export is written first,
+    /// and the player says where a copy of it goes.
+    fn ask_app_for(&mut self, host: crate::host::Host, pick: Pick) {
+        let made = host.home().join("tmp").join(SAVE_FILE);
+        if pick == Pick::ExportTo {
+            let done = fs::create_dir_all(host.home().join("tmp")).map_err(|e| e.to_string()).and_then(|()| export(&self.save_place(), &made));
+            if let Err(e) = done {
+                return self.show_modal("Couldn't export your save", vec![e]);
+            }
+        }
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let answer = match pick {
+                Pick::ExportTo => {
+                    let saved = host.save_as(&made, SAVE_FILE);
+                    let _ = fs::remove_file(&made);
+                    saved.map(|saved| saved.then(|| PathBuf::from(SAVE_FILE)))
+                }
+                Pick::ImportFile | Pick::ImportFolder => host.pick(crate::host::Pick::SaveFile).map(path_of),
+                Pick::SaveKey => host.pick(crate::host::Pick::KeyFile).map(path_of),
+            };
+            let _ = tx.send(answer);
+        });
+        self.saves.dialog = Some((pick, rx));
+    }
+
     fn ask(&mut self, pick: Pick) {
         if self.saves.dialog.is_some() {
             return;
         }
+        if let Some(host) = self.host.clone() {
+            return self.ask_app_for(host, pick);
+        }
+        #[cfg(not(target_os = "android"))]
+        self.ask_system_for(pick);
+    }
+
+    /// Asks the player for a file with the system's file window.
+    #[cfg(not(target_os = "android"))]
+    fn ask_system_for(&mut self, pick: Pick) {
         let (tx, rx) = channel();
         let language = self.settings.play.language;
         let say = move |text: &str| sb4_look::words::say_in(language, text);
@@ -1783,7 +1852,7 @@ impl State {
                     .add_filter("All files", &["*"])
                     .pick_file(),
             };
-            let _ = tx.send(picked);
+            let _ = tx.send(Ok(picked));
         });
         self.saves.dialog = Some((pick, rx));
     }
@@ -1798,6 +1867,9 @@ impl State {
         match pick {
             Pick::ImportFile | Pick::ImportFolder => self.import_from(&path),
             Pick::SaveKey => {
+                // What an app is given is a copy for the moment: the key file is kept with the settings.
+                let kept = self.settings_path.with_file_name("save-key.bin");
+                let path = if self.host.is_some() && crate::mod_install::replace_file(&path, &kept).is_ok() { kept } else { path };
                 self.settings.game.save_key = Some(path);
                 self.show_toast("The save key file is chosen.", now);
                 // The save that was waiting for it is tried again.
@@ -1805,6 +1877,8 @@ impl State {
                     self.import_from(&waiting);
                 }
             }
+            // (Saved by the app already.)
+            Pick::ExportTo if self.host.is_some() => self.show_toast("Exported your save.", now),
             Pick::ExportTo => {
                 if self.game_is_running() {
                     return;

@@ -10,12 +10,16 @@
 //! do not install) gives way to the system's.
 //!
 //! On Windows the game loads `SDL3.dll` for its gamepads in its own way (`sb4_input`), and
-//! nothing here is used.
+//! nothing here is used, but with the feature `windows`: a development build of the launcher
+//! then opens there the window it has on Android.
 #![deny(unsafe_op_in_unsafe_fn)]
+
+#[cfg(any(not(windows), feature = "windows"))]
+pub mod event;
 
 /// `eprintln!`, but a log that cannot be written (the disk is full) ends nothing: std's own fails
 /// the program there.
-#[cfg(not(windows))]
+#[cfg(any(not(windows), feature = "windows"))]
 macro_rules! say {
     ($($arg:tt)*) => {{
         use std::io::Write;
@@ -23,14 +27,19 @@ macro_rules! say {
     }};
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "android")]
+pub mod android;
+
+#[cfg(any(not(windows), feature = "windows"))]
 mod unix {
     use std::ffi::{CStr, c_char, c_int, c_void};
     use std::sync::{Mutex, OnceLock};
 
     /// The library's name on Linux, as SDL's own build gives it.
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(windows, target_os = "android")))]
     pub const LIBRARY: &str = "libSDL3.so.0";
+    #[cfg(windows)]
+    pub const LIBRARY: &str = "SDL3.dll";
     /// On Android the APK carries it and `SDLActivity` has already loaded it.
     #[cfg(target_os = "android")]
     pub const LIBRARY: &str = "libSDL3.so";
@@ -368,6 +377,24 @@ mod unix {
         }
     }
 
+    /// Opens `url` with the system's program for it (a browser, for a page).
+    pub fn open_url(url: &str) -> Result<(), String> {
+        let text = std::ffi::CString::new(url).map_err(|_| "the address holds a zero".to_string())?;
+        // SAFETY: as SDL's header declares it.
+        let open = unsafe { function::<unsafe extern "C" fn(*const c_char) -> bool>(b"SDL_OpenURL\0") }?;
+        if unsafe { open(text.as_ptr()) } { Ok(()) } else { Err(error()) }
+    }
+
+    /// Whether the screen may go dark by itself while nothing is pressed. On the main thread, with
+    /// SDL's video started.
+    pub fn let_screen_sleep(allowed: bool) {
+        let name: &[u8] = if allowed { b"SDL_EnableScreenSaver\0" } else { b"SDL_DisableScreenSaver\0" };
+        // SAFETY: as SDL's header declares both.
+        if let Ok(set) = unsafe { function::<unsafe extern "C" fn() -> bool>(name) } {
+            unsafe { set() };
+        }
+    }
+
     /// SDL's `SDL_Rect`.
     #[repr(C)]
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -518,5 +545,5 @@ mod unix {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(any(not(windows), feature = "windows"))]
 pub use unix::*;

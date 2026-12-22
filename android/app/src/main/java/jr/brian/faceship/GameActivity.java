@@ -3,9 +3,6 @@ package jr.brian.faceship;
 import android.annotation.SuppressLint;
 import android.content.Intent;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
-import android.os.Process;
 import android.util.Log;
 
 import java.io.File;
@@ -19,30 +16,22 @@ import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Locale;
 
 import jr.brian.faceship.game.FileOwnership;
 import jr.brian.faceship.game.GameLibrary;
 import jr.brian.faceship.game.GameLibraryStatus;
-import jr.brian.faceship.ingame.InGameScreenController;
-import jr.brian.faceship.settings.GameDriverSetting;
-import jr.brian.faceship.settings.ScreenSetting;
-import jr.brian.faceship.ui.system.Immersive;
+import jr.brian.faceship.host.AppFolder;
 
 import org.json.JSONException;
 import org.json.JSONObject;
-import org.libsdl.app.SDLActivity;
 
 /**
- * The game, run by SDL. Its files live in the app's external files folder
- * (Android/data/jr.brian.faceship/files): extracted/ for the game, nand/ for saves, hd/pack for
- * the HD textures, driver/ for a Vulkan driver of the player's own (an AdrenoTools package:
- * meta.json and the library), and game.log for what the game prints. The game itself (libmain.so)
- * is the player's copy from {@link GameLibrary}, or the one a local build bundles; without a
- * usable one this finishes at once and sends the home screen to its setup checklist, never to
- * SDL's error dialog.
+ * The game, run by SDL, in a process of its own, over the launcher that started it. Its files live in
+ * the app's folder ({@link AppFolder}). The game itself (libmain.so) is the player's copy from
+ * {@link GameLibrary}, or the one a local build bundles; without a usable one this finishes at once,
+ * back to the launcher, which says what is missing, never to SDL's error dialog.
  */
-public class GameActivity extends SDLActivity {
+public class GameActivity extends ImmersiveActivity {
     private static final String TAG = "FaceShip";
     private static final String GAME_FILES = "extracted";
     private static final String SAVES = "nand";
@@ -51,23 +40,16 @@ public class GameActivity extends SDLActivity {
     private static final String DRIVER_LIBRARY_KEY = "libraryName";
     /** Extra game options for a development run: am start ... --es args "--vk-validation". */
     private static final String EXTRA_ARGS = "args";
-    /** am start ... --es driver system: the system's Vulkan driver even where driver/ has one. */
-    private static final String EXTRA_DRIVER = "driver";
-    private static final String SYSTEM_DRIVER = "system";
+    /** The launcher's own options for this run (a String array). */
+    public static final String EXTRA_RUN_ARGS = "run_args";
+    /** With {@link #SYSTEM_DRIVER}: the device's own Vulkan driver, even where driver/ has one. */
+    public static final String EXTRA_DRIVER = "driver";
+    public static final String SYSTEM_DRIVER = "system";
     private static final String ENV_FLAG = "--android-env";
-    /** Set by the home screen's "Play without mods": this run only, the saved list unchanged. */
-    public static final String EXTRA_NO_MODS = "no_mods";
-    /** Development only, from the home screen's single_screen extra: lay out for one screen even with two. */
-    public static final String EXTRA_SINGLE_SCREEN = "single_screen";
-    private static final String NO_MODS_FLAG = "--no-mods";
-    /** How long Quit to mods waits for the game to end itself before finishing the activity. */
-    private static final long QUIT_TIMEOUT_MS = 6000;
     private static final String SDL_LIBRARY = "SDL3";
 
     private static boolean filesChecked;
 
-    private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private InGameScreenController bottomScreen;
     /** Null when there is no usable game library: SDL then loads alone and this finishes. */
     private File gameLibrary;
 
@@ -81,106 +63,23 @@ public class GameActivity extends SDLActivity {
             // Once per :game process and before SDL loads the game, so the game never has a file
             // open while it is replaced (a recreated activity shares the running game).
             filesChecked = true;
-            FileOwnership.repairAndLog(gameHome());
+            FileOwnership.repairAndLog(AppFolder.appFolder(this));
         }
         // Without the game, SDL loads alone, so it never reaches its own error dialog.
         super.onCreate(savedInstanceState);
         if (gameLibrary == null) {
-            returnToSetup();
-            return;
-        }
-        boolean noMods = getIntent() != null && getIntent().getBooleanExtra(EXTRA_NO_MODS, false);
-        boolean forcedSingleScreen = BuildConfig.DEV_EXTRAS && getIntent() != null && getIntent().getBooleanExtra(EXTRA_SINGLE_SCREEN, false);
-        boolean singleScreen = !ScreenSetting.secondScreenEnabled(ScreenSetting.useSecondScreen(this), forcedSingleScreen);
-        bottomScreen = new InGameScreenController(this, noMods, singleScreen, this::quitToMods);
-    }
-
-    @Override
-    protected void onStart() {
-        super.onStart();
-        if (bottomScreen != null) {
-            bottomScreen.start();
-        }
-    }
-
-    @Override
-    protected void onResume() {
-        super.onResume();
-        Immersive.hideSystemBars(getWindow());
-    }
-
-    @Override
-    public void onWindowFocusChanged(boolean hasFocus) {
-        super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) {
-            Immersive.hideSystemBars(getWindow());
+            returnToLauncher();
         }
     }
 
     /**
-     * SDL's window style command (sent from its onCreate, and when the game changes its window)
-     * resets the bars through the old system UI flags; hiding them again after it keeps the game
-     * full screen whichever style the game asks for.
+     * Finishing in onCreate skips onStart and onResume, so SDL's window and thread never start. The
+     * launcher is under this already, but where the system closed it meanwhile.
      */
-    @Override
-    protected boolean sendCommand(int command, Object data) {
-        boolean sent = super.sendCommand(command, data);
-        if (command == COMMAND_CHANGE_WINDOW_STYLE) {
-            mainHandler.post(() -> Immersive.hideSystemBars(getWindow()));
-        }
-        return sent;
-    }
-
-    @Override
-    protected void onStop() {
-        if (bottomScreen != null) {
-            bottomScreen.stop();
-        }
-        super.onStop();
-    }
-
-    /**
-     * Finishing in onCreate skips onStart and onResume, so SDL's window and thread never start;
-     * the home screen opens its setup checklist.
-     */
-    private void returnToSetup() {
+    private void returnToLauncher() {
         finish();
         startActivity(new Intent(this, HomeActivity.class)
-            .putExtra(HomeActivity.EXTRA_SET_UP_GAME, true)
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
-    }
-
-    /**
-     * Quit to mods from the bottom screen: SDL's quit event, which the game takes as its own Quit
-     * Game (the save it is writing finished, the settings written, then the process ends and the
-     * home screen shows). Should the game not end, the activity finishes, as Back would.
-     */
-    private void quitToMods() {
-        if (mSDLThread == null || mBrokenLibraries) {
-            finish();
-            return;
-        }
-        nativeSendQuit();
-        mainHandler.postDelayed(() -> {
-            if (!isFinishing()) {
-                finish();
-            }
-        }, QUIT_TIMEOUT_MS);
-    }
-
-    @Override
-    protected void onDestroy() {
-        if (bottomScreen != null) {
-            bottomScreen.release();
-        }
-        mainHandler.removeCallbacksAndMessages(null);
-        super.onDestroy();
-        // The game's process-wide state (SDL, Rust OnceLocks) can't start twice, so the :game
-        // process ends with the game and the next Play gets a fresh one. Posted so the destroy
-        // is reported first; the home screen in the main process is already showing.
-        if (isFinishing()) {
-            new Handler(Looper.getMainLooper()).post(() -> Process.killProcess(Process.myPid()));
-        }
     }
 
     /**
@@ -200,7 +99,7 @@ public class GameActivity extends SDLActivity {
         } catch (UnsatisfiedLinkError e) {
             // Passed the header check but the linker refused it (damaged, missing symbols).
             Log.w(TAG, "game library failed to load", e);
-            // Until a new one is imported, so Play opens setup instead of trying it again.
+            // Until a new one is imported, so that Play says so instead of trying it again.
             GameLibrary.recordLinkFailure(this, gameLibrary);
             gameLibrary = null;
         }
@@ -212,39 +111,24 @@ public class GameActivity extends SDLActivity {
         return gameLibrary.getAbsolutePath();
     }
 
-    /** The language in use as LANG has it: fr_FR.UTF-8. */
-    private static String language() {
-        Locale locale = Locale.getDefault();
-        String country = locale.getCountry();
-        return locale.getLanguage() + (country.isEmpty() ? "" : "_" + country) + ".UTF-8";
-    }
-
-    private File gameHome() {
-        File home = getExternalFilesDir(null);
-        return home != null ? home : getFilesDir();
-    }
-
     @Override
     protected String[] getArguments() {
-        File home = gameHome();
+        File home = AppFolder.appFolder(this);
         List<String> args = new ArrayList<>(Arrays.asList(
             "--android-home", home.getAbsolutePath(),
             "--disc", new File(home, GAME_FILES).getAbsolutePath(),
             "--nand", new File(home, SAVES).getAbsolutePath(),
             // The app's language, which the game and its menu read from LANG as on other systems.
-            ENV_FLAG, "LANG=" + language()));
-        String driverChoice = getIntent() == null ? null : getIntent().getStringExtra(EXTRA_DRIVER);
-        // A development run's driver extra wins over the Settings choice.
-        boolean systemDriver = driverChoice == null
-            ? GameDriverSetting.useSystemDriver(this)
-            : SYSTEM_DRIVER.equals(driverChoice);
-        if (!systemDriver) {
+            ENV_FLAG, "LANG=" + HomeActivity.systemLanguage()));
+        Intent intent = getIntent();
+        if (intent == null || !SYSTEM_DRIVER.equals(intent.getStringExtra(EXTRA_DRIVER))) {
             args.addAll(driverArguments(new File(home, DRIVER)));
         }
-        if (getIntent() != null && getIntent().getBooleanExtra(EXTRA_NO_MODS, false)) {
-            args.add(NO_MODS_FLAG);
+        String[] run = intent == null ? null : intent.getStringArrayExtra(EXTRA_RUN_ARGS);
+        if (run != null) {
+            args.addAll(Arrays.asList(run));
         }
-        String extra = getIntent() == null ? null : getIntent().getStringExtra(EXTRA_ARGS);
+        String extra = intent == null ? null : intent.getStringExtra(EXTRA_ARGS);
         if (extra != null && !extra.isBlank()) {
             args.addAll(Arrays.asList(extra.trim().split("\\s+")));
         }

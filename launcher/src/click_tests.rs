@@ -11,7 +11,7 @@ use crate::jukebox::Track;
 use crate::state::{CaptureKind, Focus, PathTarget, Screen, State, Tab};
 use crate::ui::theme::{Face, Theme};
 use crate::ui::{Cx, NavInput};
-use eframe::egui::{self, Event, Id, Key, PointerButton, Pos2, Rect, pos2, vec2};
+use egui::{self, Event, Id, Key, PointerButton, Pos2, Rect, pos2, vec2};
 use sb4_settings::{
     Action, AspectRatio, FramerateCap, HudPlacement, InputBind, PointerSource, Settings,
     WindowMode,
@@ -20,6 +20,7 @@ use std::cell::Cell;
 use std::path::PathBuf;
 
 mod mods;
+mod phone;
 mod versions;
 
 /// Tall enough that every page fits without scrolling, so every control can be clicked.
@@ -117,6 +118,8 @@ impl Harness {
         // (As the window does each frame.)
         self.state.tick_hd(self.time);
         self.state.poll_mods();
+        self.state.tick_app(self.time);
+        self.state.poll_extraction(self.time);
         move_on(&mut self.motion, &mut self.state, self.time, self.theme.world_count(), false);
         let Harness {
             ctx,
@@ -2547,6 +2550,11 @@ const WINDOW_SIZES: [(f32, f32); 7] = [
     (5120.0, 1440.0),
 ];
 
+/// The sizes the sweeps look at: a window's, or while the launcher is a phone's, a phone's.
+fn window_sizes() -> &'static [(f32, f32)] {
+    if sb4_look::ui::phone() { &phone::PHONE_SIZES } else { &WINDOW_SIZES }
+}
+
 thread_local! {
     /// Every text the watched frames drew, to make sure the sweep reached what it means to.
     static SEEN: std::cell::RefCell<std::collections::HashSet<String>> = Default::default();
@@ -2650,8 +2658,9 @@ fn sweep_launcher(h: &mut Harness) -> Vec<Short> {
     .into_iter()
     .filter(|(tab, _)| crate::state::settings_tabs().contains(tab))
     .collect();
-    for size in WINDOW_SIZES {
-        for screen in [Screen::Home, Screen::Files, Screen::Music, Screen::Updates] {
+    for &size in window_sizes() {
+        // (A phone has no Updates screen: a new version is a new app.)
+        for screen in [Screen::Home, Screen::Files, Screen::Music, Screen::Updates].into_iter().filter(|s| *s != Screen::Updates || !sb4_look::ui::phone()) {
             h.state.screen = screen;
             found.extend(watched(h, size, &format!("{screen:?}")));
         }
@@ -2663,6 +2672,12 @@ fn sweep_launcher(h: &mut Harness) -> Vec<Short> {
         for (i, (tab, names)) in lists.iter().enumerate() {
             h.state.cursors[Screen::Settings.index()] = i;
             h.state.popup = None;
+            if sb4_look::ui::phone() {
+                // On a small screen the menu is up by itself, and then the page.
+                h.state.focus = Focus::Menu;
+                found.extend(watched(h, size, &format!("Settings menu at {tab:?}")));
+                h.state.focus = Focus::Panel;
+            }
             found.extend(watched(h, size, &format!("Settings {tab:?}")));
             assert_eq!(h.state.tab, *tab);
             for name in *names {
@@ -2671,6 +2686,7 @@ fn sweep_launcher(h: &mut Harness) -> Vec<Short> {
                 h.state.popup = None;
             }
         }
+        h.state.focus = Focus::Menu;
         h.state.screen = Screen::Home;
     }
     found
@@ -2686,7 +2702,7 @@ enum At {
 /// Looks at `at` in the state the harness is in, at each window size.
 fn look_at(h: &mut Harness, state: &str, at: At) -> Vec<Short> {
     let mut found = Vec::new();
-    for size in WINDOW_SIZES {
+    for &size in window_sizes() {
         h.state.popup = None;
         match at {
             At::Screen(screen) => {
@@ -2696,6 +2712,9 @@ fn look_at(h: &mut Harness, state: &str, at: At) -> Vec<Short> {
             At::Page(tab, lists) => {
                 h.state.screen = Screen::Settings;
                 h.state.cursors[Screen::Settings.index()] = crate::state::settings_tabs().iter().position(|t| *t == tab).unwrap();
+                if sb4_look::ui::phone() {
+                    h.state.focus = Focus::Panel;
+                }
                 found.extend(watched(h, size, &format!("{state}: Settings {tab:?}")));
                 assert_eq!(h.state.tab, tab);
                 for name in lists {
@@ -2706,6 +2725,7 @@ fn look_at(h: &mut Harness, state: &str, at: At) -> Vec<Short> {
             }
         }
     }
+    h.state.focus = Focus::Menu;
     h.state.screen = Screen::Home;
     found
 }
@@ -2735,6 +2755,10 @@ fn reset(h: &mut Harness) {
     h.state.extraction = None;
     h.state.files_scan = None;
     h.state.hd = crate::hdpack::Manager::default();
+    h.state.app = Default::default();
+    if h.state.host.is_some() {
+        h.state.program = Some(crate::host::Program::Ready("libmain.so".into()));
+    }
 }
 
 /// A path of a usual length on someone's PC: paths can be of any length, and are broken onto
@@ -2816,8 +2840,10 @@ fn sweep_states(h: &mut Harness) -> Vec<Short> {
     }
 
     // The HD pack's rows and questions, in each state they can be in: on the Graphics page, and
-    // on the Updates screen, in a checkout and in a copy the setup program made.
-    for name in crate::hdpack::PRETENDS {
+    // on the Updates screen, in a checkout and in a copy the setup program made. (On a phone no
+    // pack is made.)
+    let desk = !sb4_look::ui::phone();
+    for name in crate::hdpack::PRETENDS.into_iter().filter(|_| desk) {
         reset(h);
         assert!(crate::hdpack::pretend(&mut h.state.hd, name));
         found.extend(look_at(h, &format!("HD pack {name}"), At::Page(Tab::Graphics, &[])));
@@ -2926,6 +2952,12 @@ fn sweep_states(h: &mut Harness) -> Vec<Short> {
         reset(h);
         h.state.settings.play.in_background = in_background;
         found.extend(look_at(h, &format!("In the background {in_background:?}"), At::Page(Tab::Game, &[])));
+    }
+
+    // What follows is a computer's: a phone has its own (see `phone`).
+    if !desk {
+        reset(h);
+        return found;
     }
 
     // VR: each fixed size per eye, and the widest screen all around you. (A Mac has no VR page.)
@@ -3123,6 +3155,9 @@ fn sweep_in(language: sb4_settings::Language, folder: &str) -> Option<Vec<Short>
     let look = load(&game_files, &ThemeOverrides::default());
     let mut h = Harness::with_look(game, look, false);
     test_devices(&mut h.state);
+    if sb4_look::ui::phone() {
+        phone::in_an_app(&mut h);
+    }
     reset(&mut h);
     // The save is looked for in the test folder only, never in this PC's own storage.
     h.state.saves.nand = Some(h.game.join("storage"));
@@ -3131,6 +3166,9 @@ fn sweep_in(language: sb4_settings::Language, folder: &str) -> Option<Vec<Short>
     h.theme.words().watch();
     let mut found = sweep_launcher(&mut h);
     found.extend(sweep_states(&mut h));
+    if sb4_look::ui::phone() {
+        found.extend(phone::sweep(&mut h));
+    }
     if std::env::var_os("SB4_TEST_MISSED").is_some() {
         for text in h.theme.words().missed() {
             println!("missed: {text:?}");

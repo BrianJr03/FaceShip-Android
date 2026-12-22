@@ -15,6 +15,8 @@
 //! tests, and a gamepad that is unplugged is forgotten. What is read of the pads is `sb4_input`'s
 //! [`Connected`], as the game reads it, so it is the same pad with the same names and kinds.
 //!
+//! On Android it is as on Linux, with the SDL 3 the app brings.
+//!
 //! The logic is in [`Watch`], which takes the list of connected gamepads as it is each frame and
 //! is tested on every system; `Pads`, which asks SDL (and on Windows XInput) for that list, is for
 //! Linux and Windows.
@@ -35,7 +37,7 @@ const MENU: [(PadButton, Nav); 6] = [
 
 /// What the gamepads did, frame by frame.
 #[derive(Default)]
-#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", target_os = "android", windows)), allow(dead_code))]
 pub struct Watch {
     /// The gamepads as they were the frame before: each by its name and which of that name it
     /// is (two pads of one make have one name, and are two pads), with its axes that have been
@@ -59,7 +61,7 @@ struct Was {
     rested: [bool; 6],
 }
 
-#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", target_os = "android", windows)), allow(dead_code))]
 impl Watch {
     pub fn new() -> Watch {
         Watch::default()
@@ -159,7 +161,7 @@ impl Watch {
 }
 
 /// The gamepads, through SDL 3 (and on Windows XInput's, which SDL leaves to XInput).
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "android", windows))]
 pub struct Pads {
     sdl: Option<sb4_input::SdlPads>,
     #[cfg(windows)]
@@ -167,18 +169,18 @@ pub struct Pads {
     watch: Watch,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 impl Default for Pads {
     fn default() -> Self {
         Self::new()
     }
 }
 
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "android", windows))]
 impl Pads {
     /// Without an SDL 3 there are no gamepads in the launcher: the keyboard and mouse do all it
     /// needs, and the game says what is missing.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     pub fn new() -> Pads {
         let sdl = match sb4_input::SdlPads::new() {
             Ok(sdl) => Some(sdl),
@@ -255,7 +257,7 @@ impl Pads {
 }
 
 /// The settings screen's binding prompt takes its presses from here.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 impl sb4_look::settings::PadPresses for Pads {
     fn clear_pressed(&mut self) {
         Pads::clear_pressed(self);
@@ -267,7 +269,7 @@ impl sb4_look::settings::PadPresses for Pads {
 }
 
 /// The Controls page shows this gamepad.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 impl sb4_look::settings::Pad for Pads {
     fn name(&self) -> Option<String> {
         Pads::name(self)

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use sevenz_rust2::{ArchiveEntry, ArchiveReader, EntryDecision, Password};
 
-use crate::mod_install::STOPPED;
+use sb4_launcher::mod_install::STOPPED;
 
 /// As `mod_install`'s: the game's largest level packs on GameBanana are a few hundred MB.
 pub(crate) const MAX_BYTES: u64 = 4 << 30;

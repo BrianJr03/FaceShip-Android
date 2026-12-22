@@ -1,4 +1,4 @@
-"""Writes the app's third-party notices (Settings, Open source licenses) from pinned sources.
+"""Writes the app's third-party notices (Licenses, on the launcher's Game Files screen) from pinned sources.
 
 Run by make-notices.sh; see there for the inputs. Output: <out>/index.tsv (one component per line:
 kind, name, version, license, notice file; kind is app, native, rust or android) and the notice files it names. Same inputs, same bytes.
@@ -23,23 +23,21 @@ KHRONOS_HEADERS = ("KHR/khrplatform.h", "EGL/egl.h", "GLES2/gl2.h", "vulkan/vulk
 # license gets looked at before it ships.
 APACHE_GROUPS = (
     "androidx.",
-    "com.google.accompanist",
-    "com.google.code.findbugs:jsr305",
-    "com.google.dagger",
     "com.google.guava",
-    "com.squareup.okhttp3",
-    "com.squareup.okio",
-    "io.coil-kt.coil3",
-    "jakarta.inject",
-    "javax.inject",
     "org.jetbrains",
     "org.jspecify",
 )
 
-# C libraries a -sys crate builds from the sources it carries (sb4-disc's WIA and RVZ readers):
-# their own license files, below the crate's root, go in that crate's notice too.
-BUNDLED_C = {
+# What a crate carries of others': C libraries a -sys crate builds (sb4-disc's WIA and RVZ
+# readers), and fonts. Their own license files, below the crate's root, go in its notice too.
+BUNDLED = {
     "bzip2-sys": ("bzip2-1.0.8/LICENSE",),
+    "epaint_default_fonts": (
+        "fonts/Hack-Regular.txt",
+        "fonts/OFL.txt",
+        "fonts/UFL.txt",
+        "fonts/emoji-icon-font-mit-license.txt",
+    ),
     "liblzma-sys": ("xz/COPYING", "xz/COPYING.0BSD"),
 }
 
@@ -148,7 +146,7 @@ def shipped_crates(front):
             cwd=front,
             check=True,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
         ).stdout
     )
     packages = {p["id"]: p for p in meta["packages"]}
@@ -175,26 +173,41 @@ def crate_text(package):
     names = sorted(n for n in os.listdir(root) if LICENSE_FILE.match(n) and os.path.isfile(os.path.join(root, n)))
     if package.get("license_file"):
         names = sorted(set(names) | {package["license_file"]})
-    bundled = BUNDLED_C.get(package["name"], ())
+    bundled = BUNDLED.get(package["name"], ())
     for name in bundled:
         if not os.path.isfile(os.path.join(root, name)):
-            sys.exit(f"{package['name']} {package['version']}: {name} is gone (update BUNDLED_C)")
-    names += bundled
-    if not names:
+            sys.exit(f"{package['name']} {package['version']}: {name} is gone (update BUNDLED)")
+    if not names and not bundled:
         return None
     parts = []
+    if not names:
+        parts.append(f"The crate's own code ships no license file. Its Cargo.toml says {package.get('license')}.\n")
+    names += bundled
     for name in names:
         parts.append(f"--- {name} ---\n\n{read(os.path.join(root, name)).strip()}\n")
     return "\n".join(parts)
 
 
+def apache_text(package, apache):
+    """For a crate published without a license file that may be used under Apache-2.0: that text,
+    which names nobody and so is the whole of it."""
+    license_name = package.get("license") or ""
+    if "Apache-2.0" not in re.split(r" OR |/|[()]", license_name):
+        return None
+    return (
+        f"The {package['name']} crate ships no license file. Its Cargo.toml says {license_name}; it is used here\n"
+        f"under the Apache License 2.0, below. Its source: {package.get('repository') or 'crates.io'}\n\n{apache.strip()}\n"
+    )
+
+
 def gradle_artifacts(android):
+    gradle = os.path.join(android, "gradlew.bat" if os.name == "nt" else "gradlew")
     tree = subprocess.run(
-        ["./gradlew", "-q", ":app:dependencies", "--configuration", "releaseRuntimeClasspath"],
+        [gradle, "-q", ":app:dependencies", "--configuration", "releaseRuntimeClasspath"],
         cwd=android,
         check=True,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
     ).stdout
     found = set()
     for line in tree.splitlines():
@@ -211,18 +224,32 @@ def gradle_artifacts(android):
     return sorted(found)
 
 
+# Before the licence of the app itself.
+ABOUT = """FaceShip
+Copyright (C) 2026 the FaceShip contributors
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation, either version 3 of the License,
+or (at your option) any later version. It comes without any warranty. The licence follows.
+
+Its source is at https://github.com/tangerineturtle1/Faceship, each release's under the tag with its
+number (v1.1.4 is that of 1.1.4).
+
+"""
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--android", required=True)
     parser.add_argument("--out", required=True)
-    parser.add_argument("--texts", required=True, help="committed license texts (Apache-2.0, Nunito)")
+    parser.add_argument("--texts", required=True, help="committed license texts (Apache-2.0, crates without a file of their own)")
     args = parser.parse_args()
     android = args.android
     notices = Notices(args.out)
 
     notices.add(
         "app",
-        "FaceShip Android", "", "GPL-3.0-or-later", read(os.path.join(android, "..", "LICENSE")), "faceship-GPL-3.0.txt"
+        "FaceShip", "", "GPL-3.0-or-later", ABOUT + read(os.path.join(android, "..", "LICENSE")), "faceship-GPL-3.0.txt"
     )
     sdl_notices(notices, android, read(os.path.join(args.texts, "apache-2.0.txt")))
     adrenotools = os.path.join(android, "adrenotools", "libadrenotools")
@@ -244,8 +271,8 @@ def main():
         read(os.path.join(android, "libarchive", "out", "android", "COPYING")),
         "libarchive-COPYING.txt",
     )
-    notices.add("native", "Nunito", "", "OFL-1.1", read(os.path.join(args.texts, "nunito-OFL.txt")), "nunito-OFL.txt")
 
+    apache = read(os.path.join(args.texts, "apache-2.0.txt"))
     missing = []
     for crate in shipped_crates(os.path.join(android, "front")):
         text = crate_text(crate)
@@ -254,13 +281,14 @@ def main():
         if text is None and os.path.isfile(stand_in):
             text = read(stand_in)
         if text is None:
+            text = apache_text(crate, apache)
+        if text is None:
             missing.append(f"{crate['name']} {crate['version']}")
             continue
         notices.add("rust", crate["name"], crate["version"], crate.get("license") or "", text, f"rust-{crate['name']}.txt")
     if missing:
         sys.exit("crates with no license file: " + ", ".join(missing))
 
-    apache = read(os.path.join(args.texts, "apache-2.0.txt"))
     for group, artifact, version in gradle_artifacts(android):
         if not f"{group}:{artifact}".startswith(APACHE_GROUPS):
             sys.exit(f"{group}:{artifact}:{version}: license not checked (add its group to APACHE_GROUPS once it is)")

@@ -3,9 +3,6 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.compose)
-    alias(libs.plugins.ksp)
-    alias(libs.plugins.hilt.android)
 }
 
 /**
@@ -25,16 +22,24 @@ val shared = providers.gradleProperty("faceship.shared").orNull.toBoolean()
 // of its own, so they are only in a build asked for by name.
 val dev = providers.gradleProperty("faceship.dev").orNull.toBoolean() && !shared
 
+// One version for every system, the workspace's. Android goes by a whole number that has to grow:
+// 1.1.4 is 10104.
+val (major, minor, patch) = Regex("""(?m)^version = "(\d+)\.(\d+)\.(\d+)"""")
+    .find(providers.fileContents(rootProject.layout.projectDirectory.file("../Cargo.toml")).asText.get())!!
+    .destructured.toList().map(String::toInt)
+
 android {
+    // The code's own name, Brian Jr's, who began the port. The app's ID is another: it is FaceShip's,
+    // and never to change, since Android takes an app with another ID for another app.
     namespace = "jr.brian.faceship"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "jr.brian.faceship"
+        applicationId = "io.github.tangerineturtle1.faceship"
         minSdk = 33
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.1.1"
+        versionCode = major * 10000 + minor * 100 + patch
+        versionName = "$major.$minor.$patch"
         ndk { abiFilters += "arm64-v8a" }
         buildConfigField("boolean", "DEV_EXTRAS", dev.toString())
     }
@@ -46,15 +51,15 @@ android {
         )
     }
 
-    // The ship icon from the player's game files (make-icon.sh) in local builds; else Android's
-    // default icon.
+    // The ship icon from the player's game files (make-icon.sh) in local builds; else FaceShip's own
+    // star, the setup program's.
     val gameIcon = file("icon-from-game")
     val useGameIcon = !shared && gameIcon.isDirectory
     if (useGameIcon) {
-        sourceSets.getByName("main").res.srcDir(gameIcon)
+        sourceSets.getByName("main").res.directories.add(gameIcon.path)
     }
     defaultConfig.manifestPlaceholders["appIcon"] =
-        if (useGameIcon) "@mipmap/ic_launcher" else "@android:drawable/sym_def_app_icon"
+        if (useGameIcon) "@mipmap/ic_launcher" else "@mipmap/ic_faceship"
 
     signingConfigs {
         keystoreProps.getProperty("storeFile")?.let { store ->
@@ -84,7 +89,6 @@ android {
     }
 
     buildFeatures {
-        compose = true
         buildConfig = true
     }
 
@@ -102,26 +106,9 @@ kotlin {
 }
 
 dependencies {
-    val composeBom = platform(libs.androidx.compose.bom)
-
+    // FileProvider, for what the player shares.
     implementation(libs.androidx.core.ktx)
-    implementation(libs.androidx.activity.compose)
-    implementation(composeBom)
-    implementation(libs.androidx.ui)
-    implementation(libs.androidx.ui.tooling.preview)
-    implementation(libs.androidx.material3)
-    debugImplementation(libs.androidx.ui.tooling)
-
-    implementation(libs.androidx.lifecycle.runtime.compose)
-    implementation(libs.androidx.lifecycle.viewmodel)
     implementation(libs.kotlinx.coroutines.android)
-
-    // GameBanana thumbnails and screenshots (browse/GbImages.kt keeps it to GameBanana's image host).
-    implementation(libs.coil.compose)
-    implementation(libs.coil.network.okhttp)
-
-    implementation(libs.hilt.android)
-    ksp(libs.hilt.compiler)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

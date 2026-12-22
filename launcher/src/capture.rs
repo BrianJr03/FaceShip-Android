@@ -165,7 +165,7 @@ mod keys {
 
     /// Every bindable key and mouse button held right now, system-wide. Only call while the
     /// launcher window has focus.
-    pub fn held(_ctx: &eframe::egui::Context) -> Vec<InputBind> {
+    pub fn held(_ctx: &egui::Context) -> Vec<InputBind> {
         thread_local! {
             /// The table's codes on the keyboard layout they were looked up for.
             static CODES: std::cell::RefCell<(usize, Vec<i32>)> = const { std::cell::RefCell::new((0, Vec::new())) };
@@ -191,12 +191,12 @@ mod keys {
     }
 }
 
-#[cfg(not(windows))]
-mod keys {
-    use eframe::egui;
-    use sb4_settings::{InputBind, Key, MouseButton};
+#[cfg(any(not(windows), feature = "sdl-window"))]
+mod names {
+    use sb4_settings::Key;
 
-    fn map_key(key: egui::Key) -> Option<Key> {
+    /// The settings' name of the key egui calls `key`, by its place.
+    pub(super) fn map_key(key: egui::Key) -> Option<Key> {
         use egui::Key as E;
         Some(match key {
             E::A => Key::KeyA,
@@ -279,6 +279,49 @@ mod keys {
         })
     }
 
+    /// The key egui knows at the place of `key`: none for one egui has no name for. The numeric
+    /// pad's digits and Enter are the row's, as egui has them.
+    #[cfg(any(target_os = "android", feature = "sdl-window"))]
+    pub(crate) fn egui_key(key: Key) -> Option<egui::Key> {
+        let key = match key {
+            Key::NumpadEnter => Key::Enter,
+            Key::Numpad0 => Key::Digit0,
+            Key::Numpad1 => Key::Digit1,
+            Key::Numpad2 => Key::Digit2,
+            Key::Numpad3 => Key::Digit3,
+            Key::Numpad4 => Key::Digit4,
+            Key::Numpad5 => Key::Digit5,
+            Key::Numpad6 => Key::Digit6,
+            Key::Numpad7 => Key::Digit7,
+            Key::Numpad8 => Key::Digit8,
+            Key::Numpad9 => Key::Digit9,
+            key => key,
+        };
+        egui::Key::ALL.iter().copied().find(|named| map_key(*named) == Some(key))
+    }
+
+    #[cfg(all(test, any(target_os = "android", feature = "sdl-window")))]
+    #[test]
+    fn a_key_is_named_to_egui_by_its_place() {
+        assert_eq!(egui_key(Key::Enter), Some(egui::Key::Enter));
+        assert_eq!(egui_key(Key::NumpadEnter), Some(egui::Key::Enter));
+        assert_eq!(egui_key(Key::Numpad7), Some(egui::Key::Num7));
+        assert_eq!(egui_key(Key::Equal), Some(egui::Key::Equals));
+        assert_eq!(egui_key(Key::NumpadAdd), Some(egui::Key::Plus));
+        assert_eq!(egui_key(Key::ShiftLeft), None, "a modifier");
+        for key in egui::Key::ALL.iter().copied().filter(|key| map_key(*key).is_some()) {
+            assert_eq!(map_key(key).and_then(egui_key), Some(key));
+        }
+    }
+}
+#[cfg(any(target_os = "android", feature = "sdl-window"))]
+pub(crate) use names::egui_key;
+
+#[cfg(not(windows))]
+mod keys {
+    use super::names::map_key;
+    use sb4_settings::{InputBind, Key, MouseButton};
+
     /// The keys held, by their place on the keyboard, after `events`: what each key does on the
     /// player's layout does not matter to the game, which reads their places. Every key
     /// event names its place (`physical_key`), and a press that does not is taken as typed.
@@ -347,7 +390,7 @@ mod keys {
 }
 
 /// Every bindable key and mouse button held right now.
-pub fn held_inputs(ctx: &eframe::egui::Context) -> Vec<InputBind> {
+pub fn held_inputs(ctx: &egui::Context) -> Vec<InputBind> {
     keys::held(ctx)
 }
 
@@ -946,7 +989,7 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn keys_are_told_by_their_place_from_their_events() {
-        use eframe::egui::{Event, Key as E, Modifiers};
+        use egui::{Event, Key as E, Modifiers};
         let key = |key, physical_key, pressed| Event::Key { key, physical_key, pressed, repeat: false, modifiers: Modifiers::NONE };
         let mut held = Vec::new();
         // On a French layout the key in A's place types Q.

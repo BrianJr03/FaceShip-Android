@@ -3,8 +3,9 @@
 //! NDK, and packs that with the game's files, and the HD texture pack where it is asked for, into
 //! the one zip the app imports (`android/`): `faceship-game-<game ID>-c<contract>.zip`.
 //!
-//! The NDK and Rust's libraries for Android are the player's to install: this says which is
-//! missing, and how it is got. The zip holds the game, so it is never made inside the checkout.
+//! The NDK is the player's to install, and this says how it is got where it is missing; Rust's
+//! libraries for Android it adds by itself, through rustup. The zip holds the game, so it is never
+//! made inside the checkout.
 
 use crate::{AnyResult, build};
 use sha2::{Digest, Sha256};
@@ -21,23 +22,20 @@ const API: u32 = 31;
 /// number of its own (see `game/app/src/android.rs`).
 const CONTRACT: &[u8] = b"faceship_contract_v";
 /// Where the app looks for a zip put on the device by hand.
-const IMPORT_FOLDER: &str = "/sdcard/Android/data/jr.brian.faceship/files/import/";
+const IMPORT_FOLDER: &str = "/sdcard/Android/data/io.github.tangerineturtle1.faceship/files/import/";
 
 /// Builds the library and packs the zip into `out` (default: `FaceShip-bundles` in the home
 /// folder), with the HD texture pack if `hd`.
 pub fn make(root: &Path, game: &Path, hd: bool, out: Option<&str>) -> AnyResult<()> {
     // All that can be missing is looked for before anything is made: the build takes minutes.
     let out = out_folder(root, out.map(Path::new))?;
-    for file in ["sys/boot.bin", "sys/main.dol"] {
-        if !game.join(file).is_file() {
-            return Err(format!("{} has no {file}: give the folder the game was extracted to (`sb4 extract` makes one)", game.display()).into());
-        }
-    }
+    let game = &game_in(game)?;
     let pack = root.join("hd").join("pack");
     if hd && !pack.join("pack.toml").is_file() {
-        return Err("the HD texture pack has not been made yet: run `sb4 hd-pack`, then this again (or leave out --hd)".into());
+        let how = if crate::setup::is_setup_program() { "make it in the launcher (Check for Updates, HD Pack)" } else { "run `sb4 hd-pack`" };
+        return Err(format!("the HD texture pack has not been made yet: {how}, then this again (or leave out --hd)").into());
     }
-    let ndk = find_ndk(&|name| std::env::var_os(name).filter(|v| !v.is_empty()), &default_sdk())?;
+    let ndk = find_ndk(&|name| std::env::var_os(name).filter(|v| !v.is_empty()), &default_sdk())?.new_enough()?;
     ensure_target(&root.join("game"))?;
     println!("Android's NDK: {}", ndk.folder.display());
 
@@ -51,9 +49,42 @@ pub fn make(root: &Path, game: &Path, hd: bool, out: Option<&str>) -> AnyResult<
     let size = std::fs::metadata(&bundle).map_or(0, |m| m.len());
     println!("\nMade: {} ({:.1} GB)", bundle.display(), size as f64 / 1e9);
     println!("It is made from your copy of the game: keep it on your own devices.");
-    println!("Copy it to the device and choose it in the app (Import game bundle), or, with the device connected:");
+    println!("Copy it to the device and choose it in the app (Game Files, Import Game Bundle), or, with the device connected and the app started once, put it in the app's folder and choose the same:");
     println!("  adb push \"{}\" {IMPORT_FOLDER}", bundle.display());
     Ok(())
+}
+
+/// Where the copy of FaceShip in `root` is of another version than this program, has that copy's own
+/// tools built and gives their program, which is to make the zip instead: the recompiler and the
+/// crates its code is for change together. None where this program is of that version.
+pub fn its_own_tools(root: &Path) -> AnyResult<Option<PathBuf>> {
+    let toml = std::fs::read_to_string(root.join("Cargo.toml"))?;
+    let theirs = version_in(&toml).ok_or(format!("{} does not say which version of FaceShip it is", root.join("Cargo.toml").display()))?;
+    if theirs == env!("CARGO_PKG_VERSION") {
+        return Ok(None);
+    }
+    if !root.join("game").join("android").join("Cargo.toml").is_file() {
+        return Err(format!("the copy of FaceShip there is version {theirs}, which has nothing for Android yet: update it first (Check for Updates in its launcher, or start this setup program and choose that folder), then run this again").into());
+    }
+    if std::env::current_exe()?.starts_with(root) {
+        return Err(format!("this sb4 is of version {}, and the source it is in is {theirs}: build it again (`cargo build --release -p sb4`), then run this again", env!("CARGO_PKG_VERSION")).into());
+    }
+    println!("That copy is version {theirs}, and this program {}: the copy's own tools make the zip.", env!("CARGO_PKG_VERSION"));
+    build::own_tools(root).map(Some)
+}
+
+/// The workspace's version, as its `Cargo.toml` has it.
+fn version_in(toml: &str) -> Option<&str> {
+    toml.lines().find_map(|line| line.trim_end().strip_prefix("version = \"")?.strip_suffix('"'))
+}
+
+/// The folder in `given` that the zip takes the game's files from: itself, or a Dolphin extraction's
+/// `DATA` in it.
+fn game_in(given: &Path) -> Result<PathBuf, String> {
+    [given.to_path_buf(), given.join("DATA")]
+        .into_iter()
+        .find(|dir| ["boot.bin", "main.dol"].iter().all(|file| dir.join("sys").join(file).is_file()))
+        .ok_or(format!("{} has no sys/boot.bin and sys/main.dol: give the folder the game was extracted to", given.display()))
 }
 
 /// The folder the zip goes to, made if need be; never one inside the checkout, which is public
@@ -97,7 +128,24 @@ struct Ndk {
     bin: PathBuf,
 }
 
+/// The oldest NDK that will do: from this one on, what it links runs on devices with 16 KB pages.
+const OLDEST_NDK: u32 = 28;
+
 impl Ndk {
+    /// This one, unless it says it is too old. (Building for minutes, it would fail at the link.)
+    fn new_enough(self) -> Result<Ndk, String> {
+        let says = std::fs::read_to_string(self.folder.join("source.properties")).unwrap_or_default();
+        let version = says.lines().find_map(|line| line.strip_prefix("Pkg.Revision")?.trim_start().strip_prefix('=').map(str::trim));
+        match version.and_then(|version| version.split('.').next()?.parse::<u32>().ok()) {
+            Some(major) if major < OLDEST_NDK => Err(format!(
+                "the Android NDK in {} is version {}, and {OLDEST_NDK} or newer is needed: install a newer \"NDK (Side by side)\" in Android Studio's SDK Manager, or get it from https://developer.android.com/ndk/downloads and set ANDROID_NDK_HOME to its folder",
+                self.folder.display(),
+                version.unwrap_or_default()
+            )),
+            _ => Ok(self),
+        }
+    }
+
     /// The NDK in `folder`, if one is there.
     fn at(folder: &Path) -> Option<Ndk> {
         let hosts = std::fs::read_dir(folder.join("toolchains").join("llvm").join("prebuilt")).ok()?;
@@ -156,18 +204,26 @@ fn find_ndk(env: &dyn Fn(&str) -> Option<OsString>, sdk: &Option<PathBuf>) -> Re
     ))
 }
 
-/// Fails, saying what to do, where the Rust that the workspace `dir` is built with has no libraries
-/// for Android. (It is found as the build finds it, which may be another than the first on the path.)
+/// Has rustup add Rust's libraries for Android where the Rust that the workspace `dir` is built with
+/// has none; where that fails, says what to do. (That Rust is found as the build finds it, which may
+/// be another than the first on the path.)
 fn ensure_target(dir: &Path) -> Result<(), String> {
     let env = build::child_env(dir, "cargo");
-    let toolchain = env.iter().find(|(name, _)| name == "RUSTUP_TOOLCHAIN").map(|(_, name)| name.to_string_lossy().into_owned());
-    let asked = build::command("rustc").args(["--print", "target-libdir", "--target", TARGET]).current_dir(dir).envs(env).output().map_err(|e| format!("Rust could not be asked for its Android libraries: {e}"))?;
-    let folder = PathBuf::from(String::from_utf8_lossy(&asked.stdout).trim());
-    if asked.status.success() && folder.is_dir() {
+    let there = || -> Result<bool, String> {
+        let asked = build::command("rustc").args(["--print", "target-libdir", "--target", TARGET]).current_dir(dir).envs(env.clone()).output().map_err(|e| format!("Rust could not be asked for its Android libraries: {e}"))?;
+        Ok(asked.status.success() && Path::new(String::from_utf8_lossy(&asked.stdout).trim()).is_dir())
+    };
+    if there()? {
         return Ok(());
     }
+    println!("Adding Rust's libraries for Android (rustup target add {TARGET})");
+    let added = build::command("rustup").args(["target", "add", TARGET]).current_dir(dir).envs(env.clone()).status();
+    if added.is_ok_and(|status| status.success()) && there()? {
+        return Ok(());
+    }
+    let toolchain = env.iter().find(|(name, _)| name == "RUSTUP_TOOLCHAIN").map(|(_, name)| name.to_string_lossy().into_owned());
     let of = toolchain.map_or(String::new(), |name| format!("--toolchain {name} "));
-    Err(format!("Rust has no libraries for Android yet: run `rustup target add {of}{TARGET}`, then this again"))
+    Err(format!("Rust has no libraries for Android, and they could not be added: run `rustup target add {of}{TARGET}` in a terminal, then this again (a Rust that did not come from https://rustup.rs has none to add)"))
 }
 
 /// The number of the app contract the library at `path` was built for.
@@ -250,7 +306,8 @@ fn pack_bundle(out: &Path, game: &Path, library: &Path, pack: Option<&Path>) -> 
     );
     let bundle = out.join(format!("faceship-game-{id}-c{contract}.zip"));
     // Under another name until it is whole: one of before stays until then, and none is half made.
-    let part = out.join(format!(".faceship-game-{}.part", std::process::id()));
+    // (One name for it, so that what a stopped run left is written over, not left for good.)
+    let part = out.join(format!(".faceship-game-{id}.part"));
     println!("{} files, {:.1} GB", files.len() + 1, total as f64 / 1e9);
     let written = std::fs::File::create(&part).map_err(AnyError::from).and_then(|file| write_zip(file, &manifest, &files)).and_then(|()| Ok(std::fs::rename(&part, &bundle)?));
     match written {
@@ -337,6 +394,47 @@ mod tests {
         assert!(find_ndk(&env, &Some(dir.clone())).unwrap_err().starts_with("ANDROID_NDK_HOME is "));
         let error = find_ndk(&none, &Some(dir.join("nowhere"))).unwrap_err();
         assert!(error.contains("nowhere") && error.contains("ANDROID_NDK_HOME"), "{error}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_games_files_are_found_in_a_dolphin_extraction_too() {
+        let dir = folder("game");
+        for (given, holds) in [("setup", "setup"), ("dolphin", "dolphin/DATA")] {
+            for file in ["boot.bin", "main.dol"] {
+                put(dir.join(holds).join("sys").join(file), b"x");
+            }
+            assert_eq!(game_in(&dir.join(given)).unwrap(), dir.join(given).join(Path::new(holds).strip_prefix(given).unwrap()).components().collect::<PathBuf>());
+        }
+        put(dir.join("half/sys/boot.bin"), b"x");
+        assert!(game_in(&dir.join("half")).unwrap_err().contains("extracted to"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_ndk_that_is_too_old_is_said_before_anything_is_built() {
+        let dir = folder("old-ndk");
+        let ndk = || Ndk { folder: dir.clone(), bin: dir.join("bin") };
+        assert_eq!(ndk().new_enough(), Ok(ndk()), "one that does not say is tried");
+        for (says, good) in [("21.4.7075529", false), ("27.3.13750724", false), ("28.2.13676358", true), ("29.0.1", true)] {
+            put(dir.join("source.properties"), format!("Pkg.Desc = Android NDK\r\nPkg.Revision = {says}\r\n").as_bytes());
+            assert_eq!(ndk().new_enough().is_ok(), good, "{says}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_copy_of_another_version_is_told_from_this_one() {
+        assert_eq!(version_in("[workspace.package]\r\nedition = \"2024\"\r\nversion = \"1.2.3\"\r\n[workspace.dependencies]\r\nx = { version = \"9\" }\r\n"), Some("1.2.3"));
+        assert_eq!(version_in("[workspace]\n"), None);
+        // (This source's own: this program's version.)
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+        assert_eq!(its_own_tools(&root).unwrap(), None);
+        // One from before there was anything for Android.
+        let dir = folder("old-copy");
+        put(dir.join("Cargo.toml"), b"[workspace.package]\nversion = \"1.1.3\"\n");
+        let error = its_own_tools(&dir).unwrap_err().to_string();
+        assert!(error.contains("1.1.3") && error.contains("update it first"), "{error}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

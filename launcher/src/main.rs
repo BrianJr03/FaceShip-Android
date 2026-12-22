@@ -82,6 +82,11 @@ Options for scripted screenshots:
   --play                         press Play once the window is up
   --open-list <name>             open a drop-down list: monitor, resolution, refresh, audio_device
   --size <width>x<height>        window size in points
+  --phone                        draw the screens as on a phone, for fingers (--size 780x360 is a
+                                 phone's screen)
+  --app-home <folder>            in a development build with the window it has on Android: be the
+                                 launcher of an app that has its files in this folder (with
+                                 --game-folder, the game elsewhere); nothing is picked or played
   --scroll <points>              scroll the screen's rows this far down (past their end shows
                                  nothing)
   --pointer <x>,<y>              draw the pointer at this position
@@ -182,6 +187,17 @@ fn run() -> Result<(), String> {
             }
             "--play" => options.press_play = true,
             "--pointer-held" => options.pointer_held = true,
+            "--phone" => sb4_look::ui::set_phone(true),
+            #[cfg(feature = "sdl-window")]
+            "--app-home" => {
+                let home = PathBuf::from(value(&mut i, "--app-home")?);
+                let pretend = sb4_launcher::host::Pretend::default();
+                let program = home.join("libmain.so");
+                if program.is_file() {
+                    pretend.answer("program", &format!("ready:{}", program.display()));
+                }
+                options.host = Some(sb4_launcher::host::Host::new(home, std::sync::Arc::new(pretend)));
+            }
             "--open-list" => options.open_list = Some(value(&mut i, "--open-list")?),
             "--nand" => options.nand = Some(PathBuf::from(value(&mut i, "--nand")?)),
             "--dolphin" => options.dolphin = Some(PathBuf::from(value(&mut i, "--dolphin")?)),

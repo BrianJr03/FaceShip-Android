@@ -172,11 +172,69 @@ impl NavInput {
     }
 }
 
-/// The interface scale for a window: 1.0 at 1180 x 720 points.
+thread_local! {
+    /// Whether the screens are a phone's (see [`phone`]).
+    static PHONE: Cell<bool> = const { Cell::new(cfg!(target_os = "android")) };
+    /// Whether keys or a gamepad did the last thing on a phone's screens (see [`by_finger`]).
+    static BY_KEYS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether this thread's screens are a phone's or an Android handheld's: they are worked with
+/// fingers (a page is dragged to scroll it), and what only a computer has is left out. So on
+/// Android, and where [`set_phone`] asked for it: a test, or a look at them on a computer.
+pub fn phone() -> bool {
+    PHONE.with(Cell::get)
+}
+
+/// Draws this thread's screens as a phone's from now on (see [`phone`]), or as a computer's.
+pub fn set_phone(on: bool) {
+    PHONE.with(|phone| phone.set(on));
+}
+
+/// Whether a phone's screens are worked with a finger now, and not with keys or a gamepad: no row
+/// is marked then as the one the keys are on, and no buttons are named that would do something.
+pub fn by_finger() -> bool {
+    phone() && !BY_KEYS.with(Cell::get)
+}
+
+/// Notes what this frame's input came from (see [`by_finger`]): `nav`, the moves of the keys and
+/// the gamepad, or a finger put down. Called before anything of the frame is laid out.
+pub fn note_hand(ctx: &egui::Context, nav: &NavInput) {
+    if nav.any() {
+        BY_KEYS.with(|keys| keys.set(true));
+    } else if ctx.input(|i| i.pointer.any_pressed()) {
+        BY_KEYS.with(|keys| keys.set(false));
+    }
+}
+
+/// Sets egui up for fingers, on a phone (see [`phone`]): a tap may slip a little, and one beside
+/// a control still finds it.
+pub fn use_fingers(ctx: &egui::Context) {
+    if !phone() {
+        return;
+    }
+    ctx.options_mut(|options| options.input_options.max_click_dist = 10.0);
+    ctx.style_mut(|style| style.interaction.interact_radius = 8.0);
+}
+
+/// How large a window is beside the 1180 x 720 points the screens are laid out for.
+fn window_scale(screen: egui::Rect) -> f32 {
+    (screen.height() / 720.0).min(screen.width() / 1180.0)
+}
+
+/// Whether `screen` is a phone's that is too small for a menu and its window side by side: one of
+/// them has the whole of it then (see `settings::layout`). A tablet has room for both.
+pub fn compact(screen: egui::Rect) -> bool {
+    phone() && window_scale(screen) < 0.9
+}
+
+/// The interface scale for a window: 1.0 at 1180 x 720 points; on a small phone's screen, which
+/// holds less, at 680 x 420.
 pub fn interface_scale(screen: egui::Rect) -> f32 {
-    (screen.height() / 720.0)
-        .min(screen.width() / 1180.0)
-        .clamp(0.7, 2.5)
+    if compact(screen) {
+        return (screen.height() / 420.0).min(screen.width() / 680.0).clamp(0.7, 1.15);
+    }
+    window_scale(screen).clamp(0.7, 2.5)
 }
 
 /// Everything a control needs in order to draw itself and make a sound.
@@ -474,6 +532,20 @@ mod tests {
         assert_eq!((motion_at(12.5), motion_at(40.0)), (3.0, 3.0));
         set_motion_clock(None);
         assert_eq!(motion_at(12.5), 12.5);
+    }
+
+    #[test]
+    fn a_phones_screen_holds_less_and_only_where_it_is_one() {
+        let screen = |w, h| egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h));
+        // (Each test runs on its own thread, and so sets its own.)
+        assert!(!compact(screen(780.0, 360.0)));
+        assert_eq!(interface_scale(screen(780.0, 360.0)), 0.7);
+        set_phone(true);
+        assert!(compact(screen(780.0, 360.0)) && compact(screen(960.0, 540.0)));
+        assert!(interface_scale(screen(780.0, 360.0)) > 0.85, "large enough for a finger");
+        // A tablet has the computer's screens.
+        assert!(!compact(screen(1280.0, 800.0)));
+        assert_eq!(interface_scale(screen(1180.0, 720.0)), 1.0);
     }
 
     #[test]

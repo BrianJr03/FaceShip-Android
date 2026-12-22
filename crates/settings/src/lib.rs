@@ -1722,6 +1722,32 @@ impl SensorBar {
     }
 }
 
+/// Whether a phone's touch screen has controls to play on over the picture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TouchControls {
+    On,
+    Off,
+    /// While nothing else is played on: a gamepad's first press hides them, and a finger on the
+    /// screen brings them back. Last, as serde wants it so: also what any word the file has here
+    /// that is not known reads as.
+    #[default]
+    #[serde(other)]
+    Auto,
+}
+
+impl TouchControls {
+    pub const ALL: [Self; 3] = [Self::Auto, Self::On, Self::Off];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Automatic",
+            Self::On => "On",
+            Self::Off => "Off",
+        }
+    }
+}
+
 /// What the player plays on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Device {
@@ -1857,6 +1883,11 @@ pub struct InputSettings {
     pub wii_remote_sensitivity: f32,
     /// Where the sensor bar is.
     pub sensor_bar: SensorBar,
+    /// The controls on a phone's touch screen: whether there are any, how large, as a multiplier
+    /// (0.6 to 1.6), and how well they are seen (0.2 to 1.0).
+    pub touch_controls: TouchControls,
+    pub touch_size: f32,
+    pub touch_opacity: f32,
     /// Keyboard and mouse bindings for each action.
     pub keyboard: Bindings<InputBind>,
     /// Gamepad bindings for each action.
@@ -1901,6 +1932,9 @@ impl Default for InputSettings {
             wii_remote: false,
             wii_remote_sensitivity: 1.0,
             sensor_bar: SensorBar::Below,
+            touch_controls: TouchControls::Auto,
+            touch_size: 1.0,
+            touch_opacity: 0.6,
             keyboard: bindings::default_keyboard(),
             gamepad: bindings::default_gamepad(),
             fast_forward_key: Bound(Some(InputBind::Key(Key::Backquote))),
@@ -1927,6 +1961,8 @@ impl InputSettings {
         self.rumble_strength = fix(self.rumble_strength, 0.1, 1.0, 1.0);
         self.motion_speed = fix(self.motion_speed, 0.25, 4.0, 1.0);
         self.wii_remote_sensitivity = fix(self.wii_remote_sensitivity, 0.5, 2.0, 1.0);
+        self.touch_size = fix(self.touch_size, 0.6, 1.6, 1.0);
+        self.touch_opacity = fix(self.touch_opacity, 0.2, 1.0, 0.6);
         self.keep_fast_forward_apart();
     }
 
@@ -2506,6 +2542,9 @@ pub struct LauncherSettings {
     pub music_track: String,
     /// Move on through the game's tracks in a random order instead of repeating one.
     pub music_shuffle: bool,
+    /// Android: draw the game with the device's own graphics driver, though the player has put
+    /// another one in the app.
+    pub system_driver: bool,
 }
 
 impl Default for LauncherSettings {
@@ -2514,6 +2553,7 @@ impl Default for LauncherSettings {
             mute_music: false,
             music_track: String::new(),
             music_shuffle: false,
+            system_driver: false,
         }
     }
 }
@@ -2984,6 +3024,19 @@ mod tests {
     #[test]
     fn the_second_player_is_off_unless_the_file_says_who_plays_it() {
         assert_eq!(Settings::default().input.co_star, CoStar::Off);
+        // The touch screen's controls, kept within what there is room for.
+        let touch = |text: &str| {
+            let i = Settings::from_toml(&format!("[input]\n{text}")).unwrap().input;
+            (i.touch_controls, i.touch_size, i.touch_opacity)
+        };
+        assert_eq!(touch(""), (TouchControls::Auto, 1.0, 0.6));
+        assert_eq!(touch("touch_controls = \"off\"\ntouch_size = 9.0\ntouch_opacity = 0.0\n"), (TouchControls::Off, 1.6, 0.2));
+        assert_eq!(touch("touch_controls = \"sometimes\"\ntouch_size = 1.25\n"), (TouchControls::Auto, 1.25, 0.6));
+        for how in TouchControls::ALL {
+            let mut s = Settings::default();
+            s.input.touch_controls = how;
+            assert_eq!(Settings::from_toml(&s.to_toml().unwrap()).unwrap().input.touch_controls, how);
+        }
         assert_eq!(Settings::from_toml("").unwrap().input.co_star, CoStar::Off);
         for (word, who) in
             [("mouse", CoStar::Mouse), ("gamepad", CoStar::Gamepad), ("headset", CoStar::Headset), ("wii_remote", CoStar::WiiRemote), ("off", CoStar::Off), ("balance_board", CoStar::Off)]

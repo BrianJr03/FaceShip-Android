@@ -1,10 +1,9 @@
 #!/bin/sh
 # The app's launcher icon: the launcher's picture of the ship, drawn from your game files (so it is
 # made here and never committed), at each of Android's densities in app/icon-from-game. Without it
-# the app has Android's default icon. Only local builds use it: a build with -Pfaceship.shared=true
-# leaves it out. Home's ship is not made here: it is to come from the game files on the device.
-# Needs the launcher built (`sb4 build`) and, for the resizing, macOS's sips or ImageMagick. With the
-# HD texture pack built, the ship comes from the pack's sharper copy.
+# the app has FaceShip's star. Only local builds use it: a build with -Pfaceship.shared=true
+# leaves it out. Needs the launcher built (`sb4 build`) and, for the resizing, macOS's sips or
+# ImageMagick. With the HD texture pack built, the ship comes from the pack's sharper copy.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(dirname "$HERE")

@@ -10,6 +10,10 @@ pub fn bin_name() -> &'static str {
     if cfg!(windows) { "Recycle Bin" } else { "Trash" }
 }
 
+/// Whether the system has a bin. Android's holds pictures and films only: there a folder is
+/// deleted, and the question says so.
+pub const HAS_BIN: bool = cfg!(not(target_os = "android"));
+
 /// Moves `path` (a file or a folder) to the system's bin.
 pub fn to_bin(path: &Path) -> io::Result<()> {
     if !path.exists() {
@@ -94,7 +98,17 @@ mod platform {
     }
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(target_os = "android")]
+mod platform {
+    use std::io;
+    use std::path::Path;
+
+    pub fn to_bin(path: &Path) -> io::Result<()> {
+        if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) }
+    }
+}
+
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
 mod platform {
     use std::io;
     use std::path::{Path, PathBuf};
@@ -147,6 +161,7 @@ mod platform {
 /// drive is on that drive, and the folders above the link are not. (`path` itself may be a link,
 /// which is what is moved then.)
 #[cfg(unix)]
+#[cfg_attr(target_os = "android", allow(dead_code))]
 fn whole_path(path: &Path) -> io::Result<PathBuf> {
     let whole = std::path::absolute(path)?;
     match (whole.parent(), whole.file_name()) {
@@ -158,6 +173,7 @@ fn whole_path(path: &Path) -> io::Result<PathBuf> {
 /// The top folder of the drive `path` (a [`whole_path`]) is on: the last folder up from it on the
 /// same device.
 #[cfg(unix)]
+#[cfg_attr(target_os = "android", allow(dead_code))]
 fn drive_top(path: &Path) -> io::Result<PathBuf> {
     use std::os::unix::fs::MetadataExt;
     let mut top = path.parent().ok_or_else(|| io::Error::other("no folder"))?.to_path_buf();
@@ -192,7 +208,7 @@ fn free_name(folder: &Path, path: &Path) -> io::Result<PathBuf> {
 /// note of where it was and when (`date`) that puts it back. `top`: the top folder of the drive
 /// whose own Trash it is, which the note says where it was from (the spec has file managers
 /// read a whole path only in the home folder's).
-#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+#[cfg_attr(any(not(unix), target_os = "macos", target_os = "android"), allow(dead_code))]
 fn to_free_desktop_trash(trash: &Path, path: &Path, date: &str, top: Option<&Path>) -> io::Result<()> {
     let (files, info) = (trash.join("files"), trash.join("info"));
     std::fs::create_dir_all(&files)?;
@@ -235,6 +251,7 @@ fn to_free_desktop_trash(trash: &Path, path: &Path, date: &str, top: Option<&Pat
 }
 
 /// `path` as a Trash note writes it: percent-escaped, as in a URL, except for `/`.
+#[cfg_attr(any(not(unix), target_os = "macos", target_os = "android"), allow(dead_code))]
 fn escaped(path: &str) -> String {
     let mut out = String::new();
     for b in path.bytes() {

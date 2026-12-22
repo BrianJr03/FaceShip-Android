@@ -1,3 +1,13 @@
+FaceShip
+Copyright (C) 2026 the FaceShip contributors
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation, either version 3 of the License,
+or (at your option) any later version. It comes without any warranty. The licence follows.
+
+Its source is at https://github.com/tangerineturtle1/Faceship, each release's under the tag with its
+number (v1.1.4 is that of 1.1.4).
+
                     GNU GENERAL PUBLIC LICENSE
                        Version 3, 29 June 2007
 

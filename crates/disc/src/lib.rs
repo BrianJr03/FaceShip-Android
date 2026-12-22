@@ -15,9 +15,9 @@ mod wia;
 mod wii;
 
 pub use aes::Aes128;
-pub use container::{Ciso, DiscImage, Wbfs, open_image};
+pub use container::{Ciso, DiscImage, Wbfs, open_image, open_image_file};
 pub use wia::Wia;
-pub use extract::{ExtractSummary, extract_image, extract_partition, system_files};
+pub use extract::{ExtractSummary, extract_image, extract_opened, extract_partition, extracted_size, system_files};
 pub use fst::{BootInfo, Fst, FstFile, sanitize as safe_name, with_files_added, with_files_moved};
 pub use replaced::{replaced, replaced_in, set_replaced};
 pub use wii::{

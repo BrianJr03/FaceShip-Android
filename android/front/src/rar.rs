@@ -12,7 +12,7 @@ use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use crate::mod_install::STOPPED;
+use sb4_launcher::mod_install::STOPPED;
 use crate::sevenz::{MAX_BYTES, MAX_FILES, inside};
 
 #[repr(C)]

@@ -498,7 +498,7 @@ impl State {
     }
 
     /// The question about building the game for another version, drawn over every screen.
-    pub(crate) fn draw_change_question(&mut self, ctx: &eframe::egui::Context, cx: &crate::ui::Cx) {
+    pub(crate) fn draw_change_question(&mut self, ctx: &egui::Context, cx: &crate::ui::Cx) {
         let Some(to) = self.updates.change.asking else { return };
         // It was answered elsewhere, or the files went back to the version the program is of.
         if self.files_version != Some(to) || self.updates.change.running() {

@@ -56,13 +56,22 @@ class GameLibraryImporter(
 ) {
     private val temp: File get() = File(target.parentFile, target.name + TEMP_SUFFIX)
 
-    /** The new library, or a [LibraryImportException]; cancellation is rethrown. */
-    suspend fun import(source: LibrarySource, onProgress: (ImportProgress) -> Unit): Result<File> = withContext(io) {
+    /**
+     * The new library, or a [LibraryImportException]; cancellation is rethrown. [onFinishing] is told
+     * just before the library is put in place: a cancellation after it would come too late.
+     */
+    suspend fun import(
+        source: LibrarySource,
+        onFinishing: () -> Unit = {},
+        onProgress: (ImportProgress) -> Unit,
+    ): Result<File> = withContext(io) {
         try {
             if ((source.sizeBytes ?: 0) > maxBytes) throw LibraryImportException(ImportProblem.TooLarge)
             target.parentFile?.mkdirs()
             copy(source, temp, onProgress)
             check(temp)
+            onFinishing()
+            currentCoroutineContext().ensureActive()
             Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
             linkFailure.delete()
             Result.success(target)

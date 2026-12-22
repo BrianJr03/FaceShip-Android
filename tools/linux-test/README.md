@@ -1,8 +1,8 @@
 # Trying FaceShip's setup on Linux
 
-The Linux setup and the Linux port have been built and unit-tested on Windows, and type-checked for
-Linux, but not yet run on a Linux PC with a GPU. This folder is for the person who does that. You need
-no Rust knowledge: run the script, send back what it wrote, and say what you saw.
+The Linux setup and the Linux port are built and tested on Windows and in WSL, which has no graphics
+card. Contributors have played on Linux with AMD and NVIDIA cards, but every system is another. This
+folder is for the person who tries theirs. You need no Rust knowledge: run the script, send back what it wrote, and say what you saw.
 
 ## What you need
 
@@ -105,13 +105,11 @@ you heard, which pad, and anything that looked wrong. `RESULT.txt` has one line 
 
 ## What is known not to be there
 
-- **NVIDIA DLSS** (and its Ray Reconstruction and frame generation): NVIDIA's kits are for Windows
-  only; on Linux `sb4 build` leaves out all upscaler kits, so the game has only its own upscaling
-  passes there (the FSR-style ones; not yet run on Linux).
-- **Intel XeSS** and **AMD's FSR frame generation**: the same reason; their programs are Windows
-  programs. The game's own upscaling and its own frame interpolation ("frames between") work
-  without them, but have not been seen on Linux.
-- **Path tracing** is written for any GPU with Vulkan ray tracing; on Linux it has not been run, so
+- **DLSS frame generation**, **Intel XeSS** and **AMD's FSR frame generation**: their programs are
+  Windows programs. NVIDIA DLSS and its Ray Reconstruction are there since 1.1.3, on x86-64 with an RTX
+  card, through NVIDIA's driver. FSR is the game's own passes, and its own frame interpolation ("frames
+  between") works without any of them.
+- **Path tracing** is written for any GPU with Vulkan ray tracing; it has not been seen on Linux here, so
   expect it to need a recent Mesa or NVIDIA driver, and say what happens.
 - **HDR**: Linux does not say whether a screen can show HDR; it works under gamescope, elsewhere the
   picture is SDR.

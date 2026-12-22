@@ -3,8 +3,9 @@
 
 use crate::capture::Pads;
 use crate::gamefiles::GameChecks;
+use crate::host::{Host, Program};
 use crate::monitors::Monitor;
-use eframe::egui::Id;
+use egui::Id;
 use sb4_settings::{Action, InputBind, Settings, SettingsError};
 // The settings screen's own types, shared with the game's settings menu.
 pub use sb4_look::settings::{CAPTURE_SECONDS, Capture, CaptureKind, Focus, Tab};
@@ -45,9 +46,10 @@ impl Screen {
     }
 }
 
-/// The settings pages this system has. macOS has no VR runtime, so it has no VR page.
+/// The settings pages this system has. macOS and Android have no VR runtime, so they have no VR
+/// page.
 pub fn settings_tabs() -> &'static [Tab] {
-    Tab::OFFERED
+    Tab::offered()
 }
 
 /// Which of the upscalers' kits are there, and can be used on this system.
@@ -80,6 +82,8 @@ pub struct Looked {
     disc_version: Option<sb4_settings::Region>,
     game_exe: PathBuf,
     game_built: bool,
+    /// The app's word on the program, where the launcher is an app's.
+    program: Option<Program>,
     hd_pack: Option<PathBuf>,
     kits: Option<PathBuf>,
     kit_files: KitFiles,
@@ -87,10 +91,24 @@ pub struct Looked {
 
 impl Looked {
     /// Looks at `game`'s paths, and for the game's program (`game_exe` is where it was).
-    fn of(game: &sb4_settings::GameSettings, game_exe: &std::path::Path) -> Looked {
+    fn of(game: &sb4_settings::GameSettings, game_exe: &std::path::Path, host: Option<&Host>) -> Looked {
         let checks = GameChecks::run(game);
         let files_version = crate::gamefiles::chosen_version(game);
         let disc_version = game.disc_image.as_deref().and_then(crate::gamefiles::disc_image_version);
+        if let Some(host) = host {
+            let program = host.program();
+            return Looked {
+                checks,
+                files_version,
+                disc_version,
+                game_built: program.is_ready(),
+                game_exe: program_file(&program, host),
+                program: Some(program),
+                hd_pack: host.hd_pack(),
+                kits: None,
+                kit_files: KitFiles::default(),
+            };
+        }
         let dir = launcher_dir();
         let kits = dir.as_deref().and_then(find_kits);
         let kit_files = KitFiles::of(kits.as_deref());
@@ -103,6 +121,7 @@ impl Looked {
                 disc_version,
                 game_built: chosen.is_file(),
                 game_exe: chosen.clone(),
+                program: None,
                 hd_pack: dir.as_deref().and_then(find_hd_pack),
                 kits,
                 kit_files,
@@ -123,10 +142,19 @@ impl Looked {
             disc_version,
             game_built: game_exe.is_file(),
             game_exe,
+            program: None,
             hd_pack: dir.as_deref().and_then(find_hd_pack),
             kits,
             kit_files,
         }
+    }
+}
+
+/// The program's file, or where an app would have it.
+fn program_file(program: &Program, host: &Host) -> PathBuf {
+    match program {
+        Program::Ready(path) => path.clone(),
+        _ => host.home().join("import").join("libmain.so"),
     }
 }
 
@@ -226,6 +254,9 @@ pub struct State {
     devices_checked: f64,
     /// The graphics cards the game could draw with, by name (those Vulkan lists).
     pub gpus: Vec<String>,
+    /// How far a phone's cutouts and rounded corners reach into the window, in points: left, top,
+    /// right, bottom. Nothing elsewhere.
+    pub insets: [f32; 4],
     /// One of them traces rays (Vulkan's ray queries): the game can path trace.
     pub ray_tracing: bool,
     pub popup: Option<Popup>,
@@ -237,6 +268,12 @@ pub struct State {
     pub capture: Option<Capture>,
     /// A file dialog running on its own thread.
     pub dialog: Option<(PathTarget, Receiver<Option<PathBuf>>)>,
+    /// The app the launcher is the screen of, where it is one's (Android).
+    pub host: Option<Host>,
+    /// Its word on the game's program.
+    pub program: Option<Program>,
+    /// What the app was asked for from the Game Files screen (see `app_files`).
+    pub app: crate::app_files::AppFiles,
     /// Where the game program is expected: next to the launcher.
     pub game_exe: PathBuf,
     pub game_built: bool,
@@ -316,6 +353,14 @@ pub struct State {
     pub extraction: Option<crate::extract::Job>,
     /// The HD texture pack: what is there, a build under way, removing it.
     pub hd: crate::hdpack::Manager,
+}
+
+/// What is said in an app that has no game program.
+pub const PROGRAM_NEEDED: &str = "The game program is made on your computer from your own disc. Import the game bundle that has it on the Game Files screen.";
+
+/// What is said in an app whose game program is of another version than the files.
+pub fn version_words(files: sb4_settings::Region, program: sb4_settings::Region) -> String {
+    format!("Your game files are the {} version, and the game program is for the {} version. Import a game bundle made from your disc.", files.name(), program.name())
 }
 
 /// File name of the game program the launcher starts.
@@ -430,6 +475,12 @@ fn modified(path: &std::path::Path) -> Option<std::time::SystemTime> {
 
 impl State {
     pub fn new(settings_path: PathBuf) -> State {
+        State::in_app(settings_path, None)
+    }
+
+    /// The same for a launcher that is the screen of the app `host`: the game, its program and all
+    /// the rest are in the app's folder.
+    pub fn in_app(settings_path: PathBuf, host: Option<Host>) -> State {
         // A file that cannot be read at all gives the defaults, which are soon written over it: what
         // it held is kept beside it, and the player is told.
         let unreadable = Settings::keep_unreadable(&settings_path);
@@ -439,13 +490,21 @@ impl State {
             .and_then(|p| p.parent().map(|d| d.to_path_buf()))
             .unwrap_or_else(|| PathBuf::from("."));
         let launcher_dir = launcher_dir().unwrap_or_else(|| exe_dir.clone());
-        let game_exe = settings.game.game_program.clone().unwrap_or_else(|| find_game_exe(&exe_dir));
+        let program = host.as_ref().map(Host::program);
+        let game_exe = match (&host, &program) {
+            (Some(host), Some(program)) => program_file(program, host),
+            _ => settings.game.game_program.clone().unwrap_or_else(|| find_game_exe(&exe_dir)),
+        };
         let monitors = crate::monitors::enumerate();
         // Written with the next change, or as the game is started.
         let mut settings = settings;
         sb4_look::settings::adopt_monitor(&mut settings.display, &monitors);
         let disk_modified = modified(&settings_path);
-        let updates = crate::updates::Updates::new(&settings_path);
+        let mut updates = crate::updates::Updates::new(&settings_path);
+        if host.is_some() {
+            // An app is updated as one, by the system.
+            updates.checkout = Err(crate::updates::git::UpdateError::NotCheckout);
+        }
         let texture_dump = Settings::texture_dump_dir(&settings_path);
         State {
             checks: GameChecks::run(&settings.game),
@@ -482,6 +541,7 @@ impl State {
             devices_job: None,
             devices_checked: f64::NEG_INFINITY,
             gpus: Vec::new(),
+            insets: [0.0; 4],
             ray_tracing: false,
             popup: None,
             popup_result: None,
@@ -495,13 +555,18 @@ impl State {
             toast: None,
             capture: None,
             dialog: None,
-            game_built: game_exe.is_file(),
+            game_built: program.as_ref().map_or_else(|| game_exe.is_file(), Program::is_ready),
             game_exe,
-            hd_pack: find_hd_pack(&launcher_dir),
+            program,
+            app: Default::default(),
+            hd_pack: match &host {
+                Some(host) => host.hd_pack(),
+                None => find_hd_pack(&launcher_dir),
+            },
             texture_pack_files: None,
             texture_pack_count: None,
             texture_dump,
-            kits: find_kits(&launcher_dir),
+            kits: if host.is_some() { None } else { find_kits(&launcher_dir) },
             kit_files: None,
             look_loading: false,
             screen_changed: 0.0,
@@ -516,13 +581,22 @@ impl State {
             files_job: None,
             paths_job: None,
             extraction: None,
-            hd: crate::hdpack::Manager::new(crate::hdpack::find_root(&launcher_dir)),
+            hd: crate::hdpack::Manager::new(if host.is_some() { None } else { crate::hdpack::find_root(&launcher_dir) }),
+            host,
         }
     }
 
     /// When no game files have been chosen yet and the launcher runs from a development
     /// checkout that has an extracted game, starts with that folder filled in (not yet saved).
+    /// In an app the game's folder is always the app's own.
     pub fn adopt_checkout_game_folder(&mut self) {
+        if let Some(host) = &self.host {
+            let folder = Some(host.game_folder()).filter(|folder| folder.is_dir());
+            if self.settings.game.extracted_dir != folder {
+                self.set_path(PathTarget::ExtractedDir, folder);
+            }
+            return;
+        }
         if self.settings.game.source().is_some() {
             return;
         }
@@ -612,6 +686,11 @@ impl State {
         self.take_in_disk()
     }
 
+    /// [`State::follow_disk`], without waiting for its next look.
+    pub fn look_at_disk_now(&mut self) {
+        self.disk_checked = f64::NEG_INFINITY;
+    }
+
     /// Takes in what the settings file has that the launcher did not write, if the file was
     /// written since it was last looked at.
     fn take_in_disk(&mut self) -> bool {
@@ -686,6 +765,11 @@ impl State {
             self.files_scan = None;
         }
         self.refresh_checks_now();
+        if !self.checks.ready() && self.host.is_some() {
+            self.show_modal("Game files needed", vec!["Import your game bundle or extract your disc image on the Game Files screen, then press Play again.".into()]);
+            self.go(Screen::Files, now);
+            return None;
+        }
         if !self.checks.ready() {
             let summary = self.checks.summary();
             self.show_modal(
@@ -704,6 +788,26 @@ impl State {
         if let Err(e) = self.save() {
             self.show_modal("Couldn't save settings", vec![e.to_string()]);
             return None;
+        }
+        match &self.program {
+            Some(Program::Ready(_)) => {
+                // Another version's program would refuse these files, and none can be made here.
+                if let Some((files, program)) = self.version_mismatch() {
+                    self.show_modal("The game can't start", vec![version_words(files, program)]);
+                    return None;
+                }
+                return Some(self.game_exe.clone());
+            }
+            Some(program) => {
+                let why = match program {
+                    Program::Unusable(why) => *why,
+                    _ => PROGRAM_NEEDED,
+                };
+                self.show_modal("Game program needed", vec![why.into()]);
+                self.go(Screen::Files, now);
+                return None;
+            }
+            None => {}
         }
         if !self.game_exe.is_file() {
             self.show_modal(
@@ -749,7 +853,7 @@ impl State {
             return;
         };
         let dest = crate::extract::destination(&dir);
-        let mut job = crate::extract::Job::start(image, self.settings.game.common_key.clone(), dest);
+        let mut job = crate::extract::Job::start(image.into(), self.settings.game.common_key.clone(), dest.into());
         job.folder_before = self.settings.game.extracted_dir.clone();
         self.extraction = Some(job);
         self.show_toast("Extracting the game from your disc image", now);
@@ -763,7 +867,13 @@ impl State {
         let Some(outcome) = job.finished() else { return };
         let (dest, before) = (job.dest.clone(), job.folder_before.clone());
         self.extraction = None;
+        self.app.forget_picked();
         match outcome {
+            Ok(_) if self.host.is_some() => {
+                self.settings.game.extracted_dir = Some(dest);
+                self.game_files_replaced();
+                self.show_toast("Your game files are in place.", now);
+            }
             Ok(summary) if self.settings.game.extracted_dir == before => {
                 self.set_path(PathTarget::ExtractedDir, Some(dest.clone()));
                 self.remember_game_folder();
@@ -774,6 +884,14 @@ impl State {
                 now,
             ),
             Err(why) => self.show_modal("Couldn't extract the game", vec![why]),
+        }
+    }
+
+    /// Whether the game's process is there, whoever started it.
+    pub(crate) fn game_process_up(&self) -> bool {
+        match &self.host {
+            Some(host) => host.playing(),
+            None => crate::saves::process_running(&self.game_exe).is_some(),
         }
     }
 
@@ -799,6 +917,13 @@ impl State {
         }
     }
 
+    /// What of a phone's `screen` its rounded corners and its camera leave free: where the screens'
+    /// lines go. (The sky is behind all of it.)
+    pub fn clear_of_insets(&self, screen: egui::Rect) -> egui::Rect {
+        let [left, top, right, bottom] = self.insets;
+        egui::Rect::from_min_max(screen.min + egui::vec2(left, top), screen.max - egui::vec2(right, bottom))
+    }
+
     /// Looks at the game paths again. The files the folder lacks are counted on a thread of its
     /// own, when they are not known: nothing is said of them until the count is in.
     pub fn refresh_checks(&mut self) {
@@ -813,7 +938,7 @@ impl State {
     fn check(&mut self, wait: bool) {
         // A look begun on a thread is of what was, and this one is of what is.
         self.paths_job = None;
-        let looked = Looked::of(&self.settings.game, &self.game_exe);
+        let looked = Looked::of(&self.settings.game, &self.game_exe, self.host.as_ref());
         self.take_in(looked, wait);
     }
 
@@ -845,10 +970,10 @@ impl State {
         if self.paths_job.is_some() {
             return;
         }
-        let (game, exe) = (self.settings.game.clone(), self.game_exe.clone());
+        let (game, exe, host) = (self.settings.game.clone(), self.game_exe.clone(), self.host.clone());
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = tx.send(Looked::of(&game, &exe));
+            let _ = tx.send(Looked::of(&game, &exe, host.as_ref()));
         });
         self.paths_job = Some((self.settings.game.clone(), rx));
     }
@@ -873,7 +998,7 @@ impl State {
 
     /// Makes what a look at the paths found what the launcher knows.
     fn take_in(&mut self, looked: Looked, wait: bool) {
-        let Looked { checks, files_version, disc_version, game_exe, game_built, hd_pack, kits, kit_files } = looked;
+        let Looked { checks, files_version, disc_version, game_exe, game_built, program, hd_pack, kits, kit_files } = looked;
         self.kit_files = Some((kits.clone(), kit_files));
         // A count made meanwhile, for the folder that is chosen still.
         if let Some((folder, job)) = &self.files_job {
@@ -923,6 +1048,7 @@ impl State {
         self.disc_version = disc_version;
         self.game_exe = game_exe;
         self.game_built = game_built;
+        self.program = program;
         self.hd_pack = hd_pack;
         self.kits = kits;
     }
@@ -999,7 +1125,12 @@ impl State {
         None
     }
 
+    /// Nothing is chosen by its path on Android: what the app is given is on the Game Files screen.
+    #[cfg(target_os = "android")]
+    pub fn browse(&mut self, _target: PathTarget) {}
+
     /// Opens the system file dialog for `target` on its own thread, so the window keeps drawing.
+    #[cfg(not(target_os = "android"))]
     pub fn browse(&mut self, target: PathTarget) {
         if self.dialog.is_some() {
             return;
@@ -1099,10 +1230,13 @@ impl State {
     /// which takes what it finds). The launcher does so as it starts, beside its first picture, so
     /// that the sound devices are listed before anyone opens the settings.
     pub fn list_devices(&mut self, devices: fn() -> Vec<String>) {
-        // Linux: SDL hears of screens coming and going as its events are read, on this thread.
+        // Linux: SDL hears of screens coming and going as its events are read, on this thread. (On
+        // Android the window reads them, which is SDL's.)
         #[cfg(not(any(windows, target_os = "macos")))]
         {
-            sb4_sdl::catch_up();
+            if cfg!(not(target_os = "android")) {
+                sb4_sdl::catch_up();
+            }
             let _ = sb4_look::monitors::read_through_sdl();
         }
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1273,7 +1407,7 @@ mod tests {
         s.go(Screen::Settings, 2.0);
         s.refresh_devices(2.0, found);
         // A list that is open keeps what it shows until it is closed.
-        s.popup = Some(Popup { id: Id::new("list"), anchor: eframe::egui::Rect::NOTHING, items: vec![], selected: None, cursor: 0, opened_at: 2.0 });
+        s.popup = Some(Popup { id: Id::new("list"), anchor: egui::Rect::NOTHING, items: vec![], selected: None, cursor: 0, opened_at: 2.0 });
         std::thread::sleep(std::time::Duration::from_millis(50));
         s.refresh_devices(2.1, found);
         assert!(s.audio_devices.is_empty());

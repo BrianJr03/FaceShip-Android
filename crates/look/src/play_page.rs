@@ -1,11 +1,12 @@
 //! The Game page of the settings screen: how the game is played on a PC (what it does in the
 //! background, its language, fast-forward). Its rows are the same in the launcher and in the
-//! game.
+//! game. On a phone, where an app that is not on the screen rests, there is no background to
+//! choose for, no Discord and no headset.
 
 use crate::page;
 use crate::settings::{CaptureKind, Host, Pages};
 use crate::ui::widgets::{self, BindState, Rows};
-use crate::ui::{Cx, Sfx, color};
+use crate::ui::{Cx, Sfx, color, phone};
 use egui::{Id, Rect, Ui, vec2};
 use sb4_settings::{FAST_FORWARD_SPEEDS, InBackground, Language, Region, TextSpeed};
 
@@ -13,21 +14,23 @@ impl Pages<'_> {
     pub fn game(&mut self, ui: &Ui, cx: &Cx, rows: &mut Rows, host: &Host) {
         let play = &mut self.settings.play;
 
-        rows.heading(ui, cx, "Window");
-        let choices = InBackground::ALL;
-        let labels: Vec<&str> = choices.iter().map(|c| c.label()).collect();
-        let current = choices.iter().position(|c| *c == play.in_background);
-        if let Some(i) = page::choice_row(ui, cx, rows, "In the background", "in_background", &labels, current, true) {
-            play.in_background = choices[i];
+        if !phone() {
+            rows.heading(ui, cx, "Window");
+            let choices = InBackground::ALL;
+            let labels: Vec<&str> = choices.iter().map(|c| c.label()).collect();
+            let current = choices.iter().position(|c| *c == play.in_background);
+            if let Some(i) = page::choice_row(ui, cx, rows, "In the background", "in_background", &labels, current, true) {
+                play.in_background = choices[i];
+            }
+            let note = match play.in_background {
+                InBackground::KeepRunning => "The game goes on, with its sound, while another window is in use.",
+                InBackground::Pause => "The game holds still while another window is in use.",
+                InBackground::Mute => "The game goes on without its sound while another window is in use.",
+            };
+            rows.note(ui, cx, note, color::FAINT);
+            rows.space(8.0);
         }
-        let note = match play.in_background {
-            InBackground::KeepRunning => "The game goes on, with its sound, while another window is in use.",
-            InBackground::Pause => "The game holds still while another window is in use.",
-            InBackground::Mute => "The game goes on without its sound while another window is in use.",
-        };
-        rows.note(ui, cx, note, color::FAINT);
 
-        rows.space(8.0);
         rows.heading(ui, cx, "Language");
         // The languages the version has, after Automatic. A version with one says so, and is no
         // choice; and a choice made for another version is not written over: it comes back with
@@ -77,13 +80,15 @@ impl Pages<'_> {
         }
         rows.note(ui, cx, "How fast the words appear when someone talks.", color::FAINT);
 
-        rows.space(8.0);
-        rows.heading(ui, cx, "Discord");
-        page::switch_row(ui, cx, rows, "Discord status", "discord_status", &mut play.discord_status);
-        if sb4_presence::Presence::available() {
-            rows.note(ui, cx, "Your Discord shows the level you are in, your stars and your lives, while the game runs.", color::FAINT);
-        } else {
-            rows.note(ui, cx, "This build has no Discord application yet, so nothing is shown on Discord.", color::FAINT);
+        if !phone() {
+            rows.space(8.0);
+            rows.heading(ui, cx, "Discord");
+            page::switch_row(ui, cx, rows, "Discord status", "discord_status", &mut play.discord_status);
+            if sb4_presence::Presence::available() {
+                rows.note(ui, cx, "Your Discord shows the level you are in, your stars and your lives, while the game runs.", color::FAINT);
+            } else {
+                rows.note(ui, cx, "This build has no Discord application yet, so nothing is shown on Discord.", color::FAINT);
+            }
         }
 
         rows.space(8.0);
@@ -94,10 +99,14 @@ impl Pages<'_> {
         if let Some(i) = page::choice_row(ui, cx, rows, "Speed", "fast_forward_speed", &labels, current, true) {
             play.fast_forward_speed = FAST_FORWARD_SPEEDS[i];
         }
-        self.fast_forward_input(ui, cx, rows, host, CaptureKind::Keyboard);
+        if !phone() {
+            self.fast_forward_input(ui, cx, rows, host, CaptureKind::Keyboard);
+        }
         self.fast_forward_input(ui, cx, rows, host, CaptureKind::Gamepad);
         rows.note(ui, cx, "Held, the game runs that much faster: through cutscenes, text and anything else.", color::FAINT);
-        rows.note(ui, cx, "In a headset, hold the left controller's stick down.", color::FAINT);
+        if !phone() {
+            rows.note(ui, cx, "In a headset, hold the left controller's stick down.", color::FAINT);
+        }
     }
 
     /// A row with the fast-forward input of one device: a click (or Select) asks for another,

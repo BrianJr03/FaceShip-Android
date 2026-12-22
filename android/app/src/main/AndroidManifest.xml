@@ -6,28 +6,33 @@
     <uses-feature android:name="android.hardware.gamepad" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
-    <!-- GameBanana's mods: search, pages and downloads (android/front). -->
+    <!-- GameBanana's mods: search, pages and downloads (the launcher's Mods screen). -->
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- Tells "offline" apart from GameBanana failing. -->
-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
+    <!-- Nothing goes in a backup: what there is to keep (settings, saves, mods) lies in the app's
+         folder with the game's own files, which must never leave the device by themselves. (allowBackup
+         does not hold back a move to a new phone: data_extraction_rules does.) -->
     <application
-        android:name=".FaceShipApp"
         android:label="@string/app_name"
         android:icon="${appIcon}"
         android:roundIcon="${appIcon}"
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
-        android:fullBackupContent="@xml/full_backup_content"
         android:appCategory="game"
         android:isGame="true"
         android:hardwareAccelerated="true"
         android:theme="@style/Theme.FaceShip">
-        <!-- singleTop: started again (from the installer, or by name) it is the one there already. -->
+        <!-- Both are SDL's activity, which keeps one window for the life of what it runs: what is
+             in configChanges must not have it made again. Back is the program's own, so the system's
+             back gesture is not taken ahead of it.
+             singleTop: started again (from the installer, or by name) it is the one there already. -->
         <activity
             android:name=".HomeActivity"
             android:exported="true"
-            android:launchMode="singleTop">
+            android:launchMode="singleTop"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation|touchscreen|density|fontScale|colorMode|fontWeightAdjustment"
+            android:enableOnBackInvokedCallback="false">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -35,20 +40,17 @@
         </activity>
         <!-- Own process: the game keeps process-wide state (SDL, Rust OnceLocks), so each Play
              starts a fresh process and GameActivity ends it on exit. singleTask joins the home
-             screen's task, so finishing returns there. Back is the game's (it opens the settings
-             menu), so the system's own back gesture is not taken ahead of it. What the window is
-             not made again for: SDL keeps one for the life of the game. -->
+             screen's task, so finishing returns there. -->
         <activity
             android:name=".GameActivity"
             android:process=":game"
             android:exported="false"
             android:launchMode="singleTask"
             android:screenOrientation="sensorLandscape"
-            android:theme="@style/Theme.FaceShip.Game"
             android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation|touchscreen|density|fontScale|colorMode|fontWeightAdjustment"
             android:enableOnBackInvokedCallback="false"
             android:preferMinimalPostProcessing="true" />
-        <!-- Settings' Share for crash reports. -->
+        <!-- For the crash report or log the player shares. -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.files"

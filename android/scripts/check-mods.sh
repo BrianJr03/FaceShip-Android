@@ -9,7 +9,7 @@
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 WAIT=${1:-30}
-PKG=jr.brian.faceship
+PKG=io.github.tangerineturtle1.faceship
 NAME=faceship-check
 FILES=/sdcard/Android/data/$PKG/files
 MOD=$FILES/sb4-recomp/mods/$NAME
@@ -24,7 +24,7 @@ adb shell "rm -rf $STAGE $MOD"
 adb push "$HERE/test-mod" "$STAGE" >/dev/null
 adb shell "mkdir -p $FILES/sb4-recomp/mods && cp -r $STAGE $MOD && rm -rf $STAGE"
 adb shell am force-stop $PKG
-adb shell am start -n $PKG/.HomeActivity --ez autostart true --es args "'--mod $MOD --timeout 15'" >/dev/null
+adb shell am start -n $PKG/jr.brian.faceship.HomeActivity --ez autostart true --es args "'--mod $MOD --timeout 15'" >/dev/null
 echo "started; waiting ${WAIT}s for the game"
 sleep "$WAIT"
 adb shell am force-stop $PKG

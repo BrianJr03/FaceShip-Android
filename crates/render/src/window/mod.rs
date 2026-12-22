@@ -29,7 +29,7 @@ use crate::pairer::Pairer;
 use crate::renderer::Renderer;
 #[cfg(not(target_os = "macos"))]
 use crate::vr::Vr;
-use crate::settings_menu::{Effect, LookFiles, Pointer, Running, Script, SettingsMenu, Shape, World, frame_interval};
+use crate::settings_menu::{Effect, LookFiles, Pointer, Room, Running, Script, SettingsMenu, Shape, World, frame_interval};
 use crate::{Options, QUEUE};
 use sb4_gx::frame::Blocks;
 use sb4_gx::{Command, Frame, FrameSink};
@@ -53,6 +53,7 @@ mod mac;
 use mac as platform;
 #[cfg(not(any(windows, target_os = "macos")))]
 mod sdl;
+mod touch;
 #[cfg(not(any(windows, target_os = "macos")))]
 use sdl as platform;
 
@@ -549,6 +550,9 @@ impl Menu {
             // The files the game plays from say which version it is (it takes no others).
             region: sb4_look::gamefiles::GameDir::locate(&options.game_files).and_then(|game| game.region()).unwrap_or_default(),
         };
+        if phone_asked_for().is_some() {
+            sb4_look::ui::set_phone(true);
+        }
         let menu = SettingsMenu::new(running, Some(look), max_texture_side);
         let now = Instant::now();
         let mut menu = Menu {
@@ -731,17 +735,23 @@ impl Menu {
             self.next_status = now + MENU_STATUS;
             self.audio_status = host.audio_status();
         }
+        if let Some(points) = phone_asked_for() {
+            let (w, h) = renderer.window();
+            on_a_phone(Screen { pixels: (w, h), scale: h.max(1) as f32 / points, clear: [0, 0, w as i32, h as i32] });
+        }
+        let touch = touch::show(&self.settings.input, was_open || self.quiet);
         // Laid out for the sharpest place it is drawn: the window or the headset's screen.
         let aspect = PICTURE_ASPECT.get().copied().unwrap_or(16.0 / 9.0) as f32;
         let pixels_per_point = renderer.menu_pixels_per_point().unwrap_or(1.0);
         let world = World {
             current: &self.settings,
-            shape: Shape { aspect, pixels_per_point },
+            shape: Shape { aspect, pixels_per_point, room: ROOM.with(|r| r.get()) },
             held: &held,
             pad,
             audio_devices: &self.audio_devices,
             audio_status: (self.audio_status.0, &self.audio_status.1),
             sounds: &MenuSounds(self.host.as_deref()),
+            touch,
         };
         let update = self.menu.update(nav, now, &world);
         if scripted != Nav::default() && self.script_said != Some(scripted) {
@@ -751,7 +761,9 @@ impl Menu {
         sb4_input::menu_read();
         if let Some(frame) = update.frame {
             renderer.set_menu(frame);
-            self.stale = true;
+            // (The touch controls alone wait for the game's next frame: they change with every
+            // move of a thumb, and a frame drawn again for each would come out of the game's.)
+            self.stale |= was_open || self.menu.is_open() || self.quiet || self.still_since.is_some();
         }
         // One the renderer cannot draw closes, and lets go of the game.
         if self.menu.is_open() && renderer.menu_failed() {
@@ -2441,6 +2453,10 @@ thread_local! {
     static MODAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The mouse, for the settings menu, since it last read it.
     static MENU_POINTER: RefCell<Vec<Pointer>> = const { RefCell::new(Vec::new()) };
+    /// The phone's screen, and the room it leaves the settings menu; `None` on a computer. On
+    /// Android set by the back end, elsewhere from `SB4_PHONE`.
+    static SCREEN: std::cell::Cell<Option<Screen>> = const { std::cell::Cell::new(None) };
+    static ROOM: std::cell::Cell<Room> = const { std::cell::Cell::new(Room { height: crate::settings_menu::PAGE_HEIGHT, insets: [0.0; 4] }) };
     /// The settings menu is open (the window shows its own cursor for it).
     static MENU_SHOWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The window is the one in use (it has the keyboard focus).
@@ -2449,13 +2465,56 @@ thread_local! {
     static RESTART: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// A phone's screen, which the window covers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Screen {
+    pixels: (u32, u32),
+    /// Pixels to a point.
+    scale: f32,
+    /// The part its rounded corners and camera leave free: left, top, right, bottom, in pixels.
+    clear: [i32; 4],
+}
+
+impl Screen {
+    /// Its size in points.
+    fn size(&self) -> [f32; 2] {
+        [self.pixels.0 as f32 / self.scale, self.pixels.1 as f32 / self.scale]
+    }
+
+    /// How far its corners and camera reach into it from the left, top, right and bottom, in
+    /// points.
+    fn insets(&self) -> [f32; 4] {
+        let [left, top, right, bottom] = self.clear;
+        [left, top, self.pixels.0 as i32 - right, self.pixels.1 as i32 - bottom].map(|inset| inset.max(0) as f32 / self.scale)
+    }
+
+    /// The room for the settings menu, which covers the picture.
+    fn room(&self, aspect: f64) -> Room {
+        let (x0, y0, x1, y1) = crate::renderer::letterbox(self.pixels.0, self.pixels.1, aspect);
+        let [left, top, right, bottom] = self.clear;
+        Room::on_a_phone((y1 - y0) as f32, self.scale, [left - x0, top - y0, x1 - right, y1 - bottom].map(|inset| inset as f32))
+    }
+}
+
+/// The window covers this phone's screen now.
+fn on_a_phone(screen: Screen) {
+    SCREEN.with(|s| s.set(Some(screen)));
+    ROOM.with(|room| room.set(screen.room(PICTURE_ASPECT.get().copied().unwrap_or(16.0 / 9.0))));
+}
+
+/// Development aid, `SB4_PHONE=<points>`: the settings menu and the touch screen's controls as on a
+/// phone whose screen is that many points tall, to look at them on a computer.
+fn phone_asked_for() -> Option<f32> {
+    static POINTS: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *POINTS.get_or_init(|| std::env::var("SB4_PHONE").ok()?.trim().parse().ok().filter(|points| *points > 0.0))
+}
+
 /// Client-area pixel → the settings menu's screen, in points: it fills the picture, which has
-/// its shape, [`crate::settings_menu::PAGE_HEIGHT`] points tall. `client` is the client area's
-/// size in pixels.
+/// its shape, as tall as its [`Room`]. `client` is the client area's size in pixels.
 fn page_point((w, h): (u32, u32), x: i32, y: i32) -> [f32; 2] {
     let aspect = PICTURE_ASPECT.get().copied().unwrap_or(16.0 / 9.0);
     let (x0, y0, _, y1) = crate::renderer::letterbox(w, h, aspect);
-    let scale = (y1 - y0).max(1) as f32 / crate::settings_menu::PAGE_HEIGHT;
+    let scale = (y1 - y0).max(1) as f32 / ROOM.with(|r| r.get()).height;
     [(x as f32 + 0.5 - x0 as f32) / scale, (y as f32 + 0.5 - y0 as f32) / scale]
 }
 
@@ -2591,6 +2650,7 @@ fn focus(focused: bool) {
     sb4_input::focus(focused);
     if !focused {
         MOUSE_HELD.with(|m| m.set(0));
+        touch::clear();
         menu_pointer(Pointer::Lost);
     }
     focus_changed(focused);

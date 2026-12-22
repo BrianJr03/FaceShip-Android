@@ -2495,7 +2495,7 @@ held up was mended by hand. Not all of it could be tried: see the end.
   Linux's. CI compiles the game's program too now, with a stand-in for the code
   made from the game (`game/stand-in`), for Linux and for Android.
 - **Not tried**: a Steam Controller (its contributor tried the original, not the rework), an Index,
-  an Android device or the building of the app, a Mac, a real Wii Remote, and a headset session of any of
+  an Android device, a Mac, a real Wii Remote, and a headset session of any of
   it. Left as it was, for being worth less than its risk: disc reads on the game's own thread,
   and the interface and scene split worked out again for each picture.
 
@@ -4355,8 +4355,9 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
 
 - **Updates** (`[updates]`, launcher only): `check_at_start` (on), `install_by_itself` (on) and
   `follow` (`releases`, or `nightly` for the newest commit of `main`). The launcher asks
-  GitHub through the git program (the repository is private and git is signed in on the player's
-  PC; the launcher holds no token), and an update is the new source fast-forwarded into the
+  GitHub through the git program (the launcher holds no token; a copy the setup program made asks
+  GitHub's API instead and runs the new release's setup program, see `launcher/README.md`), and in a
+  checkout an update is the new source fast-forwarded into the
   checkout and built there with `sb4 build` from the player's own game files, since the game's
   program holds code made from the disc and can never be a release. Releases are annotated tags
   `vMAJOR.MINOR.PATCH` on `main` whose message is the notes. See `launcher/README.md`, "Updates".
@@ -4567,6 +4568,9 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   nineteenth pass. Built the same way (`C:\dev\sb4-test\release\v1.1.3`), with Linux's setup
   program twice: the AppImage, and the plain program as before, for 1.1.2's launchers, which
   look for that name.
+  1.1.4 (the same day) has the twentieth pass, pull request 65 and the Android app, which is in the
+  release beside the setup programs: `FaceShip-v1.1.4-android-arm64.apk` (see *Android*). Built the
+  same way (`C:\dev\sb4-test\release\v1.1.4`).
   What an update builds is chosen on the same screen (*HD Texture Pack*, *NVIDIA DLSS*) and kept in
   the checkout's `hd/choices.txt`, not in the settings (see "Build choices and build speed").
   Tried end to end on 15 Dec with a copy one commit behind a local copy of the repository
@@ -5760,17 +5764,18 @@ now, as does the game up to the start of the first level.
 an Apple Silicon Mac with a stand-in for the generated code only, there being no disc on that
 Mac; `crates/render/examples` (`gpu_probe`, `window_smoke`), `crates/audio/examples/sound_probe`
 and `crates/input/examples/pads_probe` check the Vulkan device, the window, the sound and SDL
-without the game's files. The full game, the HD pack builder and the launcher's update have not
-been run on a Mac.
+without the game's files. Since then the full game was run through most galaxies on an M5 Pro, and as
+far as said above on the M6. The HD pack builder and the launcher's update have not been run on a Mac.
 
 ## Android
 
 Begun by Brian Jr as a fork (FaceShip-Android, for the AYN Thor and handhelds like it) and taken in
 on 21 December 2026, at the user's wish to have it here and carry it on. `android/README.md` says how
-to build and use it. **Nothing of it has been built or run here**: this PC has no Android tools (a
-download the user has not been asked for yet), so what is said below of behaviour on a device is
-the fork's, or SDL's own source read. The Rust code shared with the other systems is compiled and
-tested on Windows and Linux; CI's `game` job compiles the Android parts of it.
+to build and use it. It is built here (the SDK, the NDK and Gradle were downloaded with the user's
+yes on 21 December 2026), but **nothing of it has been run on a device**: there is none here, and the
+app is for ARM only, which the emulator on this PC does not run. So what is said below of behaviour on
+a device is the fork's, or SDL's own source read. The Rust code shared with the other systems is
+compiled and tested on Windows and Linux, the launcher's phone screens and its SDL window with it.
 
 - **The game as a library** (`game/android`, package `sb4-game-android`). Android starts a program
   by loading `libmain.so` and calling `SDL_main`, so the same `game/app/src/main.rs` is built a
@@ -5782,14 +5787,19 @@ tested on Windows and Linux; CI's `game` job compiles the Android parts of it.
 - **The start** (`game/app/src/android.rs`). The app's activity passes the arguments, the app's
   folder (`--android-home`: settings, saves, log) and the environment (`--android-env KEY=VALUE`; the
   device's language as `LANG` among them, for the game's automatic language). The library exports
-  `faceship_contract_v1`: the app loads only a library with its own number. Raise it on both sides
+  `faceship_contract_v2`: the app loads only a library with its own number. Raise it on both sides
   (`android.rs`, the app's `GameLibrary.kt`) when the arguments, the environment or the SDL version
-  change in a way an old library would not bear.
+  change in a way an old library would not bear. (1 was the fork's, whose game has no touch controls:
+  a zip made for its app is refused, with the word to make it again.)
 - **`sb4 android`** (`tools/sb4/src/android.rs`) makes the zip the app imports, on every system: it
-  finds the NDK (`ANDROID_NDK_HOME`, else the newest in the SDK), recompiles the game, builds the
+  finds the NDK (`ANDROID_NDK_HOME`, else the newest in the SDK; 28 or newer), recompiles the game
+  (of the version the copy plays, unless a folder is named), builds the
   library with the NDK's clang (no `cargo-ndk`), reads the contract from the names it exports, and
   packs it with `extracted/` and, with `--hd`, `hd/pack`, uncompressed, under another name until it is
   whole. The zip holds the game, so a folder inside the checkout is refused, through links too.
+  A release's setup program does it for the copy it finds as setup does (`suggested_folder`); where
+  that copy is of another version than the program, the copy's own `sb4` is built and run instead, since
+  the recompiler and the crates change together.
 - **Leaving the game and coming back** (`window/sdl.rs`, `leave_the_screen`). SDL tells the program
   once that it goes to the background and then blocks its window thread until it is back; Android
   destroys the window meanwhile and may end the program with no more said. So at that word a save in
@@ -5797,10 +5807,10 @@ tested on Windows and Linux; CI's `game` job compiles the Android parts of it.
   written, and the game and its sound hold still, whatever the background setting says. The Vulkan
   surface is made again from the window SDL has on the way back (`Renderer::set_window`): the
   fork's was made from the old, freed one. While there is no window, none is asked for.
-- **What differs in the game**: no window mode, monitor or window size in the menu, and no Restart
-  Game (nothing starts it again there: the app does); the Back button and gesture open and close the menu
-  (`SDL_ANDROID_TRAP_BACK_BUTTON`; they closed the game) and a finger works the menu while a gamepad is
-  connected; exact sleeps, the memory and processor figures and the threads' priorities as on Linux;
+- **What differs in the game**: no window mode, monitor or window size in the menu; Restart Game ends
+  the process with the same exit code as on the other systems (64), and the launcher, back on the
+  screen, starts it again; the Back button and gesture open and close the menu
+  (`SDL_ANDROID_TRAP_BACK_BUTTON`; they closed the game); exact sleeps, the memory and processor figures and the threads' priorities as on Linux;
   HD textures take at most a quarter of the memory that is free at the start (a phone's
   graphics memory is all of its memory).
 - **Drivers.** The app can load a Vulkan driver of the player's choice through libadrenotools
@@ -5808,25 +5818,65 @@ tested on Windows and Linux; CI's `game` job compiles the Android parts of it.
   Mesa's Turnip does not. One that does not load gives way to the system's; one that loads and has no
   device for the card still ends the start, and says so. A panel mounted turned keeps the picture
   unturned (`turned_by_compositor`): the compositor turns it.
-- **The app** (`android/app`, Kotlin and Compose): mods with their order, GameBanana, loadouts, settings,
-  crash reports, the import, a disc image extracted on the device, one or two screens. It writes
-  the same `settings.toml` and mods folder as the launcher, and its mod bridge (`android/front`, JNI)
-  compiles the launcher's own `mod_install.rs` and `gamebanana.rs`, so a change to those two must suit
-  both. Its look is its own (a font and symbols of its own beside the pictures from the
-  player's files), which the launcher's rule of using only the game's assets does not cover.
+- **The app is the launcher** (the user's decision of 21 December 2026: the app's screens come from
+  the game's own files, as the launcher's do). The fork had screens of its own in Jetpack Compose,
+  with a font and symbols of its own; they are gone (they are in the history, at `3f0fd69`). Instead
+  `android/front` builds `launcher/` as a library that SDL starts (`SDL_main`), in `HomeActivity`, an
+  SDL activity as the game's is. `launcher/src/sdl_window.rs` is the launcher's window there: egui's
+  frames through wgpu on a surface that comes and goes with the activity, SDL's fingers, keys and
+  text as egui's events. The feature `sdl-window` builds the same window on a computer
+  (`cargo run --release -p sb4-launcher --features sdl-window -- --phone`), which is how it was tried.
+- **What only Android can do** goes over one call (`launcher/src/host.rs`, trait `Calls`; the other
+  end is `host/LauncherHost.kt`): file pickers, sharing a report, the import of a bundle, whether the
+  game's program is usable, starting the game and how it ended, the licences. Everything in it is
+  text, and the launcher's side is tested against a stand-in. The game runs in a process of its own
+  (`:game`), as before: it ends with its activity and the launcher asks Android how
+  (`ApplicationExitInfo`).
+- **The phone's layout** (`sb4_look::ui::phone`, `compact`): on a small screen a page takes the whole
+  of it in place of the menu, with an arrow back; rows are as tall as a finger; what is dragged
+  scrolls, on past where it was let go; holding a finger on something is the right click; no hover,
+  no pointer and no button hints while fingers are used; clear of the camera and the rounded corners. Left out on a
+  phone: windows and monitors, VR, updates, folders Android has no way to choose, and the
+  Steam Controller's and Wii Remote's rows.
+- **The game's settings menu** has the same layout (`Room` in `crates/render/src/settings_menu.rs`):
+  the page is as many points tall as the phone's screen is, by Android's own scale.
+- **The touch controls** (`crates/input/src/touch.rs`, `crates/render/src/touch_controls.rs`,
+  `crates/render/src/window/touch.rs`). `Touch` is told of each finger and says what they hold; the
+  input host joins that with the other devices, so they work with a keyboard or a gamepad beside
+  them. A press is heard once however short. They are drawn through the settings menu's painter, on
+  the whole window and not only the picture, with the game's own pictures of the buttons in rings of
+  ours (the user allowed the rings: the game has no art for a touch screen). In a menu of the game's only what
+  it takes is there. A tap on the picture is a press only once it is lifted, and in a menu only after the pointer has
+  been there for a few of the game's reads, as a menu lights up what is pointed at before it takes a
+  press. A gamepad's first press hides them, and a finger brings them back once the gamepad has been left alone for a moment.
+  To try them on a computer: `SB4_PHONE=390` (a screen that many points tall) and
+  `SB4_TOUCH=<from>-<to>:<where>,...`, for example `24-27:stick@0/1,25-25.3:a,30-30.1:picture@0.5/0.5`.
+  Played so on 21 December 2026: the title screen, choosing a file and a level's start, with a run, a jump, a spin and a
+  long jump.
 - **Mended while it was taken in**: an import whose last step failed is finished at the next start
   and no longer leaves the new program with the old files, or in the worst case none; a second home
   screen no longer clears an import under way; a mod update cut off half way does not hide the mod; the
   development options that let any app on the device pass the game arguments, and so a library to
   load, are only in a build asked for by name; Gradle and Mesa are pinned by hash; the scripts find the SDK on
   Linux and Windows too, not only on a Mac.
-- **`--no-mods`** (every system) starts the game with no mod applied, which the app offers after a crash.
-- **Still open**: controls on the touch screen (drawn by us, so for the user to decide: the launcher
-  and menus otherwise show only the game's own assets); the device's own motion sensors for
-  handhelds, which SDL can add to a gamepad; telling Android the refresh rate wanted
+- **`--no-mods`** (every system) starts the game with no mod applied.
+- **Not carried over from the fork's app**: a start without mods offered after a crash, named loadouts of mods, the mods' order by dragging,
+  GameBanana's categories and filters, and the panel on a second screen while playing. The launcher has
+  none of these on any system.
+- **Still open**: everything on a device, first of all; the phone's vibration for the remote's; the
+  device's own motion sensors, which SDL can add to a gamepad; telling Android the refresh rate wanted
   (`ANativeWindow_setFrameRate`); drawing passes that spare a tile-based card its loads and stores;
-  the system's driver tried after one that has no device; a ready-made app in the releases (one
-  must never become the "Latest" release, which the desktop's updater follows).
+  the system's driver tried after one that has no device; the game's zip made from the launcher, with
+  the NDK fetched for the player.
+- **In the releases** from 1.1.4 on (the user's wish: "posted officially as a real build"): the app,
+  built with `-Pfaceship.shared=true` and holding nothing of the game, beside the setup programs of the
+  same version. Never a release of its own marked Latest, which the desktop's updater follows and
+  would find no setup program in. Its ID is `io.github.tangerineturtle1.faceship` (the user's choice; the code
+  keeps Brian Jr's `jr.brian.faceship`), so his app stays another app. It is signed with FaceShip's own
+  key, which is on the user's computer alone, outside the checkout: Android takes only an app
+  signed with it for an update, and without that a player has to uninstall, saves and all. The
+  version is the workspace's (`build.gradle.kts` reads it). Its icon is the setup program's star,
+  since the ship's is the game's.
 
 ## Phase 4: what exists (runtime core)
 

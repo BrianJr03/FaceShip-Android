@@ -1,8 +1,8 @@
 #!/bin/sh
-# Builds android/front (the home screen's mods and the Galaxy theme's pictures from the player's
-# game files, over JNI) as libfaceship_front.so for arm64 Android, and puts it in the app,
-# building libarchive for it first when needed (build-libarchive.sh). Needs cargo-ndk, CMake and
-# the Android NDK (see ndk.sh). Needs no game files.
+# Builds android/front (the launcher, as the app's home screen) as libfaceship_front.so for arm64
+# Android, and puts it in the app, building libarchive for it first when needed
+# (build-libarchive.sh). Needs cargo-ndk, CMake and the Android NDK (see ndk.sh). Needs no game
+# files.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/ndk.sh"

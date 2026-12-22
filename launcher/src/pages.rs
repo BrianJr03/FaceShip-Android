@@ -9,11 +9,12 @@
 use crate::gamefiles::Check;
 use crate::state::{Focus, PathTarget, Screen, State};
 use crate::ui::theme::{Face, Ink};
-use crate::ui::widgets::{self, Kind, MENU_TEXT, MenuItem, ROW, Rows, SMALL, TEXT};
+use crate::ui::widgets::{self, Kind, MenuItem, ROW, Rows, SMALL, TEXT};
 use crate::ui::{Cx, NavInput, Sfx, color, fade};
-use eframe::egui::{Align2, Color32, Id, Rect, Sense, Ui, pos2, vec2};
+use egui::{Align2, Color32, Id, Rect, Sense, Ui, pos2, vec2};
 use sb4_look::page;
 use sb4_look::settings;
+use sb4_look::ui::{by_finger, phone};
 pub use sb4_look::settings::{Layout, layout};
 
 /// The recompilation's name.
@@ -27,6 +28,7 @@ impl State {
             || self.modal.is_some()
             || self.capture.is_some()
             || self.dialog.is_some()
+            || self.app.busy()
             || self.update_question_up()
             || self.hd_question_up()
             || self.mods_question_up()
@@ -42,13 +44,16 @@ impl State {
     pub fn draw_screen(&mut self, ui: &mut Ui, cx: &Cx) {
         let area = ui.max_rect();
         let l = layout(area, cx.s, cx.theme.logo_aspect());
-        self.draw_header(ui, cx, &l);
+        if self.logo_shown(&l) {
+            self.draw_header(ui, cx, &l);
+        }
         let nav = self.nav(cx);
         if self.game_running {
             self.draw_running(ui, cx, nav);
         } else {
             match self.screen {
                 Screen::Home => self.draw_home(ui, cx, &l, nav),
+                Screen::Files if self.host.is_some() => self.draw_app_files(ui, cx, &l, nav),
                 Screen::Files => self.draw_files(ui, cx, &l, nav),
                 Screen::Settings => self.draw_settings(ui, cx, &l, nav),
                 Screen::Music => self.draw_music(ui, cx, &l, nav),
@@ -92,8 +97,9 @@ impl State {
 
         let title = cx.theme.game_title.as_deref().unwrap_or(APP_NAME);
         let line = format!("{title} is running");
-        let size = 60.0 * s;
-        let fitted = cx.theme.fit(Face::Title, &line, size, width);
+        // (Smaller where the window is too narrow for it.)
+        let size = 60.0 * s * (width / cx.theme.measure(Face::Title, &line, 60.0 * s).max(1.0)).clamp(0.5, 1.0);
+        let fitted = cx.theme.fit(Face::Title, &line, size, width + 1.0);
         cx.theme.text_ink(
             painter,
             Face::Title,
@@ -126,6 +132,18 @@ impl State {
     // What every screen has
     // -----------------------------------------------------------------------------------------
 
+    /// Whether the logo has a place on the screen that is up: always, but on a small phone's
+    /// screen only beside a menu that has nothing else beside it.
+    fn logo_shown(&self, l: &Layout) -> bool {
+        l.whole.is_none()
+            || !self.game_running
+                && match self.screen {
+                    Screen::Home => true,
+                    Screen::Settings | Screen::Mods => self.focus == Focus::Menu,
+                    Screen::Files | Screen::Music | Screen::Updates => false,
+                }
+    }
+
     fn draw_header(&self, ui: &Ui, cx: &Cx, l: &Layout) {
         settings::header(ui.painter(), cx, l, APP_NAME);
     }
@@ -134,15 +152,22 @@ impl State {
         let s = cx.s;
         let painter = ui.painter();
         let f = l.footer;
-        cx.theme.text_ink(
-            painter,
-            Face::Body,
-            f.left_center(),
-            Align2::LEFT_CENTER,
-            &format!("{LAUNCHER_NAME} v{}", env!("CARGO_PKG_VERSION")),
-            SMALL * s,
-            Ink::plain(color::FAINT),
-        );
+        // (On a small phone's screen there is room for its name while no buttons are named.)
+        if l.whole.is_none() || by_finger() && self.logo_shown(l) {
+            let (at, align) = if l.whole.is_none() { (f.left_center(), Align2::LEFT_CENTER) } else { (f.center(), Align2::CENTER_CENTER) };
+            cx.theme.text_ink(
+                painter,
+                Face::Body,
+                at,
+                align,
+                &format!("{LAUNCHER_NAME} v{}", env!("CARGO_PKG_VERSION")),
+                SMALL * s,
+                Ink::plain(color::FAINT),
+            );
+        }
+        if by_finger() {
+            return;
+        }
         // The game's own A and B button pictures, with what they do here.
         let hints: &[(char, &str)] = match (self.screen, self.focus) {
             _ if self.game_running => &[('0', "Show the game")],
@@ -165,18 +190,8 @@ impl State {
     ) -> Option<usize> {
         let mut cursor = *self.cursor();
         let before = cursor;
-        let picked = widgets::menu(
-            ui,
-            cx,
-            Id::new(name),
-            l.menu.left(),
-            l.menu.top(),
-            l.menu.width(),
-            MENU_TEXT * cx.s,
-            items,
-            &mut cursor,
-            nav,
-        );
+        let (top, text) = l.menu_lines(items.len(), cx.s);
+        let picked = widgets::menu(ui, cx, Id::new(name), l.menu.left(), top, l.menu.width(), text, items, &mut cursor, nav);
         *self.cursor() = cursor;
         // The pointer moving the cursor takes the keys back to the menu.
         if cursor != before && self.focus == Focus::Panel {
@@ -227,29 +242,32 @@ impl State {
     // -----------------------------------------------------------------------------------------
 
     fn draw_home(&mut self, ui: &mut Ui, cx: &Cx, l: &Layout, nav: NavInput) {
-        const QUIT: usize = 6;
-        let items = [
+        let mut items = vec![
             MenuItem::new("Play").silent(),
             MenuItem::new("Game Files"),
             MenuItem::new("Mods"),
             MenuItem::new("Settings"),
             MenuItem::new("Music"),
-            MenuItem::new("Check for Updates"),
-            MenuItem::new("Quit").back(),
         ];
+        // (On a phone a new version is a new app, which the system installs.)
+        if !phone() {
+            items.push(MenuItem::new("Check for Updates"));
+        }
+        items.push(MenuItem::new("Quit").back());
+        let quit = items.len() - 1;
         // Back moves to Quit; Back on Quit quits.
         if nav.back {
-            if *self.cursor() == QUIT {
+            if *self.cursor() == quit {
                 self.want_quit = true;
             } else {
-                *self.cursor() = QUIT;
+                *self.cursor() = quit;
                 cx.sfx(Sfx::Back);
             }
         }
         let picked = self.screen_menu(ui, cx, l, "home_menu", &items, nav);
         // No page follows Home's cursor, so it goes with the bar: Back does not quit from a Quit
         // the pointer has left. Nor from one it only rests on: Back goes there first.
-        if let Some(on) = widgets::menu_bar(ui.ctx(), Id::new("home_menu")).filter(|&on| on != QUIT) {
+        if let Some(on) = widgets::menu_bar(ui.ctx(), Id::new("home_menu")).filter(|&on| on != quit) {
             *self.cursor() = on;
         }
         match picked {
@@ -258,8 +276,8 @@ impl State {
             Some(2) => self.go(Screen::Mods, cx.time),
             Some(3) => self.go(Screen::Settings, cx.time),
             Some(4) => self.go(Screen::Music, cx.time),
+            Some(i) if i == quit => self.want_quit = true,
             Some(5) => self.go(Screen::Updates, cx.time),
-            Some(QUIT) => self.want_quit = true,
             _ => {}
         }
         self.home_status(ui, cx, l);
@@ -299,17 +317,22 @@ impl State {
         } else {
             lines.push((color::ORANGE_DEEP, "Game files needed".to_string()));
         }
-        if !self.game_built {
+        if !self.game_built && self.host.is_some() {
+            lines.push((color::ORANGE_DEEP, "Game program needed".to_string()));
+        } else if !self.game_built {
             let exe = crate::state::game_exe_name();
             lines.push((color::ORANGE_DEEP, format!("{exe} not found")));
         }
         // The program is of another version than the files: the plate says so, and Play asks.
-        if self.version_mismatch().is_some()
+        if self.host.is_some() && self.version_mismatch().is_some() {
+            lines.push((color::ORANGE_DEEP, "Game program for another version".to_string()));
+        } else if self.version_mismatch().is_some()
             && matches!(self.updates.change.status, crate::updates::change::Status::Idle | crate::updates::change::Status::Done { .. })
         {
             lines.push((color::ORANGE_DEEP, "Game built for another version: Play changes it".to_string()));
         }
-        if self.settings.graphics.hd_textures && self.hd_pack.is_none() {
+        // (In an app they come with the game bundle, or not at all.)
+        if self.settings.graphics.hd_textures && self.hd_pack.is_none() && self.host.is_none() {
             lines.push((color::ORANGE_DEEP, "HD textures not built".to_string()));
         }
         if self.look_loading {
@@ -647,7 +670,8 @@ impl State {
             // DLSS on x86-64 Linux through its driver, without frame generation); FSR is offered
             // everywhere, as the game runs its own passes of it where AMD's library is not there.
             kits: settings::Kits {
-                reflex: cfg!(not(windows)) || self.gpus.iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
+                // (Android's drivers have none of these.)
+                reflex: cfg!(not(target_os = "android")) && (cfg!(not(windows)) || self.gpus.iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce"))),
                 own_low_latency: cfg!(target_os = "macos")
                     || (cfg!(target_os = "linux") && !self.gpus.iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce"))),
                 fsr: true,
@@ -660,8 +684,9 @@ impl State {
                 fsr_frame_generation: kits.fsr_frame_generation,
                 dlss_frame_generation: kits.dlss_frame_generation
                     && self.gpus.iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
-                // Path tracing, where a card traces rays (the game checks the one it draws with).
-                ray_tracing: self.ray_tracing,
+                // Path tracing, where a card traces rays (the game checks the one it draws with, and
+                // on Android leaves it alone).
+                ray_tracing: self.ray_tracing && cfg!(not(target_os = "android")),
             },
             region: self.files_version.unwrap_or_default(),
         };
@@ -783,6 +808,9 @@ impl State {
             NavInput::default()
         };
         let mut chosen = None;
+        // On a small phone's screen the numbers and the letters are closer.
+        let small = l.whole.is_some();
+        let (number_right, title_left) = if small { (46.0, 56.0) } else { (62.0, 78.0) };
         self.scrolled_rows(ui, cx, content, "music_list", keys, |state, ui, rows| {
             if tracks.is_empty() {
                 rows.note(
@@ -792,6 +820,12 @@ impl State {
                     color::FAINT,
                 );
                 return;
+            }
+            let mut letters = TEXT * 1.05 * s;
+            if small {
+                let room = rows.width() - (title_left + 8.0) * s - 1.0;
+                let widest = tracks.iter().map(|t| cx.theme.measure(Face::Body, &t.name, letters)).fold(1.0, f32::max);
+                letters *= (room / widest).clamp(0.7, 1.0);
             }
             for (i, track) in tracks.iter().enumerate() {
                 let rect = rows.row(ui, cx, 36.0);
@@ -834,14 +868,14 @@ impl State {
                 cx.theme.text(
                     ui.painter(),
                     Face::Body,
-                    pos2(rect.left() + 62.0 * s, rect.center().y),
+                    pos2(rect.left() + number_right * s, rect.center().y),
                     Align2::RIGHT_CENTER,
                     &(i + 1).to_string(),
                     TEXT * s,
                     if playable { color::DIM } else { color::FAINT },
                 );
                 let text_rect = Rect::from_min_max(
-                    pos2(rect.left() + 78.0 * s, rect.top()),
+                    pos2(rect.left() + title_left * s, rect.top()),
                     pos2(rect.right() - 8.0 * s, rect.bottom()),
                 );
                 let ink = if current {
@@ -851,7 +885,7 @@ impl State {
                 } else {
                     Ink::plain(color::FAINT)
                 };
-                widgets::left_ink(ui, cx, text_rect, &track.name, TEXT * 1.05 * s, ink);
+                widgets::left_ink(ui, cx, text_rect, &track.name, letters, ink);
                 let pressed = rows.keys().is_some_and(|k| k.select);
                 if playable && (response.clicked() || pressed) {
                     cx.sfx(Sfx::Select);

@@ -12,7 +12,7 @@ use crate::pages::Layout;
 use crate::state::{Focus, Screen, State};
 use crate::ui::widgets::{self, Kind, MenuItem, Rows, SMALL, TEXT};
 use crate::ui::{Cx, NavInput, Sfx, color};
-use eframe::egui::{Color32, Id, Rect, Ui, pos2, vec2};
+use egui::{Color32, Id, Rect, Ui, pos2, vec2};
 use sb4_hd::choices::{DLSS_DOWNLOAD, DLSS_GIVES, DLSS_NOTICE, HD_TIME, Part};
 use sb4_look::page;
 use sb4_look::settings::{message_box, message_rect};
@@ -522,15 +522,12 @@ impl State {
 
     /// The questions asked over every screen: closing while an update runs, and the restart that
     /// is about to happen.
-    pub(crate) fn draw_update_overlays(&mut self, ctx: &eframe::egui::Context, cx: &Cx) {
-        let below = {
-            let screen = ctx.screen_rect();
-            Rect::from_min_max(pos2(screen.left(), screen.top() + sb4_look::settings::TITLE_STRIP * cx.s), screen.max)
-        };
+    pub(crate) fn draw_update_overlays(&mut self, ctx: &egui::Context, cx: &Cx) {
+        let below = crate::app::below_title(ctx, cx);
         let s = cx.s;
         // What it asked about has ended while it was up: nothing to ask about now, and the
         // launcher stays open, as it was when the question was not answered.
-        if self.updates.ask_quit && !self.updates.building() && self.extraction.is_none() && !self.mods.is_installing() {
+        if self.updates.ask_quit && !self.updates.building() && self.extraction.is_none() && !self.app.importing() && !self.mods.is_installing() {
             self.updates.ask_quit = false;
             self.updates.quit_leave = false;
             self.want_quit = false;
@@ -545,6 +542,8 @@ impl State {
                 ("Close while the game is built?", "Keep Building")
             } else if self.extraction.is_some() {
                 ("Close during an extraction?", "Keep Extracting")
+            } else if self.app.importing() {
+                ("Close during an import?", "Keep Importing")
             } else {
                 ("Close during an install?", "Keep Installing")
             };
@@ -569,6 +568,14 @@ impl State {
                     "The game is being extracted from your disc image.".to_string(),
                     "If you close the launcher now it stops, and what it".to_string(),
                     "extracted so far is cleared away.".to_string(),
+                    String::new(),
+                    String::new(),
+                ]
+            } else if self.app.importing() {
+                [
+                    "A game bundle is being imported.".to_string(),
+                    "If you close the app now it stops, and what it".to_string(),
+                    "unpacked so far is cleared away.".to_string(),
                     String::new(),
                     String::new(),
                 ]
@@ -611,6 +618,7 @@ impl State {
                 if let Some(job) = self.extraction.take() {
                     let _ = job.stop_and_wait(std::time::Duration::from_secs(10));
                 }
+                self.stop_import_and_wait(std::time::Duration::from_secs(10));
                 self.stop_install_and_wait(std::time::Duration::from_secs(5));
             }
         }

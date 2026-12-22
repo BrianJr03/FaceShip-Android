@@ -63,8 +63,10 @@ class GameBundleImporter(
                     if (halfIn()) withContext(NonCancellable) { commit() }
                     clearStaging()
                     val imported = unpack(source, onProgress)
+                    // Said first, and then looked whether it was stopped: from here it is not to be.
+                    onProgress(BundleProgress(BundlePhase.Finishing, imported.files, imported.files, imported.bytes, imported.bytes))
+                    currentCoroutineContext().ensureActive()
                     withContext(NonCancellable) {
-                        onProgress(BundleProgress(BundlePhase.Finishing, imported.files, imported.files, imported.bytes, imported.bytes))
                         checkStaged()
                         commit()
                     }

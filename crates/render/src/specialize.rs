@@ -479,7 +479,7 @@ pub(crate) mod priority {
         let ordinary = ordinary();
         // SAFETY: both only set how the thread is scheduled; for one that has ended they fail.
         unsafe {
-            let policy = if back { libc::SCHED_BATCH } else { libc::SCHED_OTHER };
+            let policy = if back { libc::SCHED_BATCH } else { libc::SCHED_NORMAL };
             libc::sched_setscheduler(id, policy, &libc::sched_param { sched_priority: 0 });
             if may_go_back(ordinary) {
                 libc::setpriority(libc::PRIO_PROCESS, id as libc::id_t, (ordinary + if back { NICE } else { 0 }).min(19));
@@ -494,7 +494,7 @@ pub(crate) mod priority {
             let id = this_thread();
             let now = || unsafe { (libc::sched_getscheduler(id), libc::getpriority(libc::PRIO_PROCESS, id as libc::id_t)) };
             let before = now();
-            assert_eq!(before.0, libc::SCHED_OTHER);
+            assert_eq!(before.0, libc::SCHED_NORMAL);
             step_back(id, true);
             assert_eq!(now(), (libc::SCHED_BATCH, if may_go_back(before.1) { (before.1 + NICE).min(19) } else { before.1 }));
             step_back(id, false);

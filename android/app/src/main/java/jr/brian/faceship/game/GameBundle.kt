@@ -41,7 +41,7 @@ data class GameBundleManifest(
     }
 }
 
-/** Why a game bundle wasn't imported. Each has its own message in the setup checklist. */
+/** Why a game bundle wasn't imported. Each has its own message in the launcher. */
 sealed interface BundleProblem {
     /** The picked or dropped file couldn't be opened or read. */
     data object CantRead : BundleProblem

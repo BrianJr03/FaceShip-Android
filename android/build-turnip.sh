@@ -1,9 +1,9 @@
 #!/bin/sh
 # Builds Mesa's Turnip (the open Vulkan driver for Adreno GPUs, on Qualcomm's kgsl kernel
 # interface) from a pinned Mesa release, for arm64 Android, and packages it as an AdrenoTools
-# driver (meta.json and the library) in android/turnip/out. Put that folder's two files in the
-# app's driver/ folder on the device. For macOS and Linux. Needs the Android NDK (see ndk.sh), Python 3, glslangValidator and
-# bison 3 (on a Mac: `brew install glslang bison`); meson, ninja and Mesa's Python modules are
+# driver package (a zip of meta.json and the library) in android/turnip/out. Copy the zip to the device
+# and choose it in the app: Game Files, Graphics Driver.
+# For macOS and Linux. Needs the Android NDK (see ndk.sh), Python 3, glslangValidator and bison 3 (on a Mac: `brew install glslang bison`); meson, ninja and Mesa's Python modules are
 # installed into a virtual environment under android/turnip.
 set -eu
 MESA_TAG=mesa-26.3.2
@@ -85,4 +85,7 @@ cat > "$OUT/meta.json" <<JSON
   "libraryName": "$LIB"
 }
 JSON
-echo "Turnip $VERSION in $OUT"
+ZIP="turnip-$VERSION.zip"
+rm -f "$OUT/$ZIP"
+(cd "$OUT" && python3 -m zipfile -c "$ZIP" meta.json "$LIB")
+echo "Turnip $VERSION: $OUT/$ZIP"

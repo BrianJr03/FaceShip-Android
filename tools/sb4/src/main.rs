@@ -94,8 +94,10 @@ USAGE:
                                                   `sb4 hd-pack`) into the one zip that the app
                                                   imports, faceship-game-<game ID>-c<n>.zip in --out
                                                   (default: FaceShip-bundles in the home folder). It
-                                                  needs Android's NDK and Rust's Android libraries,
-                                                  and says how to get them where they are missing
+                                                  needs Android's NDK, and says how to get it where it
+                                                  is missing; Rust's Android libraries it adds itself.
+                                                  The release's setup program does it too, with the
+                                                  copy of FaceShip it made
   sb4 setup [disc-image | extracted-dir] [--out <dir>] [--common-key <file>] [--no-shortcuts]
             [--no-steam] [--no-start] [--yes] [build's options]
                                                   Everything at once, asking first: get Rust and the
@@ -439,9 +441,29 @@ fn run(raw: &[String]) -> AnyResult<()> {
             }
         }
         "android" => {
-            let root = checkout_root()?;
-            let game = root.join(args.positional.first().map(String::as_str).unwrap_or("extracted"));
+            // (Started from anywhere else, as the release's setup program is: the copy setup finds.)
+            let root = match checkout_root() {
+                Ok(root) => root,
+                Err(_) => Some(setup::suggested_folder())
+                    .filter(|dir| is_checkout(dir))
+                    .ok_or("FaceShip's folder was not found: go to it first (cd <folder>) and run this again from there, or set FaceShip up with its setup program")?,
+            };
+            println!("FaceShip's folder: {}", root.display());
+            if let Some(tools) = android::its_own_tools(&root)? {
+                let status = build::command(tools).args(raw).status()?;
+                return if status.success() { Ok(()) } else { Err("the copy's own tools did not make the zip: what they said is above".into()) };
+            }
+            // The version that is played, unless another folder is named: one here, or in FaceShip's.
+            let game = match args.positional.first() {
+                Some(given) if Path::new(given).is_dir() => PathBuf::from(given),
+                Some(given) => root.join(given),
+                None => setup::game_in_use(&root).map_or_else(|| root.join("extracted"), |(_, dir)| dir),
+            };
             check_game_folder(&game)?;
+            println!("The game's files: {}", game.display());
+            for (region, dir) in setup::games_in(&root).iter().filter(|(_, dir)| args.positional.is_empty() && *dir != game) {
+                println!("(There too: {}. For that one: android {})", region.name(), dir.file_name().unwrap_or_default().to_string_lossy());
+            }
             android::make(&root, &game, args.flags.contains_key("hd"), args.flags.get("out").map(String::as_str))
         }
         "setup" => setup::run(&args, false),

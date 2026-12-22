@@ -6,7 +6,7 @@
 
 use crate::ui::theme::{Face, Pic};
 use crate::ui::widgets::{self, Kind, ROW, Rows, TEXT};
-use crate::ui::{Cx, NavInput, Sfx, color, fade};
+use crate::ui::{Cx, NavInput, Sfx, by_finger, color, fade, phone};
 use egui::scroll_area::ScrollBarVisibility;
 use egui::{self, Align2, Color32, Id, Order, Rect, Sense, Ui, pos2, vec2};
 use sb4_settings::{BEND_SAME, EYE_RESOLUTIONS, EyeResolution, ScreenCurve, VR_CURVE_BEND, VR_PANEL_DISTANCE, VR_PANEL_WIDTH, VR_SCREEN_DISTANCE, VR_SCREEN_WIDTH, VR_SNAP_ANGLES, VR_TURN_SPEED, VR_WORLD_SIZE, VrServer, VrSettings, VrTheme, VrView};
@@ -78,7 +78,11 @@ pub fn choice_row(
     current: Option<usize>,
     enabled: bool,
 ) -> Option<usize> {
-    let control = rows.labeled(ui, cx, label, enabled);
+    let mut control = rows.labeled(ui, cx, label, enabled);
+    // On a phone's narrow screen the choices get a line of their own where they need one.
+    if phone() && !widgets::segments_fit(cx, control, labels) {
+        control = rows.strip(ROW);
+    }
     let keyed = if enabled {
         key_choice(rows.keys(), current, labels.len())
     } else {
@@ -293,8 +297,10 @@ pub fn draw_popup(
         keyed_close = nav.back || nav.left;
     }
     let screen = ctx.screen_rect();
-    let row = 38.0 * s;
-    let visible = open.items.len().clamp(1, 9) as f32;
+    // (Taller for a finger, and no more of them than a phone's screen has room for.)
+    let row = if phone() { 46.0 } else { 38.0 } * s;
+    let room = ((screen.height() - 44.0 * s) / row).max(1.0) as usize;
+    let visible = open.items.len().clamp(1, room.min(9)) as f32;
     // Room inside the window's ring above and below the rows, and at the right for the
     // scroll marker.
     let inset = vec2(12.0 * s, 14.0 * s);
@@ -313,7 +319,7 @@ pub fn draw_popup(
     let needed = widest + row * 0.4 * 3.2 + inset.x * 2.0 + if more { 30.0 * s } else { 0.0 } + 4.0 * s;
     let width = open.anchor.width().max(needed).min(below.width() - 12.0 * s);
     let left = open.anchor.left().min(below.right() - 6.0 * s - width).max(below.left() + 6.0 * s);
-    let list = Rect::from_min_size(pos2(left, top.max(screen.top() + 6.0 * s)), vec2(width, height));
+    let list = Rect::from_min_size(pos2(left, top.min(screen.bottom() - 6.0 * s - height).max(screen.top() + 6.0 * s)), vec2(width, height));
     let id = open.id;
     let selected = open.selected;
     let cursor = open.cursor;
@@ -335,8 +341,8 @@ pub fn draw_popup(
                 .id_salt(("popup_list", id))
                 .auto_shrink([false, false])
                 // Dragging is the scroll bar's job; dragging the list itself would pull it
-                // the other way.
-                .drag_to_scroll(false)
+                // the other way. (Not a finger's, which has no scroll bar.)
+                .drag_to_scroll(phone())
                 .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
                 .show(ui, |ui| {
                     let top_left = ui.cursor().min;
@@ -524,8 +530,8 @@ pub fn set_shot_scroll(points: f32) {
 }
 
 /// A scrolling area inside `rect` whose rows the keys can move through: `focus` is the row the
-/// keys are on (`None` while they are elsewhere), `scroll_to` brings it into view. Returns how
-/// many rows `draw` laid out.
+/// keys are on (`None` while they are elsewhere; not marked while a finger works the page),
+/// `scroll_to` brings it into view. Returns how many rows `draw` laid out.
 #[allow(clippy::too_many_arguments)]
 pub fn scrolled_rows(
     ui: &mut Ui,
@@ -538,6 +544,7 @@ pub fn scrolled_rows(
     draw: impl FnOnce(&mut Ui, &mut Rows),
 ) -> Option<usize> {
     let s = cx.s;
+    let focus = focus.filter(|_| !by_finger());
     let mut count = None;
     // The label column fits the widest label the page drew the frame before (up to half the
     // width): the labels are words of the game's language, and some are longer than English's.
@@ -549,8 +556,8 @@ pub fn scrolled_rows(
             .id_salt(salt)
             .auto_shrink([false, false])
             // Dragging is the scroll bar's job; dragging the page itself would pull it
-            // the other way.
-            .drag_to_scroll(false)
+            // the other way. (Not a finger's, which has no scroll bar.)
+            .drag_to_scroll(phone())
             // The scroll position is shown with the game's own pieces instead.
             .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden);
         let shot = f32::from_bits(SHOT_SCROLL.load(Ordering::Relaxed));

@@ -1,6 +1,7 @@
 package jr.brian.faceship.game
 
 import java.io.File
+import java.nio.file.FileSystems
 import java.nio.file.Files
 import java.nio.file.attribute.BasicFileAttributes
 import org.junit.After
@@ -8,6 +9,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -26,6 +28,8 @@ class FileOwnershipTest {
     fun notRoot() {
         // Root writes read-only files anyway, so nothing here would be read-only.
         assumeFalse(System.getProperty("user.name") == "root")
+        // Nor does Windows know whose a file is, or let a read-only one be replaced.
+        assumeTrue("Unix file permissions", "posix" in FileSystems.getDefault().supportedFileAttributeViews())
     }
 
     @After

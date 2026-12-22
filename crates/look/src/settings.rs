@@ -13,13 +13,13 @@ use crate::monitors::Monitor;
 use crate::page::{self, Popup, VrPage, key_step};
 use crate::ui::theme::{CutKind, Face, Pic};
 use crate::ui::widgets::{self, BindState, Kind, MENU_TEXT, MenuItem, ROW, Rows, SMALL, TEXT};
-use crate::ui::{Cx, NavInput, Sfx, color, fade};
+use crate::ui::{Cx, NavInput, Sfx, by_finger, color, compact, fade, phone};
 use egui::{self, Align2, Color32, Id, Rect, Ui, pos2, vec2};
 use crate::prompts::Wii;
 use sb4_settings::{
     Action, ANISOTROPY_LEVELS, AspectRatio, ColorDepth, CoStar, DisplaySettings, FramerateCap, GamepadBind, HDR_BLACK_LEVEL, HDR_GLOW,
     HDR_HIGHLIGHTS, HDR_MIDPOINT, HDR_PAPER_WHITE, HDR_PEAK, HDR_SATURATION, HdrSignal, HudPlacement, InputBind, InputSettings, InternalResolution, MSAA_LEVELS,
-    NATIVE_ASPECT, PadKind, PerformanceOverlay, PointerSource, Preset, PromptStyle, Reflex, SensorBar, Settings, Slot,
+    NATIVE_ASPECT, PadKind, PerformanceOverlay, PointerSource, Preset, PromptStyle, Reflex, SensorBar, Settings, Slot, TouchControls,
     TextureFilter, UpscaleQuality, Upscaler, Vsync, WindowMode, FrameGeneration, Speakers,
 };
 
@@ -44,13 +44,15 @@ pub enum Tab {
 impl Tab {
     pub const ALL: [Tab; 6] = [Tab::Display, Tab::Graphics, Tab::Audio, Tab::Controls, Tab::Game, Tab::Vr];
 
-    /// The pages this computer offers: all of them, but on macOS (which has no VR) not the VR
-    /// page. A program that lists the pages for the player lists these.
-    pub const OFFERED: &'static [Tab] = if cfg!(target_os = "macos") {
-        &[Tab::Display, Tab::Graphics, Tab::Audio, Tab::Controls, Tab::Game]
-    } else {
-        &Tab::ALL
-    };
+    /// The pages this computer offers: all of them, but on macOS and on a phone (which have no VR)
+    /// not the VR page. A program that lists the pages for the player lists these.
+    pub fn offered() -> &'static [Tab] {
+        if cfg!(target_os = "macos") || phone() {
+            &[Tab::Display, Tab::Graphics, Tab::Audio, Tab::Controls, Tab::Game]
+        } else {
+            &Tab::ALL
+        }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -96,10 +98,46 @@ pub struct Layout {
     pub menu: Rect,
     pub panel: Rect,
     pub footer: Rect,
+    /// On a small phone's screen, where a page has the whole of it: such a page and the menu it is
+    /// opened from take turns (see [`Layout::page`]).
+    pub whole: Option<Rect>,
 }
 
-/// Lays a screen out in `area` (the window below its title strip).
+impl Layout {
+    /// Where a page that needs the room is drawn, with the keys (or the finger) in `focus`: beside
+    /// its menu, or on a small phone's screen over the whole of it once it is opened, and until
+    /// then nowhere.
+    pub fn page(&self, focus: Focus) -> Option<Rect> {
+        match self.whole {
+            None => Some(self.panel),
+            Some(whole) => (focus == Focus::Panel).then_some(whole),
+        }
+    }
+
+    /// Whether the menu of such a page is up: on a small phone's screen not while the page is.
+    pub fn menu_up(&self, focus: Focus) -> bool {
+        self.whole.is_none() || focus == Focus::Menu
+    }
+
+    /// Where a menu of `items` lines starts, and how large it is lettered: a long one (in a
+    /// headset, with the VR page) a little smaller, to end above the button hints. On a small
+    /// phone's screen, which it has the height of, it stands in the middle.
+    pub fn menu_lines(&self, items: usize, s: f32) -> (f32, f32) {
+        let text = (MENU_TEXT * s).min(self.menu.height() / widgets::menu_row(items.max(1) as f32));
+        let top = match self.whole {
+            None => self.menu.top(),
+            Some(_) => self.menu.center().y - widgets::menu_row(text) * items as f32 * 0.5,
+        };
+        (top, text)
+    }
+}
+
+/// Lays a screen out in `area` (the window below its title strip; on a phone, the screen less
+/// what its corners and camera take).
 pub fn layout(area: Rect, s: f32, logo_aspect: Option<f32>) -> Layout {
+    if compact(area) {
+        return compact_layout(area, s, logo_aspect);
+    }
     let margin = 34.0 * s;
     let footer = Rect::from_min_max(
         pos2(area.left() + margin, area.bottom() - 46.0 * s),
@@ -132,6 +170,36 @@ pub fn layout(area: Rect, s: f32, logo_aspect: Option<f32>) -> Layout {
         menu,
         panel,
         footer,
+        whole: None,
+    }
+}
+
+/// [`layout`] for a small phone's screen, held sideways: the menu down the left from edge to edge,
+/// and beside it the logo, or the window of a screen whose menu works on it (the game's files, the
+/// music). A page of settings has the whole screen in turn with its menu. The buttons are named
+/// under them only while a gamepad or keys are in use: a finger needs the room more.
+fn compact_layout(area: Rect, s: f32, logo_aspect: Option<f32>) -> Layout {
+    let inner = area.shrink(12.0 * s);
+    // (The bar under a menu's line starts to the left of its lettering.)
+    let menu_left = inner.left() + 28.0 * s;
+    let menu_width = (area.width() * 0.4).clamp(230.0 * s, 330.0 * s);
+    let menu = Rect::from_min_max(pos2(menu_left, inner.top()), pos2(menu_left + menu_width, inner.bottom()));
+    let side = Rect::from_min_max(pos2(menu.right() + 18.0 * s, inner.top()), inner.max);
+    let footer = Rect::from_min_max(pos2(side.left(), inner.bottom() - 28.0 * s), side.max);
+    let bottom = if by_finger() { inner.bottom() } else { footer.top() - 4.0 * s };
+    let aspect = logo_aspect.unwrap_or(2.2).max(0.5);
+    let logo_width = (side.height() * 0.46 * aspect).min(side.width() * 0.94);
+    let logo = Rect::from_min_size(
+        pos2(side.center().x - logo_width * 0.5, inner.top() + 14.0 * s),
+        vec2(logo_width, logo_width / aspect),
+    );
+    Layout {
+        logo,
+        brand: Rect::from_min_size(logo.left_bottom(), vec2(logo_width, 0.0)),
+        menu,
+        panel: Rect::from_min_max(side.min, pos2(side.right(), bottom)),
+        footer,
+        whole: Some(Rect::from_min_max(inner.min, pos2(inner.right(), bottom))),
     }
 }
 
@@ -758,16 +826,21 @@ pub fn message_box(ui: &egui::Ui, cx: &Cx, title: &str, lines: &[String], ok: bo
     let line = 26.0 * s;
     // The game's own system window: all teal inside its white ring, lettered white.
     cx.theme.game_box(ui.painter(), rect, cx.panel_style());
+    let place = rect.shrink2(vec2(30.0 * s, 0.0));
+    let mut size = 32.0 * s;
+    if phone() {
+        size *= (place.width() / cx.theme.measure(Face::Title, title, size).max(1.0)).clamp(0.6, 1.0);
+    }
     let drawn = cx.theme.text(
         ui.painter(),
         Face::Title,
         pos2(rect.center().x, rect.top() + 44.0 * s),
         Align2::CENTER_CENTER,
         title,
-        32.0 * s,
+        size,
         Color32::WHITE,
     );
-    cx.theme.check_room(title, drawn, rect.shrink2(vec2(30.0 * s, 0.0)));
+    cx.theme.check_room(title, drawn, place);
     for (i, text) in lines.iter().enumerate() {
         let strip = Rect::from_min_size(
             pos2(
@@ -906,7 +979,7 @@ pub fn draw_capture(capture: &mut Option<Capture>, ctx: &egui::Context, cx: &Cx,
         ),
         CaptureKind::Gamepad => (
             "Press a button, or push a stick or trigger",
-            format!("Cancels by itself in {left} s, or click anywhere"),
+            if phone() { format!("Cancels by itself in {left} s, or tap anywhere") } else { format!("Cancels by itself in {left} s, or click anywhere") },
         ),
     };
     let title = if prompt.fast_forward {
@@ -962,11 +1035,12 @@ fn level_names(levels: &[u8]) -> Vec<String> {
     levels.iter().map(|l| if *l <= 1 { "Off".to_string() } else { format!("{l}x") }).collect()
 }
 
-/// The size of the picture the game shows: a borderless window's monitor's, else the window's
-/// (or the screen mode's) as the Display page sets it.
+/// The size of the picture the game shows: a borderless window's monitor's (and a phone's screen's,
+/// which the game always fills), else the window's (or the screen mode's) as the Display page sets
+/// it.
 pub fn output_size(display: &DisplaySettings, monitors: &[Monitor]) -> (u32, u32) {
     match monitors.get(monitor_index(display, monitors)) {
-        Some(monitor) if display.window_mode == WindowMode::Borderless => (monitor.current.width, monitor.current.height),
+        Some(monitor) if phone() || display.window_mode == WindowMode::Borderless => (monitor.current.width, monitor.current.height),
         _ => (display.width, display.height),
     }
 }
@@ -1174,11 +1248,12 @@ impl Pages<'_> {
         rows.fit_width(fitted);
         let top = rows.y;
 
-        if OWN_WINDOW {
+        // (On a phone the app fills the screen it is on: there is no window to shape.)
+        if !phone() {
             self.window_rows(ui, cx, rows, host);
+            rows.space(4.0);
         }
 
-        rows.space(4.0);
         rows.heading(ui, cx, "Picture");
         let ratios = AspectRatio::ALL;
         let labels: Vec<&str> = ratios.iter().map(|r| r.label()).collect();
@@ -1272,7 +1347,12 @@ impl Pages<'_> {
         {
             self.settings.display.hud = places[i];
         }
-        self.hdr_rows(ui, cx, rows, host);
+        if phone() {
+            // (The game's picture is not sent to a phone's screen in HDR.)
+            self.color_depth_rows(ui, cx, rows, host);
+        } else {
+            self.hdr_rows(ui, cx, rows, host);
+        }
         self.frame_rate_rows(ui, cx, rows, host);
 
         if wide {
@@ -1424,7 +1504,11 @@ impl Pages<'_> {
         rows.note(
             ui,
             cx,
-            "Dev adds frame times, 1% lows, a graph, and CPU, GPU and memory use. F3 switches in game.",
+            if phone() {
+                "Dev adds frame times, 1% lows, a graph, and CPU, GPU and memory use."
+            } else {
+                "Dev adds frame times, 1% lows, a graph, and CPU, GPU and memory use. F3 switches in game."
+            },
             color::FAINT,
         );
     }
@@ -1686,6 +1770,7 @@ impl Pages<'_> {
         let launcher_row = ui.ctx().data(|d| d.get_temp::<PackRow>(Id::new(PACK_ROW)));
         let hd_note = match (host.hd_pack, graphics.hd_textures) {
             (false, _) if launcher_row.is_some() => None,
+            (false, _) if phone() => Some("There is no HD texture pack here: the launcher's Graphics settings say how one comes."),
             (false, _) => Some("The HD texture pack is not built yet: `sb4 build --hd` makes it."),
             (true, true) => Some("The game's textures, upscaled 4x per side from your own game files."),
             (true, false) => Some("The game's own textures, as the console shows them."),
@@ -1700,6 +1785,12 @@ impl Pages<'_> {
         // without them reads the pack the next time it starts.
         let hd = graphics.hd_textures;
         host.next_start(ui, cx, rows, |r| hd && !r.graphics.hd_textures, "HD textures come on the next time the game starts.");
+        // (A phone's own files are not the game's to read or fill: no pack of the player's, and no
+        // dump. And it has the one graphics chip.)
+        if phone() {
+            self.lighting_rows(ui, cx, rows, host);
+            return;
+        }
         self.texture_pack_rows(ui, cx, rows, host);
         self.lighting_rows(ui, cx, rows, host);
 
@@ -2027,6 +2118,37 @@ impl Pages<'_> {
 
         rows.space(8.0);
         rows.heading(ui, cx, "Output");
+        // (On a phone the system sends the sound where it sends all of it.)
+        if !phone() {
+            self.output_device_rows(ui, cx, rows, host);
+        }
+
+        // The console's sound setting, which the game reads as it starts.
+        let choices = Speakers::ALL;
+        let labels: Vec<&str> = choices.iter().map(|c| c.label()).collect();
+        let current = choices.iter().position(|c| *c == self.settings.audio.speakers);
+        if let Some(i) = page::choice_row(ui, cx, rows, "Speakers", "speakers", &labels, current, true) {
+            self.settings.audio.speakers = choices[i];
+        }
+        rows.note(ui, cx, self.settings.audio.speakers.note(), color::FAINT);
+        let now = &self.settings.audio;
+        host.next_start(ui, cx, rows, |r| r.audio.speakers != now.speakers, "The speakers change the next time the game starts.");
+
+        rows.space(8.0);
+        rows.heading(ui, cx, "Launcher");
+        let mut on = !self.settings.launcher.mute_music;
+        page::switch_row(ui, cx, rows, "Launcher music", "launcher_music", &mut on);
+        self.settings.launcher.mute_music = !on;
+        rows.note(
+            ui,
+            cx,
+            "Pick the track on the Music screen.",
+            color::FAINT,
+        );
+    }
+
+    /// The Audio page's output device, and whether it is open.
+    fn output_device_rows(&mut self, ui: &Ui, cx: &Cx, rows: &mut Rows, host: &Host) {
         let control = rows.labeled(ui, cx, "Output device", true);
         let keys = rows.keys();
         let chosen = self.settings.audio.output_device.clone();
@@ -2075,29 +2197,6 @@ impl Pages<'_> {
             Rect::from_min_max(pos2(control.left(), strip.top()), strip.max),
             &status,
         );
-
-        // The console's sound setting, which the game reads as it starts.
-        let choices = Speakers::ALL;
-        let labels: Vec<&str> = choices.iter().map(|c| c.label()).collect();
-        let current = choices.iter().position(|c| *c == self.settings.audio.speakers);
-        if let Some(i) = page::choice_row(ui, cx, rows, "Speakers", "speakers", &labels, current, true) {
-            self.settings.audio.speakers = choices[i];
-        }
-        rows.note(ui, cx, self.settings.audio.speakers.note(), color::FAINT);
-        let now = &self.settings.audio;
-        host.next_start(ui, cx, rows, |r| r.audio.speakers != now.speakers, "The speakers change the next time the game starts.");
-
-        rows.space(8.0);
-        rows.heading(ui, cx, "Launcher");
-        let mut on = !self.settings.launcher.mute_music;
-        page::switch_row(ui, cx, rows, "Launcher music", "launcher_music", &mut on);
-        self.settings.launcher.mute_music = !on;
-        rows.note(
-            ui,
-            cx,
-            "Pick the track on the Music screen.",
-            color::FAINT,
-        );
     }
 
     // -----------------------------------------------------------------------------------------
@@ -2125,7 +2224,7 @@ impl Pages<'_> {
         );
 
         rows.heading(ui, cx, "Button prompts");
-        let styles = PromptStyle::ALL;
+        let styles: Vec<PromptStyle> = PromptStyle::ALL.into_iter().filter(|p| !(phone() && *p == PromptStyle::Vr)).collect();
         let control = rows.labeled(ui, cx, "Show buttons of", true);
         let keys = rows.keys();
         let items: Vec<String> = styles.iter().map(|p| p.label().to_string()).collect();
@@ -2135,13 +2234,17 @@ impl Pages<'_> {
             self.settings.input.prompts = styles[i];
         }
         let note = match self.settings.input.prompts {
-            PromptStyle::Auto => format!("Follows what you play on. Now: {}.", cx.theme.prompts().label()),
+            PromptStyle::Auto => format!("Follows what you play on. Now: {}.", if by_finger() { "Touch screen" } else { cx.theme.prompts().label() }),
             PromptStyle::Wii => "The game's own Wii Remote and Nunchuk pictures.".to_string(),
             PromptStyle::Vr => "A VR headset's hand controllers: the kind in use, else Touch controllers.".to_string(),
             _ => "Always these, whatever you play on.".to_string(),
         };
         rows.note(ui, cx, &note, color::DIM);
         rows.space(8.0);
+
+        if phone() {
+            self.touch_rows(ui, cx, rows);
+        }
 
         rows.heading(ui, cx, "Vibration");
         page::switch_row(ui, cx, rows, "Vibration", "rumble", &mut self.settings.input.rumble);
@@ -2157,6 +2260,44 @@ impl Pages<'_> {
             |v| format!("{:.0}%", v * 100.0),
             rumble,
         );
+        // (A phone's system does not let an app speak to a Steam Controller or a Wii Remote.)
+        if !phone() {
+            self.wii_remote_rows(ui, cx, rows, host);
+        }
+        rows.space(8.0);
+
+        rows.heading(ui, cx, "Second player");
+        self.second_player_rows(ui, cx, rows);
+        rows.space(8.0);
+
+        rows.heading(ui, cx, "Pointer and sticks");
+        self.pointer_rows(ui, cx, rows);
+
+        if wide {
+            // Live stick test, to the right of the sliders.
+            let test = Rect::from_min_size(
+                pos2(full_right - test_width, top),
+                vec2(test_width, rows.y - top - 8.0 * s),
+            );
+            self.stick_test(ui, cx, test, host);
+            rows.right = full_right;
+        }
+
+        rows.space(8.0);
+        self.motion_rows(ui, cx, rows);
+
+        rows.space(8.0);
+        self.binding_rows(ui, cx, rows, host);
+
+        if !wide {
+            rows.space(8.0);
+            let test = rows.strip(260.0);
+            self.stick_test(ui, cx, test, host);
+        }
+    }
+
+    /// The Controls page's Steam Controller speaker and real Wii Remote.
+    fn wii_remote_rows(&mut self, ui: &Ui, cx: &Cx, rows: &mut Rows, host: &Host) {
         page::switch_row(ui, cx, rows, "Wii Remote speaker", "pad_speaker", &mut self.settings.input.pad_speaker);
         rows.note(
             ui,
@@ -2213,10 +2354,12 @@ impl Pages<'_> {
             |v| format!("{v:.2}x"),
             remote,
         );
-        rows.space(8.0);
+    }
 
-        rows.heading(ui, cx, "Second player");
-        let players = CoStar::ALL;
+    /// The Controls page's second player: what the Co-Star Luma is worked with.
+    fn second_player_rows(&mut self, ui: &Ui, cx: &Cx, rows: &mut Rows) {
+        // (A phone has no mouse, no headset and no Wii Remote.)
+        let players = if phone() { &[CoStar::Off, CoStar::Gamepad][..] } else { &CoStar::ALL };
         let labels: Vec<&str> = players.iter().map(|p| p.label()).collect();
         let current = players.iter().position(|p| *p == self.settings.input.co_star);
         if let Some(i) = page::choice_row(ui, cx, rows, "Co-Star Luma", "co_star", &labels, current, true) {
@@ -2230,11 +2373,40 @@ impl Pages<'_> {
             CoStar::WiiRemote => "The second Wii Remote, as on the console: it points, A holds and grabs, B shoots, a shake spins. Switch on Wii Remote above.",
         };
         rows.note(ui, cx, note, color::DIM);
-        rows.space(8.0);
+    }
 
-        rows.heading(ui, cx, "Pointer and sticks");
+    /// The Controls page's touch screen, on a phone.
+    fn touch_rows(&mut self, ui: &Ui, cx: &Cx, rows: &mut Rows) {
+        rows.heading(ui, cx, "Touch screen");
+        let input = &mut self.settings.input;
+        let labels = TouchControls::ALL.map(TouchControls::label);
+        let current = TouchControls::ALL.iter().position(|how| *how == input.touch_controls);
+        if let Some(i) = page::choice_row(ui, cx, rows, "On-screen controls", "touch_controls", &labels, current, true) {
+            input.touch_controls = TouchControls::ALL[i];
+        }
+        let shown = input.touch_controls != TouchControls::Off;
+        let percent = |v: f32| format!("{:.0}%", v * 100.0);
+        page::slider_row(ui, cx, rows, "Size", "touch_size", &mut input.touch_size, (0.6, 1.6, 0.05, 0.1), percent, shown);
+        page::slider_row(ui, cx, rows, "Opacity", "touch_opacity", &mut input.touch_opacity, (0.2, 1.0, 0.05, 0.1), percent, shown);
+        rows.note(
+            ui,
+            cx,
+            match input.touch_controls {
+                TouchControls::Auto => "They hide while you play on a gamepad, and come back when you touch the screen.",
+                TouchControls::On => "They are always there while you play.",
+                TouchControls::Off => "Play on a gamepad. Android's Back opens this menu.",
+            },
+            color::DIM,
+        );
+        rows.note(ui, cx, "The pointer goes where you touch the picture. Tap to shoot a Star Bit or choose in a menu; draw your finger along to pick Star Bits up.", color::DIM);
+        rows.space(8.0);
+    }
+
+    /// The Controls page's pointer and sticks.
+    fn pointer_rows(&mut self, ui: &Ui, cx: &Cx, rows: &mut Rows) {
         let sources = PointerSource::ALL;
-        let labels: Vec<&str> = sources.iter().map(|p| p.label()).collect();
+        // (A phone's pointer goes where the finger is.)
+        let labels: Vec<&str> = sources.iter().map(|p| if phone() && *p == PointerSource::Mouse { "Finger" } else { p.label() }).collect();
         let current = sources
             .iter()
             .position(|p| *p == self.settings.input.pointer_source);
@@ -2291,18 +2463,10 @@ impl Pages<'_> {
             percent,
             true,
         );
+    }
 
-        if wide {
-            // Live stick test, to the right of the sliders.
-            let test = Rect::from_min_size(
-                pos2(full_right - test_width, top),
-                vec2(test_width, rows.y - top - 8.0 * s),
-            );
-            self.stick_test(ui, cx, test, host);
-            rows.right = full_right;
-        }
-
-        rows.space(8.0);
+    /// The Controls page's motion sensors and touchpad.
+    fn motion_rows(&mut self, ui: &Ui, cx: &Cx, rows: &mut Rows) {
         rows.heading(ui, cx, "Motion and touchpad");
         let input = &mut self.settings.input;
         page::switch_row(ui, cx, rows, "Point by turning the gamepad", "motion_pointer", &mut input.motion_pointer);
@@ -2323,17 +2487,32 @@ impl Pages<'_> {
         rows.note(
             ui,
             cx,
-            "PlayStation, Switch and Steam Controller pads. The pointer follows the gamepad while it points; clicking the right stick brings it back to the middle. Tilting steers the Star Ball and Fluzzard, level as the gamepad is held when each starts. In a headset, turning the right controller steers them the same way.",
+            if phone() {
+                "For gamepads that sense how they are turned, or have a touchpad. The pointer follows the gamepad while it points; clicking the right stick brings it back to the middle. Tilting steers the Star Ball and Fluzzard, level as the gamepad is held when each starts."
+            } else {
+                "PlayStation, Switch and Steam Controller pads. The pointer follows the gamepad while it points; clicking the right stick brings it back to the middle. Tilting steers the Star Ball and Fluzzard, level as the gamepad is held when each starts. In a headset, turning the right controller steers them the same way."
+            },
             color::DIM,
         );
+    }
 
-        rows.space(8.0);
+    /// The Controls page's table of bindings, and the buttons that put it back as it was.
+    fn binding_rows(&mut self, ui: &Ui, cx: &Cx, rows: &mut Rows, host: &Host) {
+        let s = cx.s;
         rows.heading(ui, cx, "Bindings");
-        rows.note(ui, cx, "Each action takes two inputs on each device: either one does it.", color::DIM);
-        rows.note(ui, cx, "Choose one, then press the key or button to use. Right-click one to clear it.", color::DIM);
+        if phone() {
+            rows.note(ui, cx, "Each action takes two inputs: either one does it.", color::DIM);
+            rows.note(ui, cx, "Choose one, then press the button to use. Hold a finger on one to clear it.", color::DIM);
+        } else {
+            rows.note(ui, cx, "Each action takes two inputs on each device: either one does it.", color::DIM);
+            rows.note(ui, cx, "Choose one, then press the key or button to use. Right-click one to clear it.", color::DIM);
+        }
         rows.space(4.0);
 
-        // Column headings: the keyboard's two columns, then the gamepad's two.
+        // Column headings: the keyboard's two columns, then the gamepad's two; on a phone, which
+        // has no keyboard, the gamepad's alone.
+        let first = if phone() { 2 } else { 0 };
+        *self.bind_column = (*self.bind_column).clamp(first, 3);
         let strip = rows.strip(24.0);
         let gap = 5.0 * s;
         // The action column is as wide as its longest name and the Wii control after it (the
@@ -2343,9 +2522,10 @@ impl Pages<'_> {
             .iter()
             .map(|a| cx.theme.measure(Face::Body, a.does(), TEXT * s))
             .fold(0.0, f32::max);
-        let label_width = (widest_action + 40.0 * s * 0.62 + 7.0 * s).min(strip.width() * 0.25);
-        let column = (strip.width() - label_width - gap * 5.0) * 0.25;
-        let column_x = |i: usize| strip.left() + label_width + gap + i as f32 * (column + gap) + if i >= 2 { gap } else { 0.0 };
+        let label_width = (widest_action + 40.0 * s * 0.62 + 7.0 * s).min(strip.width() * if first == 0 { 0.25 } else { 0.4 });
+        let (columns, gaps) = if first == 0 { (4.0, 5.0) } else { (2.0, 2.0) };
+        let column = (strip.width() - label_width - gap * gaps) / columns;
+        let column_x = |i: usize| strip.left() + label_width + gap + (i - first) as f32 * (column + gap) + if i >= 2 && first == 0 { gap } else { 0.0 };
         // The gamepad's inputs are named as the prompts name them: by the kind the prompt
         // setting fixes, else by the pad that is connected.
         let kind = match cx.theme.prompts() {
@@ -2353,7 +2533,8 @@ impl Pages<'_> {
             _ => host.pad.kind(),
         };
         let pad_heading = format!("Gamepad ({})", kind.label());
-        for (x, text) in [(strip.left(), "Action"), (column_x(0), "Keyboard and mouse"), (column_x(2), pad_heading.as_str())] {
+        let keyboard_heading = (first == 0).then(|| (column_x(0), "Keyboard and mouse"));
+        for (x, text) in [Some((strip.left(), "Action")), keyboard_heading, Some((column_x(2), pad_heading.as_str()))].into_iter().flatten() {
             cx.theme.text(
                 ui.painter(),
                 Face::Body,
@@ -2371,7 +2552,7 @@ impl Pages<'_> {
             rows.y -= 2.0 * s;
             let keys = rows.keys();
             if let Some(k) = keys {
-                let column = (*self.bind_column as i32 + i32::from(k.right) - i32::from(k.left)).clamp(0, 3) as usize;
+                let column = (*self.bind_column as i32 + i32::from(k.right) - i32::from(k.left)).clamp(first as i32, 3) as usize;
                 if column != *self.bind_column {
                     *self.bind_column = column;
                     cx.sfx(Sfx::Hover);
@@ -2407,6 +2588,7 @@ impl Pages<'_> {
             ]
             .into_iter()
             .enumerate()
+            .skip(first)
             {
                 let rect = Rect::from_min_size(pos2(column_x(i), strip.top()), vec2(column, strip.height()));
                 // With the keys on this row, the chosen column is marked by the game's arrow.
@@ -2467,7 +2649,7 @@ impl Pages<'_> {
             ("keyboard and mouse", missing(&|a| input.keyboard.shown(a).is_none())),
             ("gamepad", missing(&|a| input.gamepad.shown(a).is_none())),
         ] {
-            if !names.is_empty() {
+            if !names.is_empty() && !(phone() && device != "gamepad") {
                 let names: Vec<_> = names.iter().map(|name| cx.theme.say(name)).collect();
                 rows.note(ui, cx, &format!("Nothing on the {device} does: {}", names.join(", ")), color::WARN);
             }
@@ -2486,24 +2668,26 @@ impl Pages<'_> {
         let keys = rows.keys();
         if let Some(k) = keys {
             if k.left || k.right {
-                *self.bind_column = if k.right { 2 } else { 0 };
+                *self.bind_column = if k.right { 2 } else { first };
             }
         }
         let pressed = keys.is_some_and(|k| k.select);
-        let reset_keys =
-            Rect::from_min_size(pos2(column_x(0), strip.top()), vec2(column * 2.0 + gap, strip.height()));
-        if widgets::button(
-            ui,
-            cx,
-            reset_keys,
-            Id::new("reset_keys"),
-            "Reset Keyboard and Mouse",
-            Kind::Quiet,
-            true,
-        ) || (pressed && *self.bind_column < 2)
-        {
-            self.settings.input.keyboard = sb4_settings::Bindings::default();
-            self.settings.input.keep_fast_forward_apart();
+        if first == 0 {
+            let reset_keys =
+                Rect::from_min_size(pos2(column_x(0), strip.top()), vec2(column * 2.0 + gap, strip.height()));
+            if widgets::button(
+                ui,
+                cx,
+                reset_keys,
+                Id::new("reset_keys"),
+                "Reset Keyboard and Mouse",
+                Kind::Quiet,
+                true,
+            ) || (pressed && *self.bind_column < 2)
+            {
+                self.settings.input.keyboard = sb4_settings::Bindings::default();
+                self.settings.input.keep_fast_forward_apart();
+            }
         }
         let reset_pad =
             Rect::from_min_size(pos2(column_x(2), strip.top()), vec2(column * 2.0 + gap, strip.height()));
@@ -2519,12 +2703,6 @@ impl Pages<'_> {
         {
             self.settings.input.gamepad = sb4_settings::Bindings::default();
             self.settings.input.keep_fast_forward_apart();
-        }
-
-        if !wide {
-            rows.space(8.0);
-            let test = rows.strip(260.0);
-            self.stick_test(ui, cx, test, host);
         }
     }
 
@@ -3131,14 +3309,6 @@ pub struct VrHost<'a> {
     pub mode_note: Option<&'a str>,
 }
 
-/// Whether the game's window is the player's to shape: not on Android, where the app fills the
-/// screen it is on.
-const OWN_WINDOW: bool = !cfg!(target_os = "android");
-
-/// Whether the game can start itself again: not on Android, where the app starts it, once in the
-/// life of its process.
-const CAN_RESTART: bool = !cfg!(target_os = "android");
-
 /// Where `tab` is in the menu of `tabs`: over the game, Resume comes before the pages.
 pub fn menu_place(tabs: &[Tab], tab: Tab, in_game: bool) -> Option<usize> {
     tabs.iter().position(|t| *t == tab).map(|at| at + usize::from(in_game))
@@ -3161,9 +3331,10 @@ pub enum Leave {
 }
 
 /// The settings screen: the menu of `screen.tabs` and then Back (over the game, Resume, the
-/// pages, Restart Game and Quit Game) in the layout's menu column, and the open page in its window. `nav` is this frame's moves (none
-/// while a list, a prompt or a question has the keys). Returns how the player left the screen,
-/// when they did.
+/// pages, Restart Game and Quit Game) in the layout's menu column, and the open page in its window.
+/// On a small phone's screen the two take turns: choosing a page opens it over the whole screen,
+/// and the arrow in its corner goes back. `nav` is this frame's moves (none while a list, a prompt
+/// or a question has the keys). Returns how the player left the screen, when they did.
 #[allow(clippy::too_many_arguments)]
 pub fn settings_screen(
     ui: &mut Ui,
@@ -3186,17 +3357,13 @@ pub fn settings_screen(
     }
     items.extend(tabs.iter().map(|t| MenuItem::new(t.label()).current(*t == *screen.tab)));
     if screen.in_game {
-        if CAN_RESTART {
-            items.push(MenuItem::new("Restart Game"));
-        }
+        items.push(MenuItem::new("Restart Game"));
         items.push(MenuItem::new("Quit Game"));
     } else {
         items.push(MenuItem::new("Back").back());
     }
     let page_at = |item: usize| item.checked_sub(first).and_then(|at| tabs.get(at)).copied();
-    // A long menu (in a headset, with the VR page) is set a little smaller, to end above the
-    // button hints.
-    let menu_text = (MENU_TEXT * cx.s).min(l.menu.height() / widgets::menu_row(items.len() as f32));
+    let (menu_top, menu_text) = l.menu_lines(items.len(), cx.s);
 
     let in_panel = *screen.focus == Focus::Panel;
     let nav_menu = screen.panel_keys(nav);
@@ -3213,18 +3380,12 @@ pub fn settings_screen(
     // pointer passing over the menu lights items without turning pages. With the cursor on
     // an item that is no page, the last page stays up.
     let before = *screen.cursor;
-    let picked = widgets::menu(
-        ui,
-        cx,
-        menu_id(),
-        l.menu.left(),
-        l.menu.top(),
-        l.menu.width(),
-        menu_text,
-        &items,
-        screen.cursor,
-        nav_menu,
-    );
+    let shown = if in_panel { Focus::Panel } else { Focus::Menu };
+    let picked = if l.menu_up(shown) {
+        widgets::menu(ui, cx, menu_id(), l.menu.left(), menu_top, l.menu.width(), menu_text, &items, screen.cursor, nav_menu)
+    } else {
+        None
+    };
     // The pointer moving the cursor takes the keys back to the menu.
     if *screen.cursor != before && *screen.focus == Focus::Panel {
         *screen.focus = Focus::Menu;
@@ -3233,13 +3394,13 @@ pub fn settings_screen(
         Some(i) => match page_at(i) {
             Some(tab) => {
                 *screen.tab = tab;
-                // Chosen with the keys: carry on into the page.
-                if nav_menu.select {
+                // Chosen with the keys, or where it takes the menu's place: carry on into the page.
+                if nav_menu.select || l.whole.is_some() {
                     screen.enter_panel();
                 }
             }
             None if !screen.in_game || i == 0 => return Some(Leave::Back),
-            None if CAN_RESTART && i == restart => return Some(Leave::Restart),
+            None if i == restart => return Some(Leave::Restart),
             None => return Some(Leave::Quit),
         },
         None => {}
@@ -3249,9 +3410,16 @@ pub fn settings_screen(
     }
 
     let s = cx.s;
-    let panel = l.panel;
+    let Some(panel) = l.page(shown) else {
+        // The page is up from the next frame on, if it was just opened.
+        ui.ctx().request_repaint();
+        return None;
+    };
     widgets::panel(ui, cx, panel);
     widgets::panel_title(ui, cx, panel, screen.tab.label());
+    if l.whole.is_some() && widgets::panel_back(ui, cx, panel) {
+        *screen.focus = Focus::Menu;
+    }
     page::saved_mark(ui, cx, panel, screen.saved_at);
 
     let content = page::panel_content(panel, s);

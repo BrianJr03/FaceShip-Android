@@ -503,6 +503,13 @@ impl From<String> for Failed {
     }
 }
 
+/// Builds the tools (this program) of the copy of FaceShip in `root`, and gives their program.
+pub fn own_tools(root: &Path) -> AnyResult<PathBuf> {
+    let args: Vec<OsString> = ["build", "--release", "--locked", "-p", "sb4"].map(OsString::from).to_vec();
+    run_cargo("tools", "building that copy's tools", root, root, &args, &[]).map_err(|failed| failed.words)?;
+    Ok(root.join("target").join("release").join(format!("sb4{}", std::env::consts::EXE_SUFFIX)))
+}
+
 /// Runs a Cargo build as `run_tagged` does, with nothing else of the build running beside it, and
 /// once more where it failed on crates that are damaged on this drive (see [`sb4_kits::mend`]):
 /// `workspace` is the folder with its `Cargo.lock`.

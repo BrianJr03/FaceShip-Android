@@ -51,7 +51,12 @@ const WII_MAGIC: u32 = 0x5D1C_9EA3;
 /// Reads the game ID from a disc image. The inner disc header starts at byte 0 of a plain ISO
 /// and after the container's own header otherwise (byte 512 in a standard WBFS file).
 pub fn read_disc_header(path: &Path) -> Result<DiscHeader, String> {
-    let mut file = File::open(path).map_err(|e| format!("Can't open the file: {e}"))?;
+    read_open_disc_header(File::open(path).map_err(|e| format!("Can't open the file: {e}"))?)
+}
+
+/// The same for an image that is open already.
+fn read_open_disc_header(mut file: File) -> Result<DiscHeader, String> {
+    file.seek(SeekFrom::Start(0)).map_err(|e| format!("Can't read the file: {e}"))?;
     let mut start = [0u8; 16];
     file.read_exact(&mut start)
         .map_err(|_| "The file is too small to be a disc image".to_string())?;
@@ -115,7 +120,16 @@ pub fn check_disc_image(path: Option<&Path>) -> Check {
     if !path.is_file() {
         return Check::Bad("File not found".into());
     }
-    match read_disc_header(path) {
+    check_disc_header(read_disc_header(path))
+}
+
+/// [`check_disc_image`], for an image that is open already.
+pub fn check_open_disc_image(file: File) -> Check {
+    check_disc_header(read_open_disc_header(file))
+}
+
+fn check_disc_header(header: Result<DiscHeader, String>) -> Check {
+    match header {
         Err(why) => Check::Bad(why),
         Ok(h) => match version_of_id(&h.id, "disc") {
             Err(why) => Check::Bad(why),

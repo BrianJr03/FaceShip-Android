@@ -12,14 +12,16 @@
 
 use crate::assets::{self, Music, THEME_FILE_NAME, ThemeAssets, ThemeOverrides};
 use crate::audio::Audio;
+use crate::egui_wgpu::{self, wgpu};
 use crate::capture::{self, Pads};
 use crate::gamefiles::GameDir;
+use crate::host::{End, Host, Run};
 use crate::pages::LAUNCHER_NAME;
 use crate::state::{PathTarget, Screen, State, Tab};
 use crate::ui::theme::{Face, Ink, Pic, Theme};
 use crate::ui::{Cx, NavInput, Sfx, color, fade};
-use eframe::egui::viewport::ResizeDirection;
-use eframe::egui::{
+use egui::viewport::ResizeDirection;
+use egui::{
     self, Align2, Color32, CursorIcon, Id, PointerButton, Rect, Sense, ViewportCommand,
     pos2, vec2,
 };
@@ -30,12 +32,13 @@ use std::cell::Cell;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 
 /// How the launcher was started.
 #[derive(Clone, Debug, Default)]
 pub struct Options {
+    /// The app the launcher is the screen of (Android).
+    pub host: Option<Host>,
     /// Settings file to use instead of the default one.
     pub settings_path: Option<PathBuf>,
     /// The extracted game folder, as if chosen in the first start's dialog (kept once it works).
@@ -151,6 +154,7 @@ fn startup_problem(state: &State, found: Option<&ThemeAssets>) -> String {
 /// The first start's way in with only a disc image: asks for the image (and its key file, where
 /// it keeps the game encrypted), extracts the game into a new folder beside the launcher, and
 /// makes that the game folder. `Ok(false)` when the player backed out.
+#[cfg(not(target_os = "android"))]
 fn extract_at_start(state: &mut State) -> Result<bool, String> {
     let language = state.settings.play.language;
     let say = |text: &str| sb4_look::words::say_in(language, text);
@@ -166,7 +170,8 @@ fn extract_at_start(state: &mut State) -> Result<bool, String> {
     if let crate::gamefiles::Check::Bad(why) = crate::gamefiles::check_disc_image(Some(&image)) {
         return Err(format!("{}\n\n{why}", image.display()));
     }
-    let key = if crate::extract::needs_key(&image)? {
+    let disc = crate::extract::Image::At(image.clone());
+    let key = if crate::extract::needs_key(&disc)? {
         let chosen = state.settings.game.common_key.clone().filter(|key| crate::gamefiles::check_common_key(Some(key)).is_usable());
         let picked = chosen.or_else(|| {
             rfd::FileDialog::new()
@@ -195,7 +200,7 @@ fn extract_at_start(state: &mut State) -> Result<bool, String> {
     if go != rfd::MessageDialogResult::Ok {
         return Ok(false);
     }
-    crate::extract::run(&image, key.as_deref(), &dest, |_, _| true)?;
+    crate::extract::run(&disc, key.as_deref(), &dest.clone().into(), |_, _| true)?;
     state.set_path(PathTarget::DiscImage, Some(image));
     if let Some(key) = key {
         state.set_path(PathTarget::CommonKey, Some(key));
@@ -222,56 +227,120 @@ fn startup_look(state: &mut State, interactive: bool) -> Result<Option<ThemeAsse
         if !interactive {
             return Err(problem);
         }
-        // On Linux the system's message box is zenity's: where zenity is not installed it cannot
-        // be shown and reads as Cancel, which closed the launcher with nothing said (issue 61).
-        if !message_boxes_shown() {
-            return Err(format!(
-                "{problem}\n\nThe launcher asks for the game's folder in a message box, which on this system needs the program zenity, and zenity is not installed. Install it, or start the launcher once with --game-folder <your extracted game folder> (or set extracted_dir under [game] in {}).",
-                state.settings_path.display()
-            ));
-        }
-        // Windows' own message box: its buttons say Yes, No and Cancel, so the text says which
-        // is which.
-        let language = state.settings.play.language;
-        let say = |text: &str| sb4_look::words::say_in(language, text);
-        let answer = rfd::MessageDialog::new()
-            .set_title(WINDOW_TITLE)
-            .set_level(rfd::MessageLevel::Info)
-            .set_description(say(&format!(
-                "{problem}\n\nYes: choose the extracted game folder.\nNo: choose your disc image (.wbfs, .iso, .rvz or .wia) for the launcher to extract.\nCancel: close."
-            )))
-            .set_buttons(rfd::MessageButtons::YesNoCancel)
-            .show();
-        match answer {
-            rfd::MessageDialogResult::Yes => {
-                let Some(folder) = rfd::FileDialog::new()
-                    .set_title(say("Choose your extracted game folder"))
-                    .pick_folder()
-                else {
-                    continue;
-                };
-                state.set_path(PathTarget::ExtractedDir, Some(folder));
-                picked = true;
+        if let Some(host) = state.host.clone() {
+            // (What is wrong with the files that are there is said; that there are none is not.)
+            let wrong = state.settings.game.extracted_dir.is_some().then_some(match &found {
+                Some(_) => "The game's font and button art could not be read from the game files that are here.",
+                None => state.checks.extracted_dir.message(),
+            });
+            let wrong = wrong.map(str::to_string);
+            if !crate::app_files::ask_for_game(state, &host, wrong.as_deref()) {
+                return Ok(None);
             }
-            rfd::MessageDialogResult::No => match extract_at_start(state) {
-                Ok(true) => picked = true,
-                Ok(false) => {}
-                Err(why) => {
-                    rfd::MessageDialog::new()
-                        .set_title(WINDOW_TITLE)
-                        .set_level(rfd::MessageLevel::Error)
-                        .set_description(say(&format!("Couldn't extract the game.\n\n{why}")))
-                        .set_buttons(rfd::MessageButtons::Ok)
-                        .show();
-                }
-            },
-            _ => return Ok(None),
+            state.adopt_checkout_game_folder();
+            state.refresh_checks_now();
+            picked = true;
+            continue;
+        }
+        match ask_for_game(state, problem)? {
+            Asked::Chosen => picked = true,
+            Asked::Again => {}
+            Asked::Close => return Ok(None),
         }
     }
 }
 
+/// What came of asking for the game's files.
+#[cfg_attr(target_os = "android", allow(dead_code))]
+enum Asked {
+    /// There is a folder in the settings now.
+    Chosen,
+    /// The player backed out of choosing one: they are asked again.
+    Again,
+    /// They closed the launcher instead.
+    Close,
+}
+
+/// An app asks through its own side (`app_files::ask_for_game`).
+#[cfg(target_os = "android")]
+fn ask_for_game(_: &mut State, problem: String) -> Result<Asked, String> {
+    Err(problem)
+}
+
+/// Asks for the game's folder, or a disc image to extract it from, with the system's own message
+/// box, which first says what the `problem` is.
+#[cfg(not(target_os = "android"))]
+fn ask_for_game(state: &mut State, problem: String) -> Result<Asked, String> {
+    // On Linux the system's message box is zenity's: where zenity is not installed it cannot
+    // be shown and reads as Cancel, which closed the launcher with nothing said (issue 61).
+    if !message_boxes_shown() {
+        return Err(format!(
+            "{problem}\n\nThe launcher asks for the game's folder in a message box, which on this system needs the program zenity, and zenity is not installed. Install it, or start the launcher once with --game-folder <your extracted game folder> (or set extracted_dir under [game] in {}).",
+            state.settings_path.display()
+        ));
+    }
+    // Windows' own message box: its buttons say Yes, No and Cancel, so the text says which
+    // is which.
+    let language = state.settings.play.language;
+    let say = |text: &str| sb4_look::words::say_in(language, text);
+    let answer = rfd::MessageDialog::new()
+        .set_title(WINDOW_TITLE)
+        .set_level(rfd::MessageLevel::Info)
+        .set_description(say(&format!(
+            "{problem}\n\nYes: choose the extracted game folder.\nNo: choose your disc image (.wbfs, .iso, .rvz or .wia) for the launcher to extract.\nCancel: close."
+        )))
+        .set_buttons(rfd::MessageButtons::YesNoCancel)
+        .show();
+    Ok(match answer {
+        rfd::MessageDialogResult::Yes => {
+            let Some(folder) = rfd::FileDialog::new()
+                .set_title(say("Choose your extracted game folder"))
+                .pick_folder()
+            else {
+                return Ok(Asked::Again);
+            };
+            state.set_path(PathTarget::ExtractedDir, Some(folder));
+            Asked::Chosen
+        }
+        rfd::MessageDialogResult::No => match extract_at_start(state) {
+            Ok(true) => Asked::Chosen,
+            Ok(false) => Asked::Again,
+            Err(why) => {
+                rfd::MessageDialog::new()
+                    .set_title(WINDOW_TITLE)
+                    .set_level(rfd::MessageLevel::Error)
+                    .set_description(say(&format!("Couldn't extract the game.\n\n{why}")))
+                    .set_buttons(rfd::MessageButtons::Ok)
+                    .show();
+                Asked::Again
+            }
+        },
+        _ => Asked::Close,
+    })
+}
+
+/// Tells the player that the settings file can't be opened, and why. Whether to try again.
+fn ask_about_held_settings(host: Option<&Host>, problem: &str) -> bool {
+    if let Some(host) = host {
+        // (The settings say which language to say it in, so this is in English.)
+        return host.ask(WINDOW_TITLE, problem, &["Try Again", "Close"]) == Some(0);
+    }
+    #[cfg(target_os = "android")]
+    return false;
+    #[cfg(not(target_os = "android"))]
+    {
+        let answer = rfd::MessageDialog::new()
+            .set_title(WINDOW_TITLE)
+            .set_level(rfd::MessageLevel::Warning)
+            .set_description(format!("{problem}\n\nAnother program may be using it (a backup, a sync or a virus scanner). OK tries again; Cancel closes the launcher, and your settings stay as they are."))
+            .set_buttons(rfd::MessageButtons::OkCancel)
+            .show();
+        matches!(answer, rfd::MessageDialogResult::Ok)
+    }
+}
+
 /// Whether the system's message boxes can be shown. On Linux and the BSDs they are the program
-/// zenity's (rfd runs it), so only where that is installed.
+/// zenity's (rfd runs it), so only where that is installed. (An app shows them itself.)
 fn message_boxes_shown() -> bool {
     cfg!(any(windows, target_os = "macos")) || zenity_in(&std::env::var_os("PATH").unwrap_or_default())
 }
@@ -283,11 +352,11 @@ fn zenity_in(path: &std::ffi::OsStr) -> bool {
 
 /// The graphics API the launcher draws with: Vulkan, or Metal on macOS, where eframe's wgpu has
 /// no Vulkan.
-fn renderer_backends() -> eframe::wgpu::Backends {
+fn renderer_backends() -> wgpu::Backends {
     if cfg!(target_os = "macos") {
-        eframe::wgpu::Backends::METAL
+        wgpu::Backends::METAL
     } else {
-        eframe::wgpu::Backends::VULKAN
+        wgpu::Backends::VULKAN
     }
 }
 
@@ -296,13 +365,50 @@ fn renderer_backends() -> eframe::wgpu::Backends {
 /// the screen refreshes ([`AHEAD_OF_REFRESH`]), so a longer queue fills up and stays full, and
 /// the pointer, which is drawn into each frame, was shown two or three refreshes after the mouse
 /// moved (a lagging cursor, as a player said).
-fn renderer_config() -> eframe::egui_wgpu::WgpuConfiguration {
-    eframe::egui_wgpu::WgpuConfiguration {
+pub(crate) fn renderer_config() -> egui_wgpu::WgpuConfiguration {
+    egui_wgpu::WgpuConfiguration {
         supported_backends: renderer_backends(),
-        present_mode: eframe::wgpu::PresentMode::Fifo,
+        present_mode: wgpu::PresentMode::Fifo,
         desired_maximum_frame_latency: Some(1),
+        // A phone's card may not have all a computer's has, most of which is not needed to draw
+        // pages: asked for no more than the least of them give.
+        #[cfg(target_os = "android")]
+        device_descriptor: std::sync::Arc::new(|adapter| wgpu::DeviceDescriptor {
+            label: Some("launcher"),
+            required_features: wgpu::Features::default(),
+            required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+            memory_hints: wgpu::MemoryHints::default(),
+        }),
         ..Default::default()
     }
+}
+
+/// The graphics cards the game can be told to draw with: the ones the renderer lists here
+/// (Metal's names are the ones MoltenVK gives the game), but not a driver that draws on the
+/// processor (the game passes over those). Each with whether it traces rays.
+pub(crate) fn cards_of(adapters: &[wgpu::Adapter]) -> Vec<(String, bool)> {
+    let mut cards: Vec<(String, bool)> = Vec::new();
+    for adapter in adapters {
+        let info = adapter.get_info();
+        let card = info.device_type != wgpu::DeviceType::Cpu;
+        let listed = info.backend == if cfg!(target_os = "macos") { wgpu::Backend::Metal } else { wgpu::Backend::Vulkan };
+        if listed && card && !cards.iter().any(|(name, _)| *name == info.name) {
+            // MoltenVK has no ray tracing, whatever Metal says of the card.
+            let rays = wgpu::Features::RAY_QUERY | wgpu::Features::RAY_TRACING_ACCELERATION_STRUCTURE;
+            cards.push((info.name, !cfg!(target_os = "macos") && adapter.features().contains(rays)));
+        }
+    }
+    cards
+}
+
+/// What the launcher is given as its window opens, whichever library has opened it: eframe on a
+/// PC, SDL on Android (`sdl_window`).
+pub struct Opened {
+    pub ctx: egui::Context,
+    /// The graphics cards there are (see [`cards_of`]).
+    pub cards: Vec<(String, bool)>,
+    /// The window's handle on Windows, for [`window_in_view`]; none elsewhere.
+    pub window: Option<isize>,
 }
 
 /// The room on the primary monitor without the menu bar and the Dock, in points.
@@ -369,7 +475,14 @@ fn start_sdl() {
 }
 
 /// Starts the launcher and runs it until it closes.
-pub fn run(options: Options) -> Result<(), String> {
+pub fn run(mut options: Options) -> Result<(), String> {
+    // (A pretend app's game may be elsewhere than in its folder.)
+    if let (Some(host), Some(dir)) = (&options.host, &options.game_folder) {
+        options.host = Some(host.clone().with_game(dir.clone()));
+    } else if let Some(host) = &options.host {
+        crate::extract::mend(&host.game_folder());
+        crate::extract::mend(&host.driver_folder());
+    }
     #[cfg(not(any(windows, target_os = "macos")))]
     start_sdl();
     let settings_path = options
@@ -383,16 +496,10 @@ pub fn run(options: Options) -> Result<(), String> {
     // given time, or the player is asked.
     while let Some(why) = Settings::held(&settings_path) {
         let problem = format!("The settings file can't be opened: {why}\n\n{}", settings_path.display());
-        if options.screenshot.is_some() || !message_boxes_shown() {
+        if options.screenshot.is_some() || (options.host.is_none() && !message_boxes_shown()) {
             return Err(problem);
         }
-        let answer = rfd::MessageDialog::new()
-            .set_title(WINDOW_TITLE)
-            .set_level(rfd::MessageLevel::Warning)
-            .set_description(format!("{problem}\n\nAnother program may be using it (a backup, a sync or a virus scanner). OK tries again; Cancel closes the launcher, and your settings stay as they are."))
-            .set_buttons(rfd::MessageButtons::OkCancel)
-            .show();
-        if !matches!(answer, rfd::MessageDialogResult::Ok) {
+        if !ask_about_held_settings(options.host.as_ref(), &problem) {
             return Ok(());
         }
     }
@@ -400,7 +507,7 @@ pub fn run(options: Options) -> Result<(), String> {
     if let Some(folder) = settings_path.parent() {
         sb4_input::steam::keep_note_in(folder, false);
     }
-    let mut state = State::new(settings_path);
+    let mut state = State::in_app(settings_path, options.host.clone());
     if options.screenshot.is_none()
         && let Ok(checkout) = &state.updates.checkout
     {
@@ -427,6 +534,20 @@ pub fn run(options: Options) -> Result<(), String> {
         state.remember_game_folder();
     }
 
+    open(options, state, look)
+}
+
+/// Opens the window and runs the launcher in it until it closes.
+#[cfg(any(target_os = "android", feature = "sdl-window"))]
+fn open(options: Options, state: State, look: ThemeAssets) -> Result<(), String> {
+    // (On Android it is the whole screen, whatever is asked for.)
+    let size = options.size.unwrap_or(start_size(desktop_size()).0);
+    crate::sdl_window::run(WINDOW_TITLE, size, move |opened| LauncherApp::new(opened, options, state, look))
+}
+
+/// Opens the window and runs the launcher in it until it closes.
+#[cfg(not(any(target_os = "android", feature = "sdl-window")))]
+fn open(options: Options, state: State, look: ThemeAssets) -> Result<(), String> {
     let (size, smallest) = start_size(desktop_size());
     let (width, height) = options.size.unwrap_or(size);
     // The window's icon is the game's picture of the player's ship (failing that, a picture
@@ -443,7 +564,7 @@ pub fn run(options: Options) -> Result<(), String> {
         .with_title(WINDOW_TITLE)
         .with_inner_size([width, height])
         .with_min_inner_size([smallest.0, smallest.1])
-        .with_icon(Arc::new(icon))
+        .with_icon(std::sync::Arc::new(icon))
         // Linux: the desktop finds the launcher's entry (`sb4-launcher.desktop`) by this.
         .with_app_id("sb4-launcher");
     // On Windows and Linux the title strip and edges are the launcher's own, drawn from the game's pieces.
@@ -468,9 +589,13 @@ pub fn run(options: Options) -> Result<(), String> {
     eframe::run_native(
         WINDOW_TITLE,
         native,
-        Box::new(move |cc| match LauncherApp::new(cc, options, state, look) {
-            Some(app) => Ok(Box::new(app) as Box<dyn eframe::App>),
-            None => Err("the game's look could not be uploaded to the graphics card".into()),
+        Box::new(move |cc| {
+            let cards = cc.wgpu_render_state.as_ref().map(|render| cards_of(&render.available_adapters)).unwrap_or_default();
+            let opened = Opened { ctx: cc.egui_ctx.clone(), cards, window: window_of(cc) };
+            match LauncherApp::new(opened, options, state, look) {
+                Some(app) => Ok(Box::new(app) as Box<dyn eframe::App>),
+                None => Err("the game's look could not be uploaded to the graphics card".into()),
+            }
         }),
     )
     .map_err(|e| match e {
@@ -509,6 +634,10 @@ pub struct LauncherApp {
     shuffle_failed: u32,
     /// The game we started, while it runs. The launcher stays open behind it.
     child: Option<Child>,
+    /// The game, where the app started it.
+    in_app: Option<InApp>,
+    /// The screen is kept from going dark, for what is under way.
+    kept_awake: bool,
     /// When the game that is running (or last ran) was started: a crash report written since
     /// is its own.
     game_started: std::time::SystemTime,
@@ -553,7 +682,7 @@ struct Leaving {
     event: isize,
     /// Linux: what the game said through its pipe (see [`launcher_pipe`]).
     #[cfg(not(any(windows, target_os = "macos")))]
-    said: Arc<std::sync::atomic::AtomicBool>,
+    said: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Leaving {
@@ -573,7 +702,7 @@ impl Leaving {
 
     #[cfg(not(any(windows, target_os = "macos")))]
     fn new() -> Leaving {
-        Leaving { said: Arc::default() }
+        Leaving { said: std::sync::Arc::default() }
     }
 
     /// A game is about to start: what an earlier one raised is over.
@@ -599,6 +728,17 @@ impl Leaving {
     }
 }
 
+/// How long the process of a game the app was asked to start may take to be there, in seconds.
+const APP_GAME_STARTS_WITHIN: f64 = 10.0;
+
+/// The game the app has started, in an activity over the launcher's.
+struct InApp {
+    asked_at: f64,
+    /// Its process has been there (or the launcher has been away for it).
+    seen: bool,
+    next_look: f64,
+}
+
 /// What the launcher last found out about whether anyone can see it.
 #[derive(Clone, Copy, Debug)]
 struct Seen {
@@ -609,29 +749,19 @@ struct Seen {
 impl LauncherApp {
     /// `None` if the look turns out not to be usable after all.
     pub fn new(
-        cc: &eframe::CreationContext<'_>,
+        opened: Opened,
         options: Options,
         mut state: State,
         look: ThemeAssets,
     ) -> Option<LauncherApp> {
-        cc.egui_ctx.set_visuals(egui::Visuals::dark());
-        round_window(cc);
+        let Opened { ctx, cards, window } = opened;
+        ctx.set_visuals(egui::Visuals::dark());
+        use_fingers(&ctx);
+        round_window(window);
         state.game_running = options.pretend_running;
-        // The graphics cards the game can be told to draw with: the ones the renderer lists here
-        // (Metal's names are the ones MoltenVK gives the game), but not a driver that draws on
-        // the processor (the game passes over those).
-        if let Some(render) = &cc.wgpu_render_state {
-            for adapter in render.available_adapters.iter() {
-                let info = adapter.get_info();
-                let card = info.device_type != eframe::wgpu::DeviceType::Cpu;
-                let listed = info.backend == if cfg!(target_os = "macos") { eframe::wgpu::Backend::Metal } else { eframe::wgpu::Backend::Vulkan };
-                if listed && card && !state.gpus.contains(&info.name) {
-                    // MoltenVK has no ray tracing, whatever Metal says of the card.
-                    let rays = eframe::wgpu::Features::RAY_QUERY | eframe::wgpu::Features::RAY_TRACING_ACCELERATION_STRUCTURE;
-                    state.ray_tracing |= !cfg!(target_os = "macos") && adapter.features().contains(rays);
-                    state.gpus.push(info.name);
-                }
-            }
+        for (name, rays) in cards {
+            state.ray_tracing |= rays;
+            state.gpus.push(name);
         }
         if let Some(name) = &options.pretend_update {
             crate::updates::pretend(&mut state.updates, name);
@@ -663,6 +793,10 @@ impl LauncherApp {
                 state.cursors[2] = crate::state::settings_tabs().iter().position(|t| *t == tab).unwrap_or(0);
             }
         }
+        // (On a small phone's screen a page is up once it is opened from its menu.)
+        if options.page.is_some_and(|(_, tab)| tab.is_some()) && phone() {
+            state.enter_panel();
+        }
         if let Some(open) = options.gamebanana {
             state.show_gamebanana(open);
         }
@@ -692,7 +826,7 @@ impl LauncherApp {
         let audio = Audio::new(&state.settings.audio.output_device, options.silent);
         let music_seconds = look.music.as_ref().map_or(0.0, Music::seconds);
         audio.set_music(look.music.clone());
-        let theme = Theme::from_assets(&cc.egui_ctx, look)?;
+        let theme = Theme::from_assets(&ctx, look)?;
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(1, |d| d.as_nanos() as u64)
@@ -705,7 +839,7 @@ impl LauncherApp {
         #[cfg(not(windows))]
         let pads = Pads::new();
 
-        Some(LauncherApp {
+        let mut app = LauncherApp {
             state,
             theme,
             audio,
@@ -720,13 +854,15 @@ impl LauncherApp {
             next_shuffle: 0.0,
             shuffle_failed: 0,
             child: None,
+            in_app: None,
+            kept_awake: false,
             game_started: std::time::SystemTime::now(),
             frame: 0,
             next_check: 0.0,
             screenshot_requested: false,
             scripted: false,
             seed,
-            window: window_of(cc),
+            window,
             pacer: Pacer::default(),
             held: std::time::Duration::ZERO,
             next_frame: std::time::Duration::ZERO,
@@ -734,12 +870,59 @@ impl LauncherApp {
             reading_pads: false,
             motion: Motion::default(),
             refresh: Refresh::default(),
-            ctx: cc.egui_ctx.clone(),
+            ctx,
             seen: Seen { in_view: true, looked_at: f64::NEG_INFINITY },
             leaving: Leaving::new(),
             leaving_pid: None,
             frame_log,
-        })
+        };
+        if let Some(host) = app.state.host.clone() {
+            app.find_app_game(&host);
+        }
+        Some(app)
+    }
+
+    /// Whether the launcher takes text now, for the keyboard on the screen.
+    #[cfg(any(target_os = "android", feature = "sdl-window"))]
+    pub(crate) fn typing(&self) -> bool {
+        self.state.typing_search()
+    }
+
+    /// The keyboard on the screen was put away: the next touch of the search box brings it again.
+    #[cfg(any(target_os = "android", feature = "sdl-window"))]
+    pub(crate) fn stop_typing(&mut self) {
+        self.state.stop_typing();
+    }
+
+    /// How far the screen's cutouts and rounded corners reach in, in points (left, top, right,
+    /// bottom): the sky goes under them, and nothing else.
+    #[cfg(any(target_os = "android", feature = "sdl-window"))]
+    pub(crate) fn set_insets(&mut self, insets: [f32; 4]) {
+        self.state.insets = insets;
+    }
+
+    /// The app is off the screen, and may be ended before it is back: what was changed is written.
+    #[cfg(any(target_os = "android", feature = "sdl-window"))]
+    pub(crate) fn off_screen(&mut self) {
+        // (No frame comes to say so while it is: the music would go on under the game, or under
+        // whatever else the player went to. The first frame back sets the levels again.)
+        self.audio.set_levels(0.0, 0.0);
+        if self.options.screenshot.is_none() {
+            self.state.save_before_closing();
+        }
+    }
+
+    /// The app is on the screen again.
+    #[cfg(any(target_os = "android", feature = "sdl-window"))]
+    pub(crate) fn back_on_screen(&mut self) {
+        self.next_check = 0.0;
+        if let Some(game) = &mut self.in_app {
+            // The game was over it: it is there, or has ended.
+            game.seen = true;
+            game.next_look = 0.0;
+        }
+        // What the game's own menu has written is shown at once.
+        self.state.look_at_disk_now();
     }
 
     fn game(&self) -> Option<GameDir> {
@@ -896,6 +1079,19 @@ impl LauncherApp {
         self.state.poll_extraction(now);
         self.state.poll_mods();
 
+        self.state.tick_app(now);
+        // (A phone left to itself would go to sleep, and stop what it does.)
+        if self.state.host.is_some() {
+            let working = self.state.app.importing() || self.state.extraction.is_some();
+            if working != std::mem::replace(&mut self.kept_awake, working) {
+                #[cfg(any(target_os = "android", feature = "sdl-window"))]
+                sb4_sdl::let_screen_sleep(!working);
+            }
+        }
+        if let Some(host) = self.state.host.clone() {
+            self.watch_app_game(&host, now);
+        }
+
         // The launcher stays behind the game; note when the game ends, and come back.
         if let Some(child) = &mut self.child {
             let ended = child.try_wait();
@@ -951,6 +1147,85 @@ impl LauncherApp {
         }
     }
 
+    /// Starts the game through the app, which shows it over the launcher; or brings the one that
+    /// runs back.
+    fn play_in_app(&mut self, host: &Host, now: f64, calibrate: bool, again: bool) {
+        self.state.want_play = false;
+        if self.in_app.is_some() || host.playing() {
+            self.in_app.get_or_insert(InApp { asked_at: now, seen: true, next_look: now });
+            self.state.game_running = true;
+            host.show_game();
+            return;
+        }
+        if self.state.app.importing() || self.state.extraction.is_some() {
+            self.state.show_toast("Your game files are still being put in place.", now);
+            return;
+        }
+        if self.state.prepare_play(now, again).is_none() {
+            return;
+        }
+        let mut args = self.options.game_args.clone();
+        if calibrate {
+            args.push("--hdr-calibration".into());
+        }
+        let run = Run { system_driver: self.state.settings.launcher.system_driver, args };
+        self.game_started = std::time::SystemTime::now();
+        match host.play(&run) {
+            Ok(()) => {
+                if let Some(sound) = &self.theme.sounds.play {
+                    self.audio.play(sound, 1.0);
+                }
+                self.in_app = Some(InApp { asked_at: now, seen: false, next_look: now });
+                self.state.game_running = true;
+                self.state.mods.forget_pictures();
+                self.state.screen_changed = now;
+            }
+            Err(why) => self.state.show_modal("Couldn't start the game", vec![why]),
+        }
+    }
+
+    /// Goes on with a game this launcher's last process started: Android lets that one go to make
+    /// room for the game. The game is still there, or how it ended is yet to be said.
+    fn find_app_game(&mut self, host: &Host) {
+        let Some(since) = host.left_playing() else { return };
+        self.game_started = since;
+        self.in_app = Some(InApp { asked_at: 0.0, seen: true, next_look: 0.0 });
+        self.state.game_running = host.playing();
+    }
+
+    /// Looks whether the game the app started is still there, and comes back when it is not.
+    fn watch_app_game(&mut self, host: &Host, now: f64) {
+        let Some(game) = &mut self.in_app else { return };
+        if now < game.next_look {
+            return;
+        }
+        game.next_look = now + 0.25;
+        if host.playing() {
+            game.seen = true;
+            return;
+        }
+        // Its process takes a moment to be there.
+        if !game.seen && now - game.asked_at < APP_GAME_STARTS_WITHIN {
+            return;
+        }
+        self.in_app = None;
+        self.state.game_running = false;
+        self.state.screen_changed = now;
+        let end = host.end(self.game_started);
+        if end == End::Restart {
+            return self.play_in_app(host, now, false, true);
+        }
+        if let End::Failed(how) = end {
+            let report = crash_report_since(&crash_reports_dir(&self.state.settings_path), self.game_started);
+            // The files themselves are out of the player's sight here: they are offered to other
+            // apps instead, the crash report or, without one, the game's log.
+            let log = host.game_log();
+            let lines = failure_lines(&log, &how, report.as_deref()).into_iter().filter(|l| !l.starts_with(REPORT_AT) && !l.starts_with(LOG_AT)).collect();
+            let report = report.or_else(|| log.is_file().then_some(log));
+            self.state.game_failed(lines, report);
+        }
+    }
+
     /// Saves the settings and starts the game, or explains what is missing.
     fn play(&mut self, now: f64) {
         self.start_game(now, false, false);
@@ -960,6 +1235,9 @@ impl LauncherApp {
     /// screen (the launcher's window is not HDR), after which it ends by itself. With `again`, it
     /// is the one that just ended, started again (Restart Game), from the same files.
     fn start_game(&mut self, now: f64, calibrate: bool, again: bool) {
+        if let Some(host) = self.state.host.clone() {
+            return self.play_in_app(&host, now, calibrate, again);
+        }
         // One game at a time: Play while it runs brings it to the front instead.
         if self.child.is_some() {
             self.state.want_play = false;
@@ -1060,6 +1338,9 @@ impl LauncherApp {
 
     /// Brings the running game's window to the front, restored if it was minimised.
     fn show_game(&mut self, now: f64) {
+        if let Some(host) = &self.state.host {
+            return host.show_game();
+        }
         let Some(child) = &self.child else {
             return;
         };
@@ -1258,21 +1539,24 @@ pub fn draw_frame(ctx: &egui::Context, state: &mut State, cx: &Cx) {
             sb4_look::settings::column_shade(ui.painter(), cx, screen);
 
             let strip = Rect::from_min_size(screen.min, vec2(screen.width(), TITLE_STRIP * s));
-            let area = Rect::from_min_max(pos2(screen.left(), strip.bottom()), screen.max);
+            // (A phone's screen has no window to move or close.)
+            let area = if phone() { state.clear_of_insets(screen) } else { Rect::from_min_max(pos2(screen.left(), strip.bottom()), screen.max) };
             ui.allocate_new_ui(egui::UiBuilder::new().max_rect(area), |ui| {
                 state.draw_screen(ui, cx);
             });
-            title_strip(ui, cx, state, strip);
+            if !phone() {
+                title_strip(ui, cx, state, strip);
+            }
 
             // A quick fade whenever the screen changes; none into the game's running screen,
             // where nothing moves.
             let since = (cx.time - state.screen_changed) as f32;
             if since < 0.25 && state.screen_changed > 0.0 && !state.game_running {
                 let alpha = (1.0 - since / 0.25) * 0.5;
-                cx.theme.fill(ui.painter(), area, fade(color::NIGHT_BOTTOM, alpha));
+                cx.theme.fill(ui.painter(), if phone() { screen } else { area }, fade(color::NIGHT_BOTTOM, alpha));
             }
             // macOS draws its own edge and resizes from it.
-            if !cfg!(target_os = "macos") {
+            if !cfg!(target_os = "macos") && !phone() {
                 window_border(ui, cx);
                 window_edges(ui, cx);
             }
@@ -1280,6 +1564,12 @@ pub fn draw_frame(ctx: &egui::Context, state: &mut State, cx: &Cx) {
     draw_overlays(state, ctx, cx);
     // Last, so nothing set earlier in the frame brings the system pointer back.
     cx.theme.paint_pointer(ctx, cx.s);
+}
+
+/// Pixels to a point on a screen of `size` pixels that the system enlarges `scale` times.
+#[cfg(any(target_os = "android", feature = "sdl-window"))]
+pub(crate) fn pixels_per_point(_size: (u32, u32), scale: f32) -> f32 {
+    scale
 }
 
 /// Darkens the sky where text sits, so it reads: down the left behind the menu, and along the
@@ -1485,7 +1775,7 @@ fn raise_window_of(pid: u32) -> bool {
 /// turned down and the window is asked to close instead, which asks.
 #[cfg(target_os = "macos")]
 mod system_quit {
-    use eframe::egui::{Context, ViewportCommand};
+    use egui::{Context, ViewportCommand};
     use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject, Sel};
     use objc2::sel;
@@ -1731,7 +2021,7 @@ fn wake_when_ended(pid: u32, mut pipe: std::io::PipeReader, leaving: &Leaving, c
 fn wake_when_ended(_pid: u32, _leaving: &Leaving, _ctx: egui::Context) {}
 
 /// The window's handle, as a number, for [`window_in_view`].
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "sdl-window")))]
 fn window_of(cc: &eframe::CreationContext<'_>) -> Option<isize> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     match cc.window_handle().ok()?.as_raw() {
@@ -1740,7 +2030,7 @@ fn window_of(cc: &eframe::CreationContext<'_>) -> Option<isize> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "android", feature = "sdl-window")))]
 fn window_of(_cc: &eframe::CreationContext<'_>) -> Option<isize> {
     None
 }
@@ -2013,8 +2303,7 @@ impl Motion {
 /// and to keep the window's shadow (which needs its frame reaching one pixel into the window).
 /// Elsewhere, and on Windows before 11, nothing happens and the corners stay square.
 #[cfg(windows)]
-fn round_window(cc: &eframe::CreationContext<'_>) {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+fn round_window(window: Option<isize>) {
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::Graphics::Dwm::{
         DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
@@ -2022,13 +2311,10 @@ fn round_window(cc: &eframe::CreationContext<'_>) {
     };
     use windows_sys::Win32::UI::Controls::MARGINS;
 
-    let Ok(handle) = cc.window_handle() else {
+    let Some(window) = window else {
         return;
     };
-    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
-        return;
-    };
-    let hwnd = win32.hwnd.get() as HWND;
+    let hwnd = window as HWND;
     let corner = DWMWCP_ROUND;
     let [r, g, b, _] = color::WINDOW_EDGE.to_array();
     // COLORREF: 0x00BBGGRR.
@@ -2058,7 +2344,7 @@ fn round_window(cc: &eframe::CreationContext<'_>) {
 }
 
 #[cfg(not(windows))]
-fn round_window(_cc: &eframe::CreationContext<'_>) {}
+fn round_window(_window: Option<isize>) {}
 
 /// Where the game's messages go when the launcher starts it: `game.log` beside the settings.
 fn game_log_path(settings_path: &Path) -> PathBuf {
@@ -2156,6 +2442,27 @@ const REPORT_WRITTEN: &str = "[crash] a report of this was written to";
 /// one that gives the report's path, which is given once, below): the report has the log's last
 /// lines. One that left none is shown by its last lines, the only clue there is.
 fn game_failure_lines(log: &Path, status: std::process::ExitStatus, report: Option<&Path>) -> Vec<String> {
+    failure_lines(log, &ending(status), report)
+}
+
+/// How a program that failed ended, in words.
+fn ending(status: std::process::ExitStatus) -> String {
+    match status.code() {
+        // One of Windows' own (a crash, a missing DLL), which is known by its hexadecimal form.
+        Some(code) if code < 0 => format!("Exit code {:#010X}", code as u32),
+        Some(code) => format!("Exit code {code}"),
+        None => match signal_of(&status) {
+            // A fault, an abort or a trap of the game's own, and not one sent to end it (from
+            // Activity Monitor, say).
+            Some(signal) if is_crash_signal(signal) => format!("The game crashed (signal {signal})"),
+            Some(signal) => format!("The game was stopped (signal {signal})"),
+            None => "The game was stopped".into(),
+        },
+    }
+}
+
+/// [`game_failure_lines`], of a game that ended as `ending` says.
+fn failure_lines(log: &Path, ending: &str, report: Option<&Path>) -> Vec<String> {
     // (Drivers and libraries write there too, not always in UTF-8.)
     let text = String::from_utf8_lossy(&std::fs::read(log).unwrap_or_default()).into_owned();
     let lines: Vec<&str> = text.lines().map(str::trim_end).filter(|l| !l.is_empty()).collect();
@@ -2175,24 +2482,17 @@ fn game_failure_lines(log: &Path, status: std::process::ExitStatus, report: Opti
         };
     }
     shown.truncate(4);
-    match status.code() {
-        // One of Windows' own (a crash, a missing DLL), which is known by its hexadecimal form.
-        Some(code) if code < 0 => shown.push(format!("Exit code {:#010X}", code as u32)),
-        Some(code) => shown.push(format!("Exit code {code}")),
-        None => match signal_of(&status) {
-            // A fault, an abort or a trap of the game's own, and not one sent to end it (from
-            // Activity Monitor, say).
-            Some(signal) if is_crash_signal(signal) => shown.push(format!("The game crashed (signal {signal})")),
-            Some(signal) => shown.push(format!("The game was stopped (signal {signal})")),
-            None => shown.push("The game was stopped".into()),
-        },
-    }
+    shown.push(ending.to_string());
     if let Some(report) = report {
-        shown.push(format!("Crash report: {}", report.display()));
+        shown.push(format!("{REPORT_AT}{}", report.display()));
     }
-    shown.push(format!("Full log: {}", log.display()));
+    shown.push(format!("{LOG_AT}{}", log.display()));
     shown
 }
+
+/// How the lines that say where the files are begin.
+const REPORT_AT: &str = "Crash report: ";
+const LOG_AT: &str = "Full log: ";
 
 /// Builds the command that starts `exe`, sending its console output to `game.log` beside
 /// `settings_path`. When `again` is true (Restart Game), the earlier log stays as
@@ -2376,11 +2676,15 @@ fn window_edges(ui: &egui::Ui, cx: &Cx) {
 }
 
 pub use sb4_look::ui::interface_scale;
+use sb4_look::ui::{note_hand, phone, use_fingers};
 
 /// The window below the title strip: what an overlay covers, so the window can still be moved
-/// and closed while one is up.
+/// and closed while one is up. (On a phone, which has no strip, the whole screen.)
 pub(crate) fn below_title(ctx: &egui::Context, cx: &Cx) -> Rect {
     let screen = ctx.screen_rect();
+    if phone() {
+        return screen;
+    }
     Rect::from_min_max(pos2(screen.left(), screen.top() + TITLE_STRIP * cx.s), screen.max)
 }
 
@@ -2404,12 +2708,21 @@ fn draw_popup(state: &mut State, ctx: &egui::Context, cx: &Cx) {
 
 fn draw_overlays(state: &mut State, ctx: &egui::Context, cx: &Cx) {
     draw_popup(state, ctx, cx);
+    state.draw_app_overlays(ctx, cx);
     state.draw_update_overlays(ctx, cx);
     state.draw_hd_overlays(ctx, cx);
     state.draw_mods_overlays(ctx, cx);
 
     // "Press a key or button" prompt.
     sb4_look::settings::draw_capture(&mut state.capture, ctx, cx, below_title(ctx, cx));
+
+    // The app's file picker covers the screen; this is up as it comes and goes, and while what was
+    // picked is read.
+    if state.app.picking() {
+        overlay(ctx, cx, "app_picking", 0.6, |ui| {
+            message_box(ui, cx, "One moment", &["Reading what you picked...".to_string()], false);
+        });
+    }
 
     // Waiting for the system file dialog, which is its own window.
     if state.dialog.is_some() {
@@ -2440,14 +2753,30 @@ fn draw_overlays(state: &mut State, ctx: &egui::Context, cx: &Cx) {
     page::draw_toast(ctx, cx, &mut state.toast);
 }
 
+#[cfg(not(target_os = "android"))]
 impl eframe::App for LauncherApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [0.0, 0.0, 0.0, 1.0]
     }
 
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        self.prepare_frame(ctx, raw_input);
+    }
+
+    fn on_exit(&mut self) {
+        self.close();
+    }
+
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.draw(ctx);
+    }
+}
+
+/// What the window calls: before each frame, for each frame, and as it closes.
+impl LauncherApp {
     /// A scripted screenshot shows the page untouched, wherever the real mouse is: its moves,
     /// clicks and wheel are left out, and it counts as off the window.
-    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+    pub fn prepare_frame(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         // (Before anything of the frame is drawn, and before egui is told the time.)
         self.pace(ctx, raw_input);
         if self.options.screenshot.is_some() {
@@ -2465,7 +2794,7 @@ impl eframe::App for LauncherApp {
     }
 
     /// However the launcher is closed, a change made just before is written.
-    fn on_exit(&mut self) {
+    pub fn close(&mut self) {
         if self.options.screenshot.is_none() {
             self.state.save_before_closing();
         }
@@ -2474,7 +2803,7 @@ impl eframe::App for LauncherApp {
         crate::updates::update::end_builds();
     }
 
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    pub fn draw(&mut self, ctx: &egui::Context) {
         if let Some(log) = &mut self.frame_log {
             log.begin();
             log.held(self.held);
@@ -2538,12 +2867,13 @@ impl eframe::App for LauncherApp {
         self.tour(now);
 
         self.part("setup");
-        let screen = ctx.screen_rect();
+        note_hand(ctx, &nav);
+        let s = interface_scale(self.state.clear_of_insets(ctx.screen_rect()));
         let cx = Cx {
             look: sb4_look::ui::Cx {
                 theme: &self.theme,
                 sounds: &self.audio,
-                s: interface_scale(screen),
+                s,
                 time: now,
                 nav,
                 last_hovered: self.last_hovered,
@@ -2561,7 +2891,7 @@ impl eframe::App for LauncherApp {
                 ctx,
                 pos2(x, y),
                 self.options.pointer_held,
-                interface_scale(screen),
+                s,
             );
         }
 
@@ -3063,7 +3393,7 @@ mod tests {
     #[test]
     fn the_renderer_draws_with_the_graphics_api_of_the_system() {
         let config = renderer_config();
-        let expected = if cfg!(target_os = "macos") { eframe::wgpu::Backends::METAL } else { eframe::wgpu::Backends::VULKAN };
+        let expected = if cfg!(target_os = "macos") { wgpu::Backends::METAL } else { wgpu::Backends::VULKAN };
         assert_eq!(config.supported_backends, expected);
     }
 

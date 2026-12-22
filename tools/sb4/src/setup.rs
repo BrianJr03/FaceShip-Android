@@ -279,9 +279,12 @@ pub fn run(args: &Args, alone: bool) -> AnyResult<()> {
     if installs.iter().any(Install::is_microsoft) {
         need += build_tools_gb(&root);
     }
+    // (The HD pack is left as it is where only it does not fit, as `sb4 build` does, which says so.)
+    let without_pack = need - build::needed_gb(&root, &wanted) + build::needed_gb(&root, &sb4_hd::choices::Wanted { hd: false, ..wanted });
     if let Some(free) = build::free_space_gb(&root)
-        && free < need
+        && free < without_pack
     {
+        let need = without_pack;
         return Err(format!(
             "there is not enough room on the drive: {free:.1} GB free, and this needs about {need:.1} GB. Free some space, or choose a folder on another drive, and run setup again"
         )
@@ -560,6 +563,7 @@ fn remembered_file() -> Option<PathBuf> {
     Some(dir.join("sb4-recomp").join("setup-folder.txt"))
 }
 
+/// The folder setup put FaceShip in last.
 fn remembered_folder() -> Option<PathBuf> {
     let text = std::fs::read_to_string(remembered_file()?).ok()?;
     Some(PathBuf::from(text.trim())).filter(|p| p.is_absolute())

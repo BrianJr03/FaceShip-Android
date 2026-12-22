@@ -59,7 +59,7 @@ object GameLibrary {
      * and environment the app passes, and the JNI and hook libraries. Bump it together with
      * `faceship_lib_contract!` in `game/app/src/android.rs`.
      */
-    const val FACESHIP_LIB_CONTRACT = 1
+    const val FACESHIP_LIB_CONTRACT = 2
 
     /** What a library built for [FACESHIP_LIB_CONTRACT] exports; only the name is looked up. */
     const val CONTRACT_SYMBOL = "faceship_contract_v$FACESHIP_LIB_CONTRACT"

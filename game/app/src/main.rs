@@ -1205,6 +1205,10 @@ impl sb4_render::MenuHost for MenuHost {
     }
 
     fn restart(&self) -> i32 {
+        // On Android the app starts the game: this process is Android's own program.
+        if cfg!(target_os = "android") {
+            return sb4_settings::RESTART_EXIT_CODE;
+        }
         if let Some(launcher) = self.from_launcher.filter(|&launcher| process_runs(launcher)) {
             eprintln!("restarting: the launcher starts the game again");
             // Everything is on disk (`before_exit` came before): the launcher need not wait for

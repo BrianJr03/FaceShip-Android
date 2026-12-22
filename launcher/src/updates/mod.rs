@@ -617,7 +617,7 @@ impl State {
 
     /// Whether closing now would ask first ([`State::may_quit`]), without asking.
     pub fn would_ask_to_quit(&self) -> bool {
-        (self.updates.building() || self.extraction.is_some() || self.mods.is_installing()) && !self.updates.quit_confirmed
+        (self.updates.building() || self.extraction.is_some() || self.app.importing() || self.mods.is_installing()) && !self.updates.quit_confirmed
     }
 }
 

@@ -1823,8 +1823,11 @@ impl Theme {
 
     /// Replaces the system pointer with the game's pointing hand (closed while the mouse button
     /// is held). Call last in the frame. Leaves the system pointer alone while egui shows a
-    /// resize arrow (at the window's edges).
+    /// resize arrow (at the window's edges). On a phone there is none: it would be under the finger.
     pub fn paint_pointer(&self, ctx: &egui::Context, scale: f32) {
+        if super::phone() {
+            return;
+        }
         let Some(pos) = ctx.pointer_latest_pos() else {
             return;
         };

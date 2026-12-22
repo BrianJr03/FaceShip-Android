@@ -5186,6 +5186,11 @@ impl Renderer {
         self.overlay.menu_pixels_per_point()
     }
 
+    /// The window's size in pixels, as last told.
+    pub fn window(&self) -> (u32, u32) {
+        self.window
+    }
+
     /// The biggest picture side the GPU takes.
     pub fn max_texture_side(&self) -> usize {
         self.gpu.limits.max_image_dimension2_d as usize
@@ -6713,7 +6718,7 @@ impl Renderer {
         // (After `fit`, which forgets the pictures before when it makes the images again.) With
         // frame generation, also after a gap or the settings menu, where it made nothing: from
         // pictures long gone, it made one that was neither.
-        let menu = self.overlay.menu_ready();
+        let menu = self.overlay.settings_open();
         let generating = self.framegen.as_ref().is_some_and(|f| f.working(self.swapchain.as_ref()));
         let paused = std::mem::replace(&mut self.generation_paused, menu);
         let gap = since.is_some_and(|ms| ms > 250.0) || paused;
@@ -7199,7 +7204,7 @@ impl Renderer {
         // options over it while they are open).
         if let (Pass::Eye { screen: Some(out), .. }, Some((kept, extent))) = (pass, self.screen.as_ref().map(|s| (s.image, s.extent))) {
             let origin = vk::Offset2D::default();
-            if self.overlay.menu_ready() {
+            if self.overlay.settings_open() {
                 let (menu, view) = self.menu_screen_for(f, extent)?;
                 self.copy_out(cmd, kept, origin, menu, extent, overlay::attachment());
                 let canvas = Canvas { image: menu, view, extent, format: COLOR_FORMAT, before: None };

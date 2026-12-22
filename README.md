@@ -6,16 +6,17 @@ disc: the North American, European, Japanese or Asian version (see
 translated ahead of time into Rust and runs natively against a Rust reimplementation of the
 console: no emulator core, no interpreter, no JIT.
 
-**Version 1.1.3.** Windows is the main platform: the whole game has been played on it. The Linux
+**Version 1.1.4.** Windows is the main platform: the whole game has been played on it. The Linux
 and macOS ports are experimental: contributors have played on Linux, on the monitor and in a VR
-headset, and on a Mac the game has been run through most galaxies. 1.1
+headset, and on a Mac the game has been run through most galaxies. The Android version is new in
+1.1.4 and has not been tried on a device yet (see [Android](#android)). 1.1
 is the first update with new features since 1.0: all four versions of the game, mods, a real Wii
 Remote, two new ways to play in a VR headset (Immersive, and First person through Mario's eyes),
 path tracing that lights surfaces by what they are made of and runs much faster, AMD FSR on every
 system and Apple's MetalFX on a Mac, and many fixes (see [Status](#status)). From 1.1.2 on, a
-copy the setup program made updates itself from its launcher (see [Updates](#updates)). 1.1.3
-makes Linux's setup program an AppImage, brings DLSS to Linux through NVIDIA's driver, and has
-fixes from players' issues and contributors' pull requests.
+copy the setup program made updates itself from its launcher (see [Updates](#updates)). 1.1.4
+brings an app for Android, reads the Steam Controller without Steam, and mends what a reading of
+the whole code turned up.
 
 ## What it does
 
@@ -58,7 +59,7 @@ fixes from players' issues and contributors' pull requests.
   pad, the mouse or a VR headset's controllers (Co-Star Mode). A real Wii Remote paired with the
   computer can be played as on the console, with its Nunchuk, its pointer by a sensor bar, its
   own shakes and tilts and its vibration (off until switched on; written to the remote's known
-  protocol and tested against a simulated remote, not yet with a real one in hand). While the game
+  protocol and tested against a simulated remote, and played with by players on Windows). While the game
   waits in a menu, the mouse's left button is A and its right one B.
 - **In the game.** A settings menu (F2, a gamepad's View, or both sticks held in) with every option, a real pause, fast-forward, text speed,
   saves kept with backups, and crash reports that are kept. An optional Discord status shows the level,
@@ -96,6 +97,8 @@ has no use for.
 
 The game needs a GPU with Vulkan 1.3: on macOS through MoltenVK. The launcher draws with Vulkan
 on Windows and Linux, and with Metal on macOS.
+
+Android 13 and newer, on 64-bit ARM, has an app of its own: see [Android](#android).
 
 ## Bring your own game
 
@@ -161,9 +164,11 @@ archive is not read (unpack it first, then give setup the disc image or folder t
 The simplest way is the setup program, one file that does everything. From the repository's
 Releases page, download the one for your system:
 
-- Windows 10 and 11: `FaceShip-Setup-v1.1.3-windows-x64.exe`
-- Linux, x86-64 (experimental): `FaceShip-Setup-v1.1.3-linux-x86_64.AppImage`
-- macOS, Apple Silicon (experimental): `FaceShip-Setup-v1.1.3-macos-arm64.zip`
+- Windows 10 and 11: `FaceShip-Setup-v1.1.4-windows-x64.exe`
+- Linux, x86-64 (experimental): `FaceShip-Setup-v1.1.4-linux-x86_64.AppImage`
+- macOS, Apple Silicon (experimental): `FaceShip-Setup-v1.1.4-macos-arm64.zip`
+
+For Android there is an app beside them, and a computer is needed too: see [Android](#android).
 
 Put your disc image (or extracted game folder) beside it, or leave it in your Downloads, Desktop
 or Documents folder, and start it:
@@ -171,7 +176,7 @@ or Documents folder, and start it:
 - **Windows:** double-click it. It is not signed, so Windows may say "Windows protected your
   PC": choose More info, then Run anyway.
 - **Linux:** allow it to run as a program (in the file manager's Properties, or
-  `chmod +x FaceShip-Setup-v1.1.3-linux-x86_64.AppImage` in a terminal), then double-click it or
+  `chmod +x FaceShip-Setup-v1.1.4-linux-x86_64.AppImage` in a terminal), then double-click it or
   start it from a terminal. Its window needs Vulkan; where none can open, it asks in a terminal
   instead. It is an AppImage, which runs in place through the system's FUSE; where there is none,
   start it from a terminal with `--appimage-extract-and-run` after its name.
@@ -251,7 +256,7 @@ files, your choices and the HD pack. (Version 1.0.0 was called
 Starship: a copy in a folder named Starship is updated where it is.) To add or leave out an optional part, run it again and
 change them. `SHA256SUMS.txt` on the release lists the programs' checksums. The setup program is
 `sb4` with the release's source in it, so it takes `sb4`'s commands too, from a terminal:
-`FaceShip-Setup-v1.1.3-windows-x64.exe setup <disc image> --out <folder>` asks its questions
+`FaceShip-Setup-v1.1.4-windows-x64.exe setup <disc image> --out <folder>` asks its questions
 there instead (`--common-key <file>`, `--no-shortcuts`, `--no-steam`, `--no-start`, `--yes` to agree to the
 installs beforehand, and `sb4 build`'s options also work). On Windows it is a windowed program,
 so start it with `start /wait` in cmd, or `Start-Process -Wait -NoNewWindow` in PowerShell, for
@@ -259,8 +264,8 @@ the terminal to wait for it.
 
 Or clone the repository with git (or take the source of a release from its page) and build it
 as [Building](#building) says. In a checkout, `target/release/sb4 setup` does all of the above
-but the unpacking, with the checkout's own source. The launcher's updates need a git checkout:
-they fetch the new source and build it from your game files (see [Updates](#updates)).
+but the unpacking, with the checkout's own source. In a git checkout the launcher's updates fetch the
+new source and build it from your game files (see [Updates](#updates)).
 
 ### With RecompLauncher
 
@@ -400,10 +405,10 @@ target/release/sb4 sdl                            # SDL3.dll beside the game (fr
 
 ### macOS
 
-The macOS port is new. It was built and run on an Apple Silicon Mac with a stand-in for the
-game's generated code, but the full game has not been run on one yet, so expect rough edges:
-the app, HDR, Low latency, fullscreen modes and the GPU load below were tried with small test
-programs and tests, not yet with the full game.
+The macOS port is new: the game has been run through most galaxies on one Mac (an M5 Pro) and to the
+start of the first level on another (an M6 Mac mini), so expect rough edges. The app, HDR, Low latency,
+fullscreen modes and the GPU load below were tried with small test programs and tests, not yet with
+the full game.
 It needs an Apple Silicon Mac, a recent stable Rust and Apple's command line tools. Homebrew is not
 needed: setup starts the tools' installer where they are missing (macOS shows it in a window of
 its own; setup waits for it and goes on by itself), and gets MoltenVK (which draws Vulkan through
@@ -495,11 +500,19 @@ and Ctrl+Cmd+F switches fullscreen. The settings file is kept in
 
 ## Android
 
-There is an Android version, for handhelds and phones with a gamepad (64-bit ARM, Android 13 or
-newer), begun by Brian Jr as [FaceShip-Android](https://github.com/BrianJr03/FaceShip-Android). It is
-an app of its own, with the mods, and `sb4 android` makes what it plays from your copy of the game,
-on any computer. It is new here and there is no ready-made app yet: see
-[android/README.md](android/README.md).
+There is an app for handhelds and phones (64-bit ARM, Android 13 or newer), begun by Brian Jr as
+[FaceShip-Android](https://github.com/BrianJr03/FaceShip-Android). It is this launcher, laid out for a
+small screen, with the mods and the settings, and the game can be played on the touch screen or a
+gamepad. **It is new in 1.1.4 and has not been tried on a device yet**: the port was played on its
+author's, before the app's screens and the touch controls were made anew.
+
+1. Install `FaceShip-v1.1.4-android-arm64.apk` from the Releases page on the device. It holds nothing
+   of the game.
+2. On a computer with FaceShip installed, make a zip from your copy of the game: the setup program does
+   it in a terminal, given the word `android`. It needs Android's NDK beside what setup installed.
+3. Copy the zip to the device, and choose it in the app (Game Files, Import Game Bundle).
+
+[android/README.md](android/README.md) says each step in full, and how to build the app yourself.
 
 ## Building on Linux
 
@@ -698,7 +711,7 @@ Only what was checked is written here; [PLAN.md](PLAN.md), "Is it safe? The audi
   the programmer promises it by hand. It is not a label for dangerous software, and not another
   version of Rust: it is part of the stable language, and every program that talks to a graphics
   card, a window system or a C library (Vulkan, SDL, Windows) has such blocks, as the libraries it
-  uses do. This project has about 1,100 by hand, and three in ten say in a comment why they are sound.
+  uses do. This project has about 1,200 by hand, and three in ten say in a comment why they are sound.
   They are in the graphics, window, audio, gamepad and system-call code and in the memory the
   recompiled game runs in, and the code that translates the game has about 50,000 more
   (calls between its parts, written by `sb4 recompile`). The crates that read your game's disc
@@ -712,8 +725,9 @@ Only what was checked is written here; [PLAN.md](PLAN.md), "Is it safe? The audi
   SDL 3 (libsdl-org's GitHub on Windows and macOS, Debian's package archive on Linux); MoltenVK
   (Khronos' GitHub, macOS); Zig, a C compiler, on a Linux that has none (ziglang.org); the
   upscaling models for the HD pack, from their authors' GitHub pages; the Rust libraries
-  (crates.io, locked to exact versions by `Cargo.lock`). The launcher's updates go through your own
-  `git` to GitHub. The launcher's Mods screen, while you use it, reads GameBanana's list of the
+  (crates.io, locked to exact versions by `Cargo.lock`). For updates, a copy the setup program made asks
+  GitHub (api.github.com) for the newest release and downloads its setup program from there, checked
+  against the release's SHA-256 list; a git checkout goes through your own `git`. The launcher's Mods screen, while you use it, reads GameBanana's list of the
   game's mods and their pictures (gamebanana.com's API and image host), and Install downloads a
   mod's file from GameBanana's hosts only (after a redirect too), only when GameBanana's own scan
   calls it clean, and keeps it only when its MD5 is the one GameBanana gives: that catches a
@@ -722,7 +736,8 @@ Only what was checked is written here; [PLAN.md](PLAN.md), "Is it safe? The audi
   package manager, Homebrew); on Windows, before installing Microsoft's build tools (winget).
 - **What it sends.** Nothing but those requests, which carry no account, name or identifier of
   yours (the Mods screen's say they come from FaceShip's launcher, with this repository's
-  address). The game has no network code of its own; the launcher's is the Mods screen's alone,
+  address). The game has no network code of its own; the launcher's is the Mods screen's and the
+  question for a new version, which it asks as it starts until you switch Check at Start off;
   and setup and the build tools fetch the files above. The Discord status is on until
   you switch "Discord status" off on the Game page. While it is on and the Discord app is open on
   the same computer, the game tells that app (over a local pipe or socket, not the internet) the
@@ -731,7 +746,7 @@ Only what was checked is written here; [PLAN.md](PLAN.md), "Is it safe? The audi
   to Discord.
 - **How to check.** `rustc --version`; `git grep -n "https://"` lists every address in the source;
   `cargo tree --locked` lists every library; `git grep -nw unsafe -- crates launcher tools` lists
-  every `unsafe`; the pinned checksums are in `crates/kits/src/lib.rs`, `tools/hd-pack/src/models.rs`
+  every `unsafe` (more lines than there are blocks: functions and comments are among them); the pinned checksums are in `crates/kits/src/lib.rs`, `tools/hd-pack/src/models.rs`
   and `tools/sb4/src/sdl.rs`.
 
 ## Status
@@ -741,6 +756,10 @@ a crash of one graphics driver on Linux and gave the programs the name FaceShip;
 [its release notes](https://github.com/tangerineturtle1/Faceship/releases/tag/v1.0.1) say how far
 those repairs were tried.
 
+1.1.4 brings an app for Android, reads the Steam Controller as it is, reads an Index controller's
+grips by how hard they are squeezed, mends a build stopped by a damaged download by itself, and has
+the repairs from a reading of the whole code, Change Version from the launcher among them
+([its release notes](https://github.com/tangerineturtle1/Faceship/releases/tag/v1.1.4)).
 1.1.3 makes Linux's setup program an AppImage, brings DLSS with Ray Reconstruction to Linux
 through NVIDIA's driver, and has fixes for Linux's speed and pictures, gamepads in a VR headset,
 the launcher on minimal Linux systems and the Mac's pack builder, and contributors' work for
@@ -771,8 +790,8 @@ On Linux, contributors have played with a GPU: on an AMD card to the title scree
 Meta Quest 3 through WiVRn; several of this release's Linux changes are checked by builds and
 tests only. On a Mac the game has been run through most galaxies on an M5 Pro, with MetalFX, the
 game's own FSR passes and frames drawn between the game's, and by a contributor up to the start
-of the first level on an M6 Mac mini. Not yet tried: a real Wii Remote, on any system (written
-to its published protocol and tested against a simulated one), Discord status with a real
+of the first level on an M6 Mac mini. Not yet tried: the Android app on a device, a real Wii Remote
+on Linux or macOS (players have used one on Windows), Discord status with a real
 Discord, Add to Steam with a real Steam client or in the Steam Deck's Game Mode, FaceShip
 inside RecompLauncher itself (its two steps were run as it runs them, on Windows), the VR
 servers Virtual Desktop, Meta Link, Monado and ALVR, and SteamVR on Linux, the fades and the

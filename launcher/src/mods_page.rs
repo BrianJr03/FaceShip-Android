@@ -15,7 +15,7 @@ use crate::state::{Focus, Screen, State};
 use crate::ui::theme::{CutKind, Face};
 use crate::ui::widgets::{self, Kind, MenuItem, SMALL, TEXT};
 use crate::ui::{Cx, NavInput, Sfx, color};
-use eframe::egui::{self, Align2, Color32, Id, Rect, Rounding, Sense, Stroke, TextureHandle, TextureOptions, Ui, pos2, vec2};
+use egui::{self, Align2, Color32, Id, Rect, Rounding, Sense, Stroke, TextureHandle, TextureOptions, Ui, pos2, vec2};
 use sb4_look::gamefiles::Check;
 use sb4_look::settings::Layout;
 use sb4_settings::Settings;
@@ -178,6 +178,13 @@ impl Default for Source {
 }
 
 /// Opens `url` in the system's browser.
+#[cfg(target_os = "android")]
+fn open_link(url: &str) -> std::io::Result<()> {
+    sb4_sdl::open_url(url).map_err(std::io::Error::other)
+}
+
+/// Opens `url` in the system's browser.
+#[cfg(not(target_os = "android"))]
 fn open_link(url: &str) -> std::io::Result<()> {
     #[cfg(windows)]
     let program = "explorer";
@@ -194,6 +201,9 @@ enum Progress {
     Unpacking,
     Done(Result<Vec<String>, String>),
 }
+
+/// The id of a mod installed from a file of the player's own: GameBanana's start at 1.
+const FROM_A_FILE: u64 = 0;
 
 /// An install under way.
 struct Installing {
@@ -909,7 +919,7 @@ impl State {
         if self.mods.removing.is_some() || folders.is_empty() {
             return;
         }
-        if self.game_running || crate::saves::process_running(&self.game_exe).is_some() {
+        if self.game_running || self.game_process_up() {
             self.mods.status = "Close the game to uninstall a mod: it reads the mods' files while it runs.".into();
             return;
         }
@@ -940,6 +950,7 @@ impl State {
         let bin = crate::trash::bin_name();
         let mut lines = vec![ask.name.clone()];
         lines.push(match ask.folders.as_slice() {
+            _ if !crate::trash::HAS_BIN => "It is deleted for good.".into(),
             [one] if *one == ask.name => format!("Its folder is moved to the {bin}, where it can be got back from."),
             [one] => format!("Its folder, {one}, is moved to the {bin}, where it can be got back from."),
             many => format!("Its {} folders ({}) are moved to the {bin}, where they can be got back from.", many.len(), many.join(", ")),
@@ -1014,13 +1025,17 @@ impl State {
                     self.mods.turned_off.remove(&id);
                 }
                 let its = if many { "its folders are" } else { "its folder is" };
-                format!("{name} is uninstalled: {its} in the {}.", crate::trash::bin_name())
+                if crate::trash::HAS_BIN { format!("{name} is uninstalled: {its} in the {}.", crate::trash::bin_name()) } else { format!("{name} is uninstalled.") }
             }
             Some((.., e)) => format!("{} could not be uninstalled: {e}.", failed.iter().map(|(f, ..)| f.as_str()).collect::<Vec<_>>().join(", ")),
         };
         self.mods.uninstall_column = None;
         self.mods.page_column = None;
         self.refresh_mods();
+    }
+
+    fn installing_mod(&self) -> bool {
+        self.mods.installing.is_some()
     }
 
     pub(crate) fn mods_dir(&self) -> PathBuf {
@@ -1136,6 +1151,12 @@ impl State {
     /// Whether the search box is being typed into: the keys are its, not the menus'.
     pub(crate) fn typing_search(&self) -> bool {
         self.mods.typing && self.screen == Screen::Mods && self.mods.view == View::Browse && !self.game_running
+    }
+
+    /// Nothing more is typed into the search box.
+    #[cfg(any(target_os = "android", feature = "sdl-window"))]
+    pub(crate) fn stop_typing(&mut self) {
+        self.mods.typing = false;
     }
 
     /// Asks GameBanana for what is in the search box, unless that is asked already. Fewer
@@ -1281,6 +1302,27 @@ impl State {
         });
     }
 
+    /// Installs the mod in the archive at `archive`, a copy of one the player picked, which goes
+    /// once it is unpacked.
+    pub(crate) fn install_mod_file(&mut self, archive: PathBuf) {
+        if self.mods.installing.is_some() {
+            self.mods.status = "Another mod is being installed.".into();
+            return;
+        }
+        let dir = self.mods_dir();
+        let file = archive.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let name = archive.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let (tx, rx) = channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        self.mods.results.remove(&FROM_A_FILE);
+        self.mods.installing = Some(Installing { id: FROM_A_FILE, name: name.clone(), rx, done: 0, size: 0, unpacking: true, stop: stop.clone() });
+        std::thread::spawn(move || {
+            let installed = mod_install::install_or_stop(&archive, &name, &dir, &|| stop.load(Ordering::Relaxed));
+            let _ = std::fs::remove_file(&archive);
+            let _ = tx.send(Progress::Done(installed.map_err(|e| format!("{file} could not be installed: {e}."))));
+        });
+    }
+
     /// For scripted screenshots (`--mods-state`): `installing:<id>`, an install of GameBanana's
     /// mod `id` under way, 40% in, which never ends. Whether `name` is one.
     pub(crate) fn pretend_mods(&mut self, name: &str) -> bool {
@@ -1362,10 +1404,13 @@ impl State {
         let items = [
             MenuItem::new("Installed"),
             MenuItem::new("GameBanana"),
-            MenuItem::new("Open Mods Folder"),
+            // (An app has no folder to open: a file is picked instead.)
+            if self.host.is_some() { MenuItem::new("Install from a File").enabled(!self.installing_mod()) } else { MenuItem::new("Open Mods Folder") },
             MenuItem::new("Back").back(),
         ];
         let in_panel = self.focus == Focus::Panel;
+        // What is up on a small phone's screen, where the menu and the window take turns.
+        let shown = self.focus;
         let nav_menu = self.panel_keys(nav);
         if !in_panel {
             if nav.back {
@@ -1373,12 +1418,13 @@ impl State {
                 self.go(Screen::Home, cx.time);
                 return;
             }
-            if nav.right {
+            if nav.right && l.whole.is_none() {
                 cx.sfx(Sfx::Select);
                 self.enter_panel();
             }
         }
-        match self.screen_menu(ui, cx, l, "mods_menu", &items, nav_menu) {
+        let picked = if l.menu_up(shown) { self.screen_menu(ui, cx, l, "mods_menu", &items, nav_menu) } else { None };
+        match picked {
             Some(0) => {
                 self.mods.view = View::Installed;
                 self.mods.open = None;
@@ -1395,6 +1441,11 @@ impl State {
                 }
                 self.enter_panel();
             }
+            Some(2) if self.host.is_some() => {
+                if let Some(host) = self.host.clone() {
+                    self.pick_mod(&host);
+                }
+            }
             Some(2) => {
                 let dir = self.mods_dir();
                 if let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| crate::saves::open_folder(&dir)) {
@@ -1410,9 +1461,21 @@ impl State {
         }
 
         let s = cx.s;
-        let panel = l.panel;
+        let Some(panel) = l.page(shown) else {
+            // The window is up from the next frame on, if it was just opened.
+            ui.ctx().request_repaint();
+            return;
+        };
         widgets::panel(ui, cx, panel);
         widgets::panel_title(ui, cx, panel, if self.mods.view == View::Installed { "Mods" } else { "GameBanana" });
+        if l.whole.is_some() && widgets::panel_back(ui, cx, panel) {
+            if self.mods.view == View::Mod {
+                self.close_mod();
+            } else {
+                self.mods.typing = false;
+                self.focus = Focus::Menu;
+            }
+        }
         widgets::panel_foot(ui, cx, panel, &self.mods_foot());
         let content = Rect::from_min_max(
             pos2(panel.left() + 12.0 * s, panel.top() + (widgets::BAND_TOP + 10.0) * s),

@@ -106,6 +106,23 @@ pub fn riivolution_roots(top: &Path) -> Vec<PathBuf> {
 /// What an install stopped by the player (`stop`) says.
 pub const STOPPED: &str = "the install was cancelled";
 
+/// A reader of 7z and rar archives: unpacks the archive into the empty folder, stopped as soon as
+/// the last says so, with the checks [`unpack_zip`] makes.
+pub type Unpacker = fn(&Path, Format, &Path, &dyn Fn() -> bool) -> Result<(), String>;
+
+static UNPACKER: std::sync::OnceLock<Unpacker> = std::sync::OnceLock::new();
+
+/// Reads 7z and rar archives with `unpacker` from now on, instead of with a program of the
+/// system's: the app on Android brings its own, as there is none there.
+pub fn unpack_with(unpacker: Unpacker) {
+    let _ = UNPACKER.set(unpacker);
+}
+
+/// Unpacks the zip `archive` into the empty folder `to`.
+pub(crate) fn unpack_zip_to(archive: &Path, to: &Path) -> Result<(), String> {
+    unpack_zip(archive, to, &|| false)
+}
+
 /// Unpacks `archive` (a zip, 7z or rar archive, by its first bytes) into the empty folder `to`.
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn unpack(archive: &Path, to: &Path) -> Result<(), String> {
@@ -116,7 +133,10 @@ pub fn unpack(archive: &Path, to: &Path) -> Result<(), String> {
 fn unpack_or_stop(archive: &Path, to: &Path, stop: &dyn Fn() -> bool) -> Result<(), String> {
     match Format::of(archive) {
         Some(Format::Zip) => unpack_zip(archive, to, stop),
-        Some(format) => unpack_by_system(archive, format, to, stop),
+        Some(format) => match UNPACKER.get() {
+            Some(unpacker) => unpacker(archive, format, to, stop),
+            None => unpack_by_system(archive, format, to, stop),
+        },
         None => Err(format!("{} is not a zip, 7z or rar archive", file_name(archive))),
     }
 }
@@ -521,6 +541,11 @@ pub fn remove_stale(dir: &Path, wanted: impl Fn(&str) -> bool, now: SystemTime) 
             Err(e) => eprintln!("[mods] {} could not be removed: {e}", path.display()),
         }
     }
+}
+
+/// Puts the file `from` in the place of the file `to`.
+pub(crate) fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::rename(from, to).or_else(|_| std::fs::copy(from, to).and_then(|_| std::fs::remove_file(from)))
 }
 
 /// Renames `from` to `to`, trying again for a moment when it fails: on Windows a virus scanner

@@ -16,6 +16,7 @@
 //! and saves it, and the renderer paints the screen's triangles (see [`crate::painter`]).
 
 use crate::painter::{MenuFrame, Page};
+use crate::touch_controls::{self, Shown};
 use egui::{Color32, Id, Pos2, Rect, pos2, vec2};
 use sb4_input::Nav;
 use sb4_look::assets::{ThemeOverrides, load_menu};
@@ -24,7 +25,7 @@ use sb4_look::monitors::Monitor;
 use sb4_look::page::{self, Popup};
 use sb4_look::settings::{self, Capture, Focus, Host, Leave, Pages, Tab, VrHost};
 use sb4_look::ui::theme::Theme;
-use sb4_look::ui::{Cx, NavInput, Sfx, Sounds, fade, interface_scale, play_sfx};
+use sb4_look::ui::{Cx, NavInput, Sfx, Sounds, by_finger, fade, interface_scale, note_hand, phone, play_sfx, use_fingers};
 use sb4_settings::{FramerateCap, GamepadBind, InputBind, Settings};
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -199,12 +200,39 @@ pub struct Running {
 pub struct Shape {
     pub aspect: f32,
     pub pixels_per_point: f32,
+    pub room: Room,
+}
+
+/// How much room there is for the screen, in points: how tall it is, and how far a phone's rounded
+/// corners and camera reach into it from the left, top, right and bottom.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Room {
+    pub height: f32,
+    pub insets: [f32; 4],
+}
+
+impl Default for Room {
+    fn default() -> Room {
+        Room { height: PAGE_HEIGHT, insets: [0.0; 4] }
+    }
+}
+
+impl Room {
+    /// The least a screen is laid out for: a small phone's, held sideways.
+    const LEAST: f32 = 320.0;
+
+    /// The room on a phone whose picture is `height` pixels tall, `scale` pixels to a point there,
+    /// with `insets` in pixels. No more than a computer's: a tablet's screens are as large.
+    pub fn on_a_phone(height: f32, scale: f32, insets: [f32; 4]) -> Room {
+        let points = (height / scale.max(0.1)).clamp(Room::LEAST, PAGE_HEIGHT);
+        Room { height: points, insets: insets.map(|inset| inset.max(0.0) * points / height.max(1.0)) }
+    }
 }
 
 impl Shape {
     /// The screen's size, in points.
     pub fn size(&self) -> [f32; 2] {
-        [PAGE_HEIGHT * self.aspect.max(0.5), PAGE_HEIGHT]
+        [self.room.height * self.aspect.max(0.5), self.room.height]
     }
 }
 
@@ -221,6 +249,8 @@ pub struct World<'a> {
     pub audio_status: (bool, &'a str),
     /// Where the screen's interface sounds go.
     pub sounds: &'a dyn Sounds,
+    /// A touch screen's controls, which show while the menu is closed.
+    pub touch: Option<Shown>,
 }
 
 /// The mouse, from the window, in the screen's points.
@@ -370,6 +400,11 @@ impl settings::PadPresses for Presses {
     }
 }
 
+/// What a phone's finger did, for egui: there is only the one that is the pointer.
+fn finger(phase: egui::TouchPhase, pos: egui::Pos2) -> egui::Event {
+    egui::Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(0), phase, pos, force: None }
+}
+
 pub struct SettingsMenu {
     open: bool,
     /// It was open when last looked at: its popping up has been heard (see
@@ -379,6 +414,8 @@ pub struct SettingsMenu {
     pending_open: bool,
     /// Where the mouse is over the screen, kept while it is closed too.
     pointer_at: Option<[f32; 2]>,
+    /// A phone's finger is on the screen, and egui knows (see [`SettingsMenu::pointer`]).
+    finger_down: bool,
     /// The settings being worked on: in effect as soon as changed (where they can be).
     settings: Settings,
     running: Running,
@@ -407,6 +444,8 @@ pub struct SettingsMenu {
     textures: egui::TexturesDelta,
     /// The renderer is showing the screen.
     showing: bool,
+    /// The touch screen's controls the renderer is showing.
+    touch: Option<Shown>,
 }
 
 impl SettingsMenu {
@@ -419,6 +458,7 @@ impl SettingsMenu {
             heard_open: false,
             pending_open: false,
             pointer_at: None,
+            finger_down: false,
             settings: running.settings.clone(),
             running,
             monitors: Vec::new(),
@@ -438,10 +478,12 @@ impl SettingsMenu {
             unsaved: false,
             textures: egui::TexturesDelta::default(),
             showing: false,
+            touch: None,
         };
         // A first frame tells egui how big a picture may be, which the look checks its pictures
         // against.
-        menu.run(Shape { aspect: 16.0 / 9.0, pixels_per_point: 1.0 }, |_| {});
+        menu.run(Shape { aspect: 16.0 / 9.0, pixels_per_point: 1.0, room: Room::default() }, |_| {});
+        use_fingers(&menu.ctx);
         if let Some(look) = look {
             sb4_look::ui::theme::show_hd(look.hd_pack.is_some());
             let (tx, rx) = channel();
@@ -606,9 +648,13 @@ impl SettingsMenu {
     /// Every mouse button let go, as egui events, without clicking anything: let go away from
     /// the screen (egui takes a press let go after moving away for no click), then back where
     /// the mouse is, where a slider being dragged stays.
-    fn let_go(&self) -> Vec<egui::Event> {
+    fn let_go(&mut self) -> Vec<egui::Event> {
         let away = pos2(-10_000.0, -10_000.0);
-        let mut events = vec![egui::Event::PointerMoved(away)];
+        let mut events = Vec::new();
+        if std::mem::take(&mut self.finger_down) {
+            events.push(finger(egui::TouchPhase::Cancel, away));
+        }
+        events.push(egui::Event::PointerMoved(away));
         events.extend(
             [egui::PointerButton::Primary, egui::PointerButton::Secondary, egui::PointerButton::Middle]
                 .map(|button| egui::Event::PointerButton { pos: away, button, pressed: false, modifiers: egui::Modifiers::default() }),
@@ -631,6 +677,19 @@ impl SettingsMenu {
             return;
         }
         let at = |p: [f32; 2]| pos2(p[0], p[1]);
+        // On a phone this mouse is a finger, which egui must be told: only a finger that stays
+        // where it is stands for the right button there.
+        let phase = match pointer {
+            Pointer::Button { button: egui::PointerButton::Primary, down, .. } if phone() && down != self.finger_down => {
+                self.finger_down = down;
+                Some(if down { egui::TouchPhase::Start } else { egui::TouchPhase::End })
+            }
+            Pointer::Moved(_) if self.finger_down => Some(egui::TouchPhase::Move),
+            _ => None,
+        };
+        if let (Some(phase), Pointer::Moved(p) | Pointer::Button { at: p, .. }) = (phase, &pointer) {
+            self.events.push(finger(phase, at(*p)));
+        }
         match pointer {
             Pointer::Moved(p) => self.events.push(egui::Event::PointerMoved(at(p))),
             Pointer::Button { at: p, button, down } => {
@@ -705,12 +764,29 @@ impl SettingsMenu {
                 update.frame = Some(self.draw(now, world, &mut update.effects));
             }
         }
-        if !self.open && (self.showing || !self.textures.is_empty()) {
-            // Hidden; what egui changed of its pictures still goes to the renderer.
-            self.showing = false;
-            update.frame = Some(MenuFrame { page: None, textures: std::mem::take(&mut self.textures) });
+        if !self.open {
+            let touch = world.touch.filter(|_| matches!(self.look, Look::Ready(_)));
+            if self.showing || self.touch != touch || !self.textures.is_empty() {
+                // Hidden, but for a touch screen's controls; what egui changed of its pictures
+                // still goes to the renderer.
+                (self.showing, self.touch) = (false, touch);
+                let page = touch.map(|touch| self.draw_touch(&touch));
+                update.frame = Some(MenuFrame { page, textures: std::mem::take(&mut self.textures) });
+            }
         }
         update
+    }
+
+    /// Draws a touch screen's controls.
+    fn draw_touch(&mut self, shown: &Shown) -> Page {
+        let SettingsMenu { ctx, textures, look, start, max_texture_side, .. } = self;
+        let time = start.elapsed().as_secs_f64();
+        let output = run_egui(ctx, Vec::new(), textures, time, *max_texture_side, shown.size, shown.pixels_per_point, |ctx| {
+            if let Look::Ready(theme) = &*look {
+                touch_controls::draw(ctx, theme, shown);
+            }
+        });
+        Page { primitives: Arc::new(ctx.tessellate(output.shapes, output.pixels_per_point)), size: shown.size, whole: true, patches: Vec::new() }
     }
 
     /// Notes the presses made since the last call: each press once, a held direction again
@@ -781,7 +857,7 @@ impl SettingsMenu {
     /// Runs one egui frame of `ui` at `shape`, keeping what it changed of its pictures.
     fn run(&mut self, shape: Shape, ui: impl FnMut(&egui::Context)) -> egui::FullOutput {
         let events = std::mem::take(&mut self.events);
-        run_egui(&self.ctx, events, &mut self.textures, self.start.elapsed().as_secs_f64(), self.max_texture_side, shape, ui)
+        run_egui(&self.ctx, events, &mut self.textures, self.start.elapsed().as_secs_f64(), self.max_texture_side, shape.size(), shape.pixels_per_point, ui)
     }
 
     /// Whether what was changed could not be written to the settings file (it is tried again
@@ -848,9 +924,10 @@ impl SettingsMenu {
                 in_headset: running.in_headset,
                 recenter: &recenter,
                 sounds: world.sounds,
+                insets: world.shape.room.insets,
             };
             let events = std::mem::take(events);
-            run_egui(ctx, events, textures, time, *max_texture_side, world.shape, |ctx| left = draw_screen(ctx, &scene, settings, screen))
+            run_egui(ctx, events, textures, time, *max_texture_side, world.shape.size(), world.shape.pixels_per_point, |ctx| left = draw_screen(ctx, &scene, settings, screen))
         };
         self.drawn = Some(now);
         if self.settings != before {
@@ -875,28 +952,30 @@ impl SettingsMenu {
         let primitives = self.ctx.tessellate(output.shapes, output.pixels_per_point);
         let textures = std::mem::take(&mut self.textures);
         self.showing = self.open;
+        self.touch = None;
         // The HDR calibration's test patches, for the renderer to show at their true brightness.
         let patches = settings::take_patches(&self.ctx)
             .into_iter()
             .map(|p| crate::painter::Patch { rect: [p.rect.left(), p.rect.top(), p.rect.right(), p.rect.bottom()], levels: p.levels, signal: p.signal, compare: p.compare })
             .collect();
-        let page = self.open.then(|| Page { primitives: Arc::new(primitives), size: world.shape.size(), patches });
+        let page = self.open.then(|| Page { primitives: Arc::new(primitives), size: world.shape.size(), whole: false, patches });
         MenuFrame { page, textures }
     }
 }
 
-/// Runs one egui frame of `ui` at `shape` with `events`, at `time` seconds, adding what it
-/// changed of its pictures to `textures`.
+/// Runs one egui frame of `ui` on a screen of `size` points with `events`, at `time` seconds,
+/// adding what it changed of its pictures to `textures`.
+#[allow(clippy::too_many_arguments)]
 fn run_egui(
     ctx: &egui::Context,
     events: Vec<egui::Event>,
     textures: &mut egui::TexturesDelta,
     time: f64,
     max_texture_side: usize,
-    shape: Shape,
+    size: [f32; 2],
+    pixels_per_point: f32,
     ui: impl FnMut(&egui::Context),
 ) -> egui::FullOutput {
-    let size = shape.size();
     let mut input = egui::RawInput {
         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(size[0], size[1]))),
         max_texture_side: Some(max_texture_side),
@@ -905,7 +984,7 @@ fn run_egui(
         events,
         ..Default::default()
     };
-    input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(shape.pixels_per_point.max(0.25));
+    input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(pixels_per_point.max(0.25));
     let mut output = ctx.run(input, ui);
     textures.append(std::mem::take(&mut output.textures_delta));
     output
@@ -929,14 +1008,17 @@ struct Scene<'a> {
     in_headset: bool,
     recenter: &'a Cell<bool>,
     sounds: &'a dyn Sounds,
+    /// See [`Room::insets`].
+    insets: [f32; 4],
 }
 
 /// One frame of the menu: the launcher's settings screen over the darkened game, laid out as
-/// in the launcher's window (below where its title strip is), with the button hints at the
-/// foot. Returns how the player left it, when they did: to quit or restart only once they
+/// in the launcher's window (below where its title strip is) or on its phone screens, with the
+/// button hints at the foot. Returns how the player left it, when they did: to quit or restart only once they
 /// said yes.
 fn draw_screen(ctx: &egui::Context, scene: &Scene, settings: &mut Settings, screen: &mut ScreenState) -> Option<Leave> {
     let Scene { theme, time, tabs, host, in_headset, recenter, sounds, .. } = scene;
+    note_hand(ctx, &scene.keys);
     let rect = ctx.screen_rect();
     let s = interface_scale(rect);
     // While a prompt waits for a key or button, nothing else hears the keys; while a list is
@@ -963,9 +1045,17 @@ fn draw_screen(ctx: &egui::Context, scene: &Scene, settings: &mut Settings, scre
         }
         theme.fill(ui.painter(), rect, fade(Color32::from_rgb(2, 4, 18), DIM));
         settings::column_shade(ui.painter(), &cx, rect);
-        let area = Rect::from_min_max(pos2(rect.left(), rect.top() + settings::TITLE_STRIP * s), rect.max);
+        let area = if phone() {
+            let [left, top, right, bottom] = scene.insets;
+            Rect::from_min_max(rect.min + vec2(left, top), rect.max - vec2(right, bottom))
+        } else {
+            Rect::from_min_max(pos2(rect.left(), rect.top() + settings::TITLE_STRIP * s), rect.max)
+        };
         let l = settings::layout(area, s, theme.logo_aspect());
-        settings::header(ui.painter(), &cx, &l, NAME);
+        // (A page has the whole of a small phone's screen.)
+        if l.whole.is_none() || screen.focus == Focus::Menu {
+            settings::header(ui.painter(), &cx, &l, NAME);
+        }
         let mut asked = || {
             recenter.set(true);
             if *in_headset {
@@ -1001,7 +1091,9 @@ fn draw_screen(ctx: &egui::Context, scene: &Scene, settings: &mut Settings, scre
             host,
             VrHost { recenter: &mut asked, mode_note },
         );
-        page::button_hints(ui.painter(), &cx, l.footer, settings::hints(screen.focus), true);
+        if !by_finger() {
+            page::button_hints(ui.painter(), &cx, l.footer, settings::hints(screen.focus), true);
+        }
     });
     page::draw_popup(&mut screen.popup, &mut screen.picked, ctx, &cx, rect);
     settings::draw_capture(&mut screen.capture, ctx, &cx, rect);
@@ -1039,10 +1131,10 @@ mod tests {
     #[cfg(not(target_os = "macos"))]
     use sb4_settings::{VrSettings, VrView};
 
-    const SHAPE: Shape = Shape { aspect: 16.0 / 9.0, pixels_per_point: 1.5 };
+    const SHAPE: Shape = Shape { aspect: 16.0 / 9.0, pixels_per_point: 1.5, room: Room { height: PAGE_HEIGHT, insets: [0.0; 4] } };
 
     fn world(current: &Settings) -> World<'_> {
-        World { current, shape: SHAPE, held: &[], pad: None, audio_devices: &[], audio_status: (false, "No sound in this test"), sounds: &Silent }
+        World { current, shape: SHAPE, held: &[], pad: None, audio_devices: &[], audio_status: (false, "No sound in this test"), sounds: &Silent, touch: None }
     }
 
     /// One monitor, whatever this machine has.
@@ -1995,6 +2087,72 @@ mod tests {
         assert!(menu.screen.capture.is_none(), "cleared, not asked for anew");
     }
 
+    #[test]
+    fn a_finger_held_on_a_binding_clears_it_on_a_phone() {
+        sb4_look::ui::set_phone(true);
+        let mut menu = menu(false, "hold");
+        let current = Settings::default();
+        let phone = Shape { aspect: 1690.0 / 780.0, pixels_per_point: 2.0, room: Room::on_a_phone(780.0, 2.0, [0.0; 4]) };
+        let world = || World { shape: phone, ..world(&current) };
+        let mut at = Instant::now();
+        let mut effects = Vec::new();
+        let mut draw = |menu: &mut SettingsMenu, nav: Nav, ms: u64| {
+            at += Duration::from_millis(ms);
+            effects.extend(menu.update(nav, at, &world()).effects);
+        };
+        menu.start_on(Tab::Controls);
+        menu.toggle(&current);
+        draw(&mut menu, NONE, 20);
+        draw(&mut menu, ACCEPT, 20);
+        // Down the page until the first button that is bound is well in view.
+        let bound = |menu: &SettingsMenu| {
+            Action::ALL.into_iter().filter(|a| menu.settings.input.gamepad.get(*a).is_some()).find_map(|a| {
+                let place = menu.ctx.read_response(egui::Id::new(("bind", a, 2usize)))?.rect.center();
+                (120.0..270.0).contains(&place.y).then_some((a, [place.x, place.y]))
+            })
+        };
+        let mut steps = 0;
+        while bound(&menu).is_none() {
+            steps += 1;
+            assert!(steps < 80, "no binding came into view");
+            draw(&mut menu, DOWN, 20);
+            for _ in 0..12 {
+                std::thread::sleep(Duration::from_millis(5));
+                draw(&mut menu, NONE, 20);
+            }
+        }
+        // (The first touch after the keys lays the page out anew, without their hints: one beside
+        // everything, and then it rests.)
+        let beside = [420.0, 12.0];
+        for down in [true, false] {
+            menu.pointer(Pointer::Button { at: beside, button: egui::PointerButton::Primary, down });
+            draw(&mut menu, NONE, 20);
+        }
+        for _ in 0..40 {
+            std::thread::sleep(Duration::from_millis(5));
+            draw(&mut menu, NONE, 20);
+        }
+        let (action, p) = bound(&menu).expect("a binding is still in view");
+        menu.pointer(Pointer::Moved(p));
+        menu.pointer(Pointer::Button { at: p, button: egui::PointerButton::Primary, down: true });
+        draw(&mut menu, NONE, 20);
+        assert!(menu.settings.input.gamepad.get(action).is_some());
+        // (egui goes by the real clock.)
+        let held = Instant::now();
+        while menu.settings.input.gamepad.get(action).is_some() {
+            assert!(held.elapsed() < Duration::from_secs(5), "held long enough");
+            std::thread::sleep(Duration::from_millis(20));
+            draw(&mut menu, NONE, 20);
+        }
+        assert!(held.elapsed() > Duration::from_millis(500), "a tap does not clear it");
+        menu.pointer(Pointer::Button { at: p, button: egui::PointerButton::Primary, down: false });
+        draw(&mut menu, NONE, 20);
+        draw(&mut menu, NONE, 20);
+        assert!(menu.settings.input.gamepad.get(action).is_none() && menu.screen.capture.is_none(), "letting go asks for nothing");
+        assert!(!menu.ctx.input(|i| i.any_touches()));
+        sb4_look::ui::set_phone(false);
+    }
+
     fn menu_logo_aspect(menu: &SettingsMenu) -> Option<f32> {
         match &menu.look {
             Look::Ready(theme) => theme.logo_aspect(),
@@ -2195,13 +2353,13 @@ mod tests {
     /// text. A path or a device name cut ("ElidedUnknown") is allowed and left out.
     fn watched(menu: &mut SettingsMenu, aspect: f32, place: &str, seen: &mut std::collections::HashSet<String>) -> Vec<String> {
         use sb4_look::ui::theme::{CutKind, overlapping};
-        let shape = Shape { aspect, pixels_per_point: 1.0 };
+        let shape = Shape { aspect, pixels_per_point: 1.0, room: Room::default() };
         let [width, height] = shape.size();
         let s = interface_scale(Rect::from_min_size(Pos2::ZERO, vec2(width, height)));
         let devices: Vec<String> = TEST_DEVICES.iter().map(|d| d.to_string()).collect();
         let current = Settings::default();
         let status = format!("Playing on {}", TEST_DEVICES[0]);
-        let world = World { current: &current, shape, held: &[], pad: None, audio_devices: &devices, audio_status: (true, &status), sounds: &Silent };
+        let world = World { current: &current, shape, held: &[], pad: None, audio_devices: &devices, audio_status: (true, &status), sounds: &Silent, touch: None };
         let mut at = Instant::now();
         for _ in 0..2 {
             menu.drawn = None;

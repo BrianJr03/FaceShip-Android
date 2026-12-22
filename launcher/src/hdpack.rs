@@ -276,7 +276,18 @@ pub fn free_space_gb(dir: &Path) -> Option<f64> {
         let ok = unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) };
         (ok != 0).then_some(free as f64 / 1e9)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "android")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::ffi::CString::new(existing.as_os_str().as_bytes()).ok()?;
+        // SAFETY: the answer is plain numbers, all zeros until the call fills it in; the path ends
+        // in a zero.
+        unsafe {
+            let mut answer: libc::statvfs = std::mem::zeroed();
+            (libc::statvfs(path.as_ptr(), &mut answer) == 0).then(|| answer.f_bavail as f64 * answer.f_frsize as f64 / 1e9)
+        }
+    }
+    #[cfg(not(any(windows, target_os = "android")))]
     {
         // POSIX `df`: the fourth column of its second line is what is free, in 1024-byte blocks.
         let out = Command::new("df").arg("-Pk").arg(existing).output().ok()?;
@@ -954,7 +965,7 @@ impl State {
         match self.hd.game_seen {
             Some((at, runs)) if now.duration_since(at) < Duration::from_secs(2) => runs,
             _ => {
-                let runs = crate::saves::process_running(&self.game_exe).is_some();
+                let runs = self.game_process_up();
                 self.hd.game_seen = Some((now, runs));
                 runs
             }
@@ -1073,9 +1084,11 @@ impl State {
 
     /// Notes at the screens that the pack may be another now: the launcher's pictures and the
     /// choice updates are made by.
-    fn hd_changed(&mut self) {
+    pub(crate) fn hd_changed(&mut self) {
         self.refresh_checks();
-        if let Some(dir) = crate::state::launcher_dir() {
+        if let Some(host) = &self.host {
+            self.hd_pack = host.hd_pack();
+        } else if let Some(dir) = crate::state::launcher_dir() {
             self.hd_pack = crate::state::find_hd_pack(&dir);
         }
         self.use_hd_pack();
@@ -1331,7 +1344,7 @@ impl State {
     }
 
     /// The questions over the screens.
-    pub fn draw_hd_overlays(&mut self, ctx: &eframe::egui::Context, cx: &crate::ui::Cx) {
+    pub fn draw_hd_overlays(&mut self, ctx: &egui::Context, cx: &crate::ui::Cx) {
         let Some(ask) = self.hd.ask.clone() else { return };
         if ask == Ask::Manage {
             return self.draw_hd_manage(ctx, cx);
@@ -1418,7 +1431,7 @@ impl State {
 
     /// The pack as a whole, over the Updates screen: what is there and what making it takes, with
     /// the buttons of the Graphics page's rows.
-    fn draw_hd_manage(&mut self, ctx: &eframe::egui::Context, cx: &crate::ui::Cx) {
+    fn draw_hd_manage(&mut self, ctx: &egui::Context, cx: &crate::ui::Cx) {
         let running = self.game_running || self.hd.game_seen.is_some_and(|(_, runs)| runs);
         let Some(row) = self.hd.row(running, self.hd_blocked()) else {
             self.hd.ask = None;

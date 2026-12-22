@@ -195,6 +195,11 @@ impl Overlay {
         self.menu.is_some() && self.painter.is_some()
     }
 
+    /// Whether what there is to draw is the settings menu, not a touch screen's controls.
+    pub fn settings_open(&self) -> bool {
+        self.menu.as_ref().is_some_and(|page| !page.whole) && self.painter.is_some()
+    }
+
     /// The most pixels per point the settings menu was drawn at lately, on the window or the
     /// headset's screen: what egui lays it out for.
     pub fn menu_pixels_per_point(&self) -> Option<f32> {
@@ -340,7 +345,6 @@ impl Overlay {
     }
 
     /// Fills `info` with what is measured now.
-
     fn refresh(&mut self, gpu: &Gpu, facts: &Facts) {
         let now = sb4_perf::now_us();
         let summary = self.stats.summary(now);
@@ -398,7 +402,11 @@ impl Overlay {
             canvas.before = Some(attachment());
         }
         if let (true, Some(page), Some(painter)) = (menu, &self.menu, &mut self.painter) {
-            self.menu_scales[0] = Some((painter.draw(gpu, cmd, slot, &canvas, facts.picture, page)?, Instant::now()));
+            if page.whole {
+                painter.draw(gpu, cmd, slot, &canvas, [0.0, 0.0, view.width, view.height], page)?;
+            } else {
+                self.menu_scales[0] = Some((painter.draw(gpu, cmd, slot, &canvas, facts.picture, page)?, Instant::now()));
+            }
         }
         Ok(true)
     }

@@ -1670,12 +1670,14 @@ impl Gpu {
         };
 
         // Ray tracing, unless `SB4_RAY_TRACING=off`: the extensions, the features, and room for
-        // the path tracer's arrays of textures and samplers.
+        // the path tracer's arrays of textures and samplers. (On Android only with `=on`: some
+        // phones' cards trace rays, none fast enough for this, and it was never tried on one.)
         let mut rt_accel = vk::PhysicalDeviceAccelerationStructureFeaturesKHR::default();
         let mut rt_query = vk::PhysicalDeviceRayQueryFeaturesKHR::default();
         let mut rt12 = vk::PhysicalDeviceVulkan12Features::default();
         let rt_extensions = [ash::khr::acceleration_structure::NAME, ash::khr::ray_query::NAME, ash::khr::deferred_host_operations::NAME];
-        let rt_wanted = !std::env::var("SB4_RAY_TRACING").is_ok_and(|v| v.eq_ignore_ascii_case("off"));
+        let rt_said = std::env::var("SB4_RAY_TRACING").unwrap_or_default();
+        let rt_wanted = if cfg!(target_os = "android") { rt_said.eq_ignore_ascii_case("on") } else { !rt_said.eq_ignore_ascii_case("off") };
         if rt_wanted && rt_extensions.iter().all(|&n| has(n)) {
             let mut query = vk::PhysicalDeviceFeatures2::default().push_next(&mut rt_accel).push_next(&mut rt_query).push_next(&mut rt12);
             unsafe { instance.get_physical_device_features2(physical, &mut query) };
