@@ -32,8 +32,20 @@
     <string name="touch_hint_dismiss">Got it</string>
     <string name="touch_button_a" translatable="false">A</string>
     <string name="touch_button_b" translatable="false">B</string>
-    <string name="touch_button_z" translatable="false">Z</string>
-    <string name="touch_button_c" translatable="false">C</string>
-    <string name="touch_button_plus" translatable="false">+</string>
-    <string name="touch_button_spin">Spin</string>
+    <string name="touch_button_x" translatable="false">X</string>
+    <string name="touch_button_y" translatable="false">Y</string>
+    <string name="touch_button_lb" translatable="false">LB</string>
+    <string name="touch_button_rb" translatable="false">RB</string>
+    <string name="touch_button_lt" translatable="false">LT</string>
+    <string name="touch_button_rt" translatable="false">RT</string>
+    <string name="touch_button_l3" translatable="false">L3</string>
+    <string name="touch_button_r3" translatable="false">R3</string>
+    <string name="touch_button_back">Back</string>
+    <string name="touch_button_start">Start</string>
+    <string name="touch_part_left_stick">Left stick</string>
+    <string name="touch_part_right_stick">Right stick</string>
+    <string name="touch_part_dpad">D-pad</string>
+    <string name="touch_layout_bucket_phone">Phone layout</string>
+    <string name="touch_layout_bucket_large">Large screen layout</string>
+    <string name="touch_layout_bucket_portrait">Upright layout</string>
 </resources>

@@ -4,162 +4,356 @@ import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
 import jr.brian.faceship.R
 import jr.brian.faceship.ui.theme.FsTouchControls
-import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sqrt
 
-/** How a button is drawn: the focal circle, a circle, or a pill for the Nunchuk's shoulders. */
-enum class TouchShape { Primary, Circle, Pill }
-
-/** The buttons over the game, with the Remote input each one gives ([DefaultRemoteMap]). */
-enum class TouchControl(val input: RemoteInput, @param:StringRes val labelRes: Int, val shape: TouchShape) {
-    A(RemoteInput.A, R.string.touch_button_a, TouchShape.Primary),
-    B(RemoteInput.B, R.string.touch_button_b, TouchShape.Circle),
-    Z(RemoteInput.Z, R.string.touch_button_z, TouchShape.Pill),
-    C(RemoteInput.C, R.string.touch_button_c, TouchShape.Pill),
-    Plus(RemoteInput.PLUS, R.string.touch_button_plus, TouchShape.Circle),
-    Spin(RemoteInput.SHAKE, R.string.touch_button_spin, TouchShape.Circle),
+/**
+ * The window shapes a layout is kept for: the game is landscape only, so a phone (or a folded
+ * foldable's cover screen), a larger screen (unfolded, a tablet) and an upright window, which
+ * only a split screen gives.
+ */
+enum class TouchBucket(val key: String, @param:StringRes val labelRes: Int) {
+    Phone("phone", R.string.touch_layout_bucket_phone),
+    Large("large", R.string.touch_layout_bucket_large),
+    Portrait("portrait", R.string.touch_layout_bucket_portrait),
     ;
 
-    /** What the virtual pad gets while this is held. */
-    val pad: TouchPadControl get() = checkNotNull(DefaultRemoteMap.primary[input])
-}
-
-/** A rectangle in dp from the window's top left. */
-@Immutable
-data class TouchRect(val left: Float, val top: Float, val right: Float, val bottom: Float) {
-    val width: Float get() = right - left
-    val height: Float get() = bottom - top
-    val centerX: Float get() = (left + right) / 2f
-    val centerY: Float get() = (top + bottom) / 2f
-
-    fun overlaps(other: TouchRect): Boolean =
-        left < other.right && other.left < right && top < other.bottom && other.top < bottom
-
-    fun contains(other: TouchRect): Boolean =
-        other.left >= left - EPSILON && other.top >= top - EPSILON && other.right <= right + EPSILON && other.bottom <= bottom + EPSILON
-
     companion object {
-        fun centered(x: Float, y: Float, width: Float, height: Float = width) =
-            TouchRect(x - width / 2f, y - height / 2f, x + width / 2f, y + height / 2f)
+        fun of(width: Float, height: Float, largeScreenMin: Float): TouchBucket = when {
+            height > width -> Portrait
+            min(width, height) >= largeScreenMin -> Large
+            else -> Phone
+        }
 
-        fun bounds(rects: Collection<TouchRect>): TouchRect = TouchRect(
-            rects.minOf { it.left },
-            rects.minOf { it.top },
-            rects.maxOf { it.right },
-            rects.maxOf { it.bottom },
-        )
-
-        private const val EPSILON = 0.01f
+        fun fromKey(key: String): TouchBucket? = entries.firstOrNull { it.key == key }
     }
 }
 
-/** Room taken at each window edge, in dp: system bars, the cutout and the system gesture zones. */
+/** A part's size in dp. */
 @Immutable
-data class TouchEdges(val left: Float = 0f, val top: Float = 0f, val right: Float = 0f, val bottom: Float = 0f)
+data class TouchSize(val width: Float, val height: Float) {
+    operator fun times(scale: Float) = TouchSize(width * scale, height * scale)
+}
 
 /**
- * Where the controls go in a window [width] x [height] dp. [stickZone] is where a touch brings the
- * floating stick (its base rests at the zone's bottom left until then); [buttons] sit in the
- * bottom right, below the pause button's corner. [safe] is the window less [TouchEdges] and the
- * edge margin, which everything stays inside.
+ * The game window the controls go in, [width] x [height] dp with [edges] kept clear (bars, the
+ * cutout per the setting, and the side and bottom gesture zones, so no control starts a back
+ * swipe). [safe] is the window less those and the edge margin; every control stays inside it and
+ * out of [pauseCorner], the pause button's. [defaults] is the starting layout for this window.
+ */
+class TouchFrame(
+    val width: Float,
+    val height: Float,
+    val edges: TouchEdges,
+    val tokens: FsTouchControls,
+    pauseAtLeft: Boolean = false,
+) {
+    val bucket: TouchBucket = TouchBucket.of(width, height, tokens.largeScreenMin.value)
+    private val large = min(width, height) >= tokens.largeScreenMin.value
+
+    val safe: TouchRect = tokens.edgeMargin.value.let { margin ->
+        TouchRect(edges.left + margin, edges.top + margin, width - edges.right - margin, height - edges.bottom - margin)
+    }
+
+    val pauseCorner: TouchRect = tokens.pauseReserve.value.let { reserve ->
+        if (pauseAtLeft) {
+            TouchRect(0f, 0f, edges.left + reserve, edges.top + reserve)
+        } else {
+            TouchRect(width - edges.right - reserve, 0f, width, edges.top + reserve)
+        }
+    }
+
+    /** A part's size at full scale in this window. */
+    fun natural(part: TouchPart): TouchSize {
+        val t = tokens
+        val k = if (large) t.largeScale else 1f
+        return when (part) {
+            TouchPart.LeftStick -> (if (large) t.stickZoneLarge else t.stickZone).value.let { TouchSize(it, it) }
+            TouchPart.RightStick -> (if (large) t.rightStickLarge else t.rightStick).value.let { TouchSize(it, it) }
+            TouchPart.DPad -> TouchSize(t.dpad.value, t.dpad.value) * k
+            TouchPart.A, TouchPart.B, TouchPart.X, TouchPart.Y -> TouchSize(t.faceButton.value, t.faceButton.value) * k
+            TouchPart.LB, TouchPart.RB, TouchPart.LT, TouchPart.RT -> TouchSize(t.shoulderWidth.value, t.shoulderHeight.value) * k
+            TouchPart.Back, TouchPart.Start -> TouchSize(t.menuWidth.value, t.menuHeight.value) * k
+            TouchPart.L3, TouchPart.R3 -> TouchSize(t.stickClick.value, t.stickClick.value) * k
+        }
+    }
+
+    /** The smallest a part gets: a 48 dp target for a button, room for 48 dp directions on a stick or the D-pad. */
+    fun minSize(part: TouchPart): TouchSize {
+        val minStick = tokens.minStick.value
+        return when (part.shape) {
+            TouchShape.FloatingStick, TouchShape.FixedStick, TouchShape.DPad -> TouchSize(minStick, minStick)
+            TouchShape.Circle, TouchShape.Pill -> natural(part).let { it * (tokens.minTarget.value / min(it.width, it.height)) }
+        }
+    }
+
+    val defaults: Map<TouchPart, TouchRect> by lazy { defaultRects() }
+
+    /** Every part where the defaults put it. */
+    fun layout(): TouchLayout = TouchLayout(
+        width = width,
+        height = height,
+        safe = safe,
+        pauseCorner = pauseCorner,
+        rects = defaults,
+        stickShare = tokens.stickShare,
+        minStick = tokens.minStick.value,
+        knobShare = tokens.knobShare,
+        dpadDeadShare = tokens.dpadDeadShare,
+    )
+
+    /** Inside [safe], out of [pauseCorner], at least [minSize], and clear of each other. */
+    fun fits(rects: Map<TouchPart, TouchRect>): Boolean {
+        val all = rects.entries.toList()
+        return all.withIndex().all { (i, entry) ->
+            val (part, rect) = entry
+            val least = minSize(part)
+            safe.contains(rect) &&
+                !rect.overlaps(pauseCorner) &&
+                rect.width >= least.width - EPSILON &&
+                rect.height >= least.height - EPSILON &&
+                all.drop(i + 1).none { (other, otherRect) -> partsOverlap(rect, part.round, otherRect, other.round) }
+        }
+    }
+
+    /**
+     * The arrangement for this window's [bucket] at the largest even scale (1 down to the
+     * smallest every part allows) that [fits]; in a window too small for any, the first at that
+     * smallest scale, where parts may overlap.
+     */
+    private fun defaultRects(): Map<TouchPart, TouchRect> {
+        val floor = TouchPart.entries.maxOf { part ->
+            val least = minSize(part)
+            val full = natural(part)
+            max(least.width / full.width, least.height / full.height)
+        }.coerceAtMost(1f)
+        val arrangements = when (bucket) {
+            TouchBucket.Phone -> listOf(Arrangement.PairInRow, Arrangement.PairLifted)
+            TouchBucket.Large -> listOf(Arrangement.DpadAbove, Arrangement.PairInRow, Arrangement.PairLifted)
+            TouchBucket.Portrait -> listOf(Arrangement.Stacked)
+        }
+        var best: Map<TouchPart, TouchRect>? = null
+        var bestScale = 0f
+        for (arrangement in arrangements) {
+            var scale = 1f
+            while (scale >= floor - EPSILON && scale > bestScale) {
+                val rects = arrange(arrangement, max(scale, floor))
+                if (fits(rects)) {
+                    best = rects
+                    bestScale = scale
+                    break
+                }
+                scale -= SCALE_STEP
+            }
+            if (bestScale == 1f) break
+        }
+        return best ?: arrange(arrangements.first(), floor)
+    }
+
+    private enum class Arrangement {
+        /** Stick, D-pad, Back and Start, right stick, face buttons along the bottom. */
+        PairInRow,
+
+        /** As [PairInRow] with Back and Start raised between the stick clicks, for narrower windows. */
+        PairLifted,
+
+        /** The D-pad above the stick, for taller windows. */
+        DpadAbove,
+
+        /** Two columns with Back and Start above them, for an upright window. */
+        Stacked,
+    }
+
+    private fun arrange(arrangement: Arrangement, scale: Float): Map<TouchPart, TouchRect> {
+        val rects = mutableMapOf<TouchPart, TouchRect>()
+        val gap = tokens.gap.value * scale
+        val group = tokens.groupGap.value * scale
+        val size = { part: TouchPart -> natural(part) * scale }
+        val zone = size(TouchPart.LeftStick)
+        val zoneMin = minSize(TouchPart.LeftStick).width
+        val dpad = size(TouchPart.DPad).width
+        val rightStick = size(TouchPart.RightStick).width
+        val menu = size(TouchPart.Back)
+        val pairWidth = menu.width * 2 + gap
+        val left = safe.left
+        val bottom = safe.bottom
+
+        val diamond = rects.faceDiamond(safe.right, bottom, size(TouchPart.A).width, gap)
+        val stick: TouchRect
+        if (arrangement == Arrangement.Stacked) {
+            stick = TouchRect.centered(diamond.centerX, diamond.top - group - rightStick / 2f, rightStick)
+            rects[TouchPart.RightStick] = stick
+            rects.above(TouchPart.R3, stick, size(TouchPart.R3), gap)
+            rects.shoulderRow(TouchPart.RT, TouchPart.RB, atLeft = false, safe.right, rects.getValue(TouchPart.R3).top - gap, size(TouchPart.RT), gap)
+        } else {
+            rects.shoulderRow(TouchPart.RT, TouchPart.RB, atLeft = false, safe.right, diamond.top - gap, size(TouchPart.RT), gap)
+            rects.clearOfPause(gap)
+            stick = TouchRect(diamond.left - group - rightStick, bottom - rightStick, diamond.left - group, bottom)
+            rects[TouchPart.RightStick] = stick
+            rects.above(TouchPart.R3, stick, size(TouchPart.R3), gap)
+        }
+
+        when (arrangement) {
+            Arrangement.PairInRow -> {
+                val pair = pairRect(bottom, left + zoneMin + group + dpad + group, stick.left - group, pairWidth, menu.height)
+                rects.pair(pair, menu, gap)
+                val zoneWidth = min(zone.width, pair.left - group - dpad - group - left).coerceAtLeast(zoneMin)
+                val zoneHeight = min(zone.height, safe.height - size(TouchPart.LT).height - gap).coerceAtLeast(zoneMin)
+                rects.stickAndDpadInRow(TouchRect(left, bottom - zoneHeight, left + zoneWidth, bottom), scale, group, gap)
+            }
+            Arrangement.PairLifted -> {
+                val zoneWidth = min(zone.width, stick.left - group - dpad - group - left).coerceAtLeast(zoneMin)
+                val zoneHeight = min(zone.height, safe.height - size(TouchPart.LT).height - gap).coerceAtLeast(zoneMin)
+                rects.stickAndDpadInRow(TouchRect(left, bottom - zoneHeight, left + zoneWidth, bottom), scale, group, gap)
+                val lifted = min(rects.getValue(TouchPart.L3).top, rects.getValue(TouchPart.R3).top) - gap
+                rects.pair(pairRect(lifted, rects.getValue(TouchPart.DPad).left, stick.right, pairWidth, menu.height), menu, gap)
+            }
+            Arrangement.DpadAbove -> {
+                val pair = pairRect(bottom, left + zoneMin + group, stick.left - group, pairWidth, menu.height)
+                rects.pair(pair, menu, gap)
+                val zoneWidth = min(zone.width, pair.left - group - left).coerceAtLeast(zoneMin)
+                val zoneRect = TouchRect(left, bottom - zone.height, left + zoneWidth, bottom)
+                rects[TouchPart.LeftStick] = zoneRect
+                val pad = TouchRect(left, zoneRect.top - group - dpad, left + dpad, zoneRect.top - group)
+                rects[TouchPart.DPad] = pad
+                val click = size(TouchPart.L3)
+                rects[TouchPart.L3] = TouchRect(pad.right + gap, pad.bottom - click.height, pad.right + gap + click.width, pad.bottom)
+                rects.shoulderRow(TouchPart.LT, TouchPart.LB, atLeft = true, left, pad.top - gap, size(TouchPart.LT), gap)
+            }
+            Arrangement.Stacked -> {
+                val zoneWidth = min(zone.width, diamond.left - group - left).coerceAtLeast(zoneMin)
+                val zoneRect = TouchRect(left, bottom - zone.height, left + zoneWidth, bottom)
+                rects[TouchPart.LeftStick] = zoneRect
+                val pad = TouchRect(left, zoneRect.top - group - dpad, left + dpad, zoneRect.top - group)
+                rects[TouchPart.DPad] = pad
+                rects.above(TouchPart.L3, pad, size(TouchPart.L3), gap)
+                rects.shoulderRow(TouchPart.LT, TouchPart.LB, atLeft = true, left, rects.getValue(TouchPart.L3).top - gap, size(TouchPart.LT), gap)
+                val top = min(rects.getValue(TouchPart.LB).top, rects.getValue(TouchPart.RB).top) - group
+                rects.pair(pairRect(top, safe.left, safe.right, pairWidth, menu.height), menu, gap)
+            }
+        }
+        return rects
+    }
+
+    /** In a short window, RB and RT slide away from the edge, out from under the pause button. */
+    private fun MutableMap<TouchPart, TouchRect>.clearOfPause(gap: Float) {
+        val rt = getValue(TouchPart.RT)
+        if (!rt.overlaps(pauseCorner)) return
+        val shift = rt.right - (pauseCorner.left - gap)
+        this[TouchPart.RT] = rt.offset(-shift, 0f)
+        this[TouchPart.RB] = getValue(TouchPart.RB).offset(-shift, 0f)
+    }
+
+    /** Back and Start's bounds, bottom at [bottom], centered in the window where [from] to [to] allows. */
+    private fun pairRect(bottom: Float, from: Float, to: Float, width: Float, height: Float): TouchRect {
+        val half = width / 2f
+        val center = safe.centerX.coerceIn(from + half, max(from + half, to - half))
+        return TouchRect(center - half, bottom - height, center + half, bottom)
+    }
+
+    private fun MutableMap<TouchPart, TouchRect>.pair(bounds: TouchRect, menu: TouchSize, gap: Float) {
+        this[TouchPart.Back] = TouchRect(bounds.left, bounds.top, bounds.left + menu.width, bounds.bottom)
+        this[TouchPart.Start] = TouchRect(bounds.left + menu.width + gap, bounds.top, bounds.right, bounds.bottom)
+    }
+
+    /** The stick's [zone], the D-pad beside it at the bottom with L3 above, and LT and LB above the zone. */
+    private fun MutableMap<TouchPart, TouchRect>.stickAndDpadInRow(zone: TouchRect, scale: Float, group: Float, gap: Float) {
+        this[TouchPart.LeftStick] = zone
+        val dpad = natural(TouchPart.DPad).width * scale
+        val pad = TouchRect(zone.right + group, zone.bottom - dpad, zone.right + group + dpad, zone.bottom)
+        this[TouchPart.DPad] = pad
+        above(TouchPart.L3, pad, natural(TouchPart.L3) * scale, gap)
+        shoulderRow(TouchPart.LT, TouchPart.LB, atLeft = true, zone.left, zone.top - gap, natural(TouchPart.LT) * scale, gap)
+    }
+
+    private companion object {
+        const val SCALE_STEP = 0.01f
+        const val EPSILON = 0.01f
+        val SQRT2 = sqrt(2f)
+
+        /** A, B, X and Y as a diamond in the corner at [right], [bottom], [gap] apart on the diagonals; its bounds. */
+        fun MutableMap<TouchPart, TouchRect>.faceDiamond(right: Float, bottom: Float, face: Float, gap: Float): TouchRect {
+            val d = (face + gap) / SQRT2
+            val cx = right - d - face / 2f
+            val cy = bottom - d - face / 2f
+            this[TouchPart.A] = TouchRect.centered(cx, cy + d, face)
+            this[TouchPart.Y] = TouchRect.centered(cx, cy - d, face)
+            this[TouchPart.X] = TouchRect.centered(cx - d, cy, face)
+            this[TouchPart.B] = TouchRect.centered(cx + d, cy, face)
+            return TouchRect(cx - d - face / 2f, cy - d - face / 2f, right, bottom)
+        }
+
+        /** Two shoulder buttons side by side, [outer] at the edge [edgeX], bottoms at [bottom]. */
+        fun MutableMap<TouchPart, TouchRect>.shoulderRow(
+            outer: TouchPart,
+            inner: TouchPart,
+            atLeft: Boolean,
+            edgeX: Float,
+            bottom: Float,
+            size: TouchSize,
+            gap: Float,
+        ) {
+            val top = bottom - size.height
+            if (atLeft) {
+                this[outer] = TouchRect(edgeX, top, edgeX + size.width, bottom)
+                this[inner] = TouchRect(edgeX + size.width + gap, top, edgeX + size.width * 2 + gap, bottom)
+            } else {
+                this[outer] = TouchRect(edgeX - size.width, top, edgeX, bottom)
+                this[inner] = TouchRect(edgeX - size.width * 2 - gap, top, edgeX - size.width - gap, bottom)
+            }
+        }
+
+        fun MutableMap<TouchPart, TouchRect>.above(part: TouchPart, over: TouchRect, size: TouchSize, gap: Float) {
+            this[part] = TouchRect.centered(over.centerX, over.top - gap - size.height / 2f, size.width, size.height)
+        }
+    }
+}
+
+/**
+ * Where each part is in the window, in dp, and which are [hidden]. The left stick's rect is its
+ * zone: a touch there brings the stick, whose base (the zone's shorter side by [stickShare], but
+ * at least [minStick] where the zone allows) waits in the zone's bottom left until then.
  */
 @Immutable
 data class TouchLayout(
     val width: Float,
     val height: Float,
     val safe: TouchRect,
-    val stickZone: TouchRect,
-    val stickBase: Float,
-    val stickKnob: Float,
-    val buttons: Map<TouchControl, TouchRect>,
+    val pauseCorner: TouchRect,
+    val rects: Map<TouchPart, TouchRect>,
+    val hidden: Set<TouchPart> = emptySet(),
+    val stickShare: Float,
+    val minStick: Float,
+    val knobShare: Float,
+    val dpadDeadShare: Float,
 ) {
-    val buttonsBounds: TouchRect get() = TouchRect.bounds(buttons.values)
+    val shown: Map<TouchPart, TouchRect> get() = rects.filterKeys { it !in hidden }
 
-    /** The stick's base before a touch: in the zone's bottom left corner. */
+    fun rect(part: TouchPart): TouchRect = rects.getValue(part)
+
+    /** The side of a stick's base: the left one's from its zone, the right one's is its whole rect. */
+    fun stickBase(part: TouchPart): Float {
+        val rect = rect(part)
+        val side = min(rect.width, rect.height)
+        return if (part == TouchPart.LeftStick) (side * stickShare).coerceIn(min(minStick, side), side) else side
+    }
+
+    fun stickKnob(part: TouchPart): Float = stickBase(part) * knobShare
+
+    /** The left stick's base before a touch: in its zone's bottom left corner. */
     val stickRest: TouchRect
-        get() = TouchRect(stickZone.left, stickZone.bottom - stickBase, stickZone.left + stickBase, stickZone.bottom)
-}
+        get() {
+            val zone = rect(TouchPart.LeftStick)
+            val base = stickBase(TouchPart.LeftStick)
+            return TouchRect(zone.left, zone.bottom - base, zone.left + base, zone.bottom)
+        }
 
-/**
- * The fixed layout for a window [width] x [height] dp with [edges] kept clear (insets as the game
- * window reports them, side and bottom gestures included so the stick never starts a back swipe).
- * The buttons shrink evenly, never below [FsTouchControls.minTarget], when the window is too short
- * for them under the pause button or too narrow for them beside the stick.
- *
- * ```
- *                         (+)
- *              [ C ]
- *  zone        [ Z ]     (Spin)
- *  (stick)      (B)    ( A )
- * ```
- */
-fun touchControlsLayout(width: Float, height: Float, edges: TouchEdges, tokens: FsTouchControls): TouchLayout {
-    val margin = tokens.edgeMargin.value
-    val safe = TouchRect(edges.left + margin, edges.top + margin, width - edges.right - margin, height - edges.bottom - margin)
-    val large = min(width, height) >= tokens.largeScreenMin.value
-    val base = if (large) tokens.stickBaseLarge.value else tokens.stickBase.value
-    val knob = if (large) tokens.stickKnobLarge.value else tokens.stickKnob.value
-
-    val natural = buttonRects(safe.right, safe.bottom, tokens, 1f)
-    val naturalBounds = TouchRect.bounds(natural.values)
-    val top = max(safe.top, edges.top + tokens.pauseReserve.value)
-    val fitHeight = (safe.bottom - top) / naturalBounds.height
-    val fitWidth = (safe.width - base - tokens.groupGap.value) / naturalBounds.width
-    val smallest = min(tokens.pillHeight.value, tokens.button.value)
-    val scale = minOf(1f, fitHeight, fitWidth).coerceAtLeast(tokens.minTarget.value / smallest)
-    val buttons = if (scale == 1f) natural else buttonRects(safe.right, safe.bottom, tokens, scale)
-
-    val bounds = TouchRect.bounds(buttons.values)
-    val zoneWidth = minOf(
-        safe.width * tokens.stickZoneShare,
-        tokens.stickZoneMaxWidth.value,
-        bounds.left - tokens.groupGap.value - safe.left,
-    ).coerceAtLeast(base)
-    val zoneHeight = min(safe.height * tokens.stickZoneHeightShare, tokens.stickZoneMaxHeight.value).coerceAtLeast(base)
-    val zone = TouchRect(safe.left, safe.bottom - zoneHeight, safe.left + zoneWidth, safe.bottom)
-    return TouchLayout(width, height, safe, zone, base, knob, buttons)
-}
-
-/** The buttons at [scale] with A's bottom right at [right], [bottom]. */
-private fun buttonRects(right: Float, bottom: Float, tokens: FsTouchControls, scale: Float): Map<TouchControl, TouchRect> {
-    val gap = tokens.gap.value * scale
-    val primary = tokens.primaryButton.value * scale
-    val button = tokens.button.value * scale
-    val pillWidth = tokens.pillWidth.value * scale
-    val pillHeight = tokens.pillHeight.value * scale
-    val a = TouchRect(right - primary, bottom - primary, right, bottom)
-    val b = TouchRect.centered(a.left - gap - button / 2f, a.centerY, button)
-    val spin = TouchRect.centered(a.centerX, a.top - gap - button / 2f, button)
-    val z = TouchRect(b.right - pillWidth, b.top - gap - pillHeight, b.right, b.top - gap)
-    val c = TouchRect(z.left, z.top - gap - pillHeight, z.right, z.top - gap)
-    val plus = TouchRect.centered(a.centerX, spin.top - gap - button / 2f, button)
-    return mapOf(
-        TouchControl.A to a,
-        TouchControl.B to b,
-        TouchControl.Spin to spin,
-        TouchControl.Z to z,
-        TouchControl.C to c,
-        TouchControl.Plus to plus,
-    )
-}
-
-/** Where a stick touch at [x], [y] puts the base's center: under the thumb, kept whole in [zone]. */
-fun stickCenter(x: Float, y: Float, zone: TouchRect, base: Float): Pair<Float, Float> {
-    val half = base / 2f
-    return x.coerceIn(zone.left + half, max(zone.left + half, zone.right - half)) to
-        y.coerceIn(zone.top + half, max(zone.top + half, zone.bottom - half))
-}
-
-/**
- * The stick's push for a thumb at [x], [y] over a base centered at [centerX], [centerY] with
- * [radius]: each axis -1 to 1, no longer than 1 together, y up as the pad reads it.
- */
-fun stickPush(x: Float, y: Float, centerX: Float, centerY: Float, radius: Float): Pair<Float, Float> {
-    if (radius <= 0f) return 0f to 0f
-    val dx = (x - centerX) / radius
-    val dy = (y - centerY) / radius
-    val length = hypot(dx, dy)
-    val scale = if (length > 1f) 1f / length else 1f
-    return dx * scale to 0f - dy * scale
+    /** Shown parts that overlap another shown part or the pause button's corner. */
+    fun conflicts(): Set<TouchPart> {
+        val parts = shown.entries.toList()
+        return parts.filter { (part, rect) ->
+            rect.overlaps(pauseCorner) || parts.any { (other, otherRect) -> other != part && partsOverlap(rect, part.round, otherRect, other.round) }
+        }.mapTo(mutableSetOf()) { it.key }
+    }
 }

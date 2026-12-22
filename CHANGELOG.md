@@ -4,6 +4,12 @@ All notable changes to FaceShip Android (the Android app in `android/`) are list
 
 ## [Unreleased]
 
+### Added
+- Touch controls are now a whole gamepad on screen: the left stick (still appearing under your thumb), a right stick, the D-pad, A, B, X, Y, LB, RB, LT, RT, Back, Start, and L3 and R3 (pressing a stick in). They're labeled the way the game's prompts name them, so the title screen's "Press A and RT" works: hold A and RT with two fingers at once. A tap on the picture still aims the Star Pointer and shoots.
+
+### Changed
+- The touch buttons now follow a gamepad's layout instead of the Wii Remote's: A, B, X and Y bottom right with RB and RT above them, LT and LB above the stick, the D-pad beside the stick (above it on an unfolded or larger screen), the right stick and Back and Start between. They shrink evenly to fit a smaller window but never below a comfortable size, and keep clear of the pause button. Z, C, + and Spin are gone: X and Y shake (spin), and the other buttons do what the game's gamepad settings say.
+
 ### Fixed
 - Crash reports in the narrow deck beside the game (a foldable unfolded, or one screen with the rail) put Share and Delete under the report instead of squeezing its date and name into a column one letter wide.
 

@@ -160,7 +160,7 @@
     <string name="licenses_text_failed">Couldn\'t read this license</string>
     <string name="settings_section_touch">Touch controls</string>
     <string name="settings_touch_title">Show touch controls</string>
-    <string name="settings_touch_note">A stick, the game\'s buttons and Spin over the game, for playing without a gamepad. The game reads these as it starts.</string>
+    <string name="settings_touch_note">A full gamepad over the game (both sticks, the D-pad and every button), for playing without one. The game reads these as it starts.</string>
     <string name="settings_touch_auto">Auto</string>
     <string name="settings_touch_auto_description">Shown when no gamepad is connected. A gamepad press hides them; touch the screen to bring them back.</string>
     <string name="settings_touch_on">On</string>

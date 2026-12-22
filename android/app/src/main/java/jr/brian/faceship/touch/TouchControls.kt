@@ -1,201 +1,179 @@
 package jr.brian.faceship.touch
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.absoluteOffset
-import androidx.compose.foundation.layout.absolutePadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.BasicText
-import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.util.lerp
-import jr.brian.faceship.ui.theme.FsPreviews
-import jr.brian.faceship.ui.theme.FsTheme
 
 /**
- * The stick's zone and the stick in it, placed for [layout] from the window's bottom left (its
- * view sits there). A touch in the zone brings the base under the thumb and the knob follows;
- * at rest the base waits in the zone's bottom left at [opacity]. Hidden from accessibility, as
- * the game itself is.
+ * One part of the pad, filling its view (which is exactly the part's rect in [layout]), live on
+ * [input]. Hidden from accessibility, as the game itself is.
  */
 @Composable
-fun TouchStickCluster(layout: TouchLayout, input: TouchControlsInput, opacity: Float, modifier: Modifier = Modifier) {
-    val zone = layout.stickZone
-    TouchStick(
-        layout = layout,
-        input = input,
+fun TouchPartControl(part: TouchPart, layout: TouchLayout, input: TouchControlsInput, opacity: Float, modifier: Modifier = Modifier) {
+    val partModifier = modifier.fillMaxSize().clearAndSetSemantics {}
+    val control = part.control
+    when {
+        part == TouchPart.LeftStick -> FloatingStick(layout, input, opacity, partModifier)
+        part == TouchPart.RightStick -> FixedStick(layout, input, opacity, partModifier)
+        part == TouchPart.DPad -> DPadControl(layout, input, opacity, partModifier)
+        control != null -> ButtonControl(part, control, input, opacity, partModifier)
+    }
+}
+
+@Composable
+private fun ButtonControl(part: TouchPart, control: TouchControl, input: TouchControlsInput, opacity: Float, modifier: Modifier) {
+    val haptic = LocalHapticFeedback.current
+    TouchButton(
+        label = stringResource(part.labelRes),
+        pill = part.shape == TouchShape.Pill,
+        focal = part == TouchPart.A,
+        pressed = control in input.pressed,
         opacity = opacity,
-        modifier = modifier
-            .clearAndSetSemantics {}
-            .absolutePadding(left = zone.left.dp, bottom = (layout.height - zone.bottom).dp)
-            .size(zone.width.dp, zone.height.dp),
+        modifier = modifier.holdToPress(control, input) { haptic.performHapticFeedback(HapticFeedbackType.VirtualKey) },
     )
 }
 
-/** The buttons placed for [layout] from the window's bottom right (their view sits there). */
+/** A finger's place on a stick, in dp from the part's top left. */
+private data class StickTouch(val centerX: Float, val centerY: Float, val knobX: Float, val knobY: Float)
+
+/** A touch anywhere in the zone brings the base under the thumb; at rest it waits in the bottom left. */
 @Composable
-fun TouchButtonsCluster(layout: TouchLayout, input: TouchControlsInput, opacity: Float, modifier: Modifier = Modifier) {
-    val bounds = layout.buttonsBounds
+private fun FloatingStick(layout: TouchLayout, input: TouchControlsInput, opacity: Float, modifier: Modifier) {
+    val zone = layout.rect(TouchPart.LeftStick)
+    val rest = layout.stickRest
+    var touch by remember { mutableStateOf<StickTouch?>(null) }
+    val held = touch?.takeIf { input.isHeld(TouchStick.Left) }
+    val centerX = held?.centerX ?: (rest.centerX - zone.left)
+    val centerY = held?.centerY ?: (rest.centerY - zone.top)
+    Box(modifier.stickGestures(TouchStick.Left, layout, input, floating = true) { touch = it }) {
+        TouchStickFace(
+            centerX = centerX,
+            centerY = centerY,
+            knobX = held?.knobX ?: centerX,
+            knobY = held?.knobY ?: centerY,
+            base = layout.stickBase(TouchPart.LeftStick),
+            knob = layout.stickKnob(TouchPart.LeftStick),
+            held = held != null,
+            opacity = opacity,
+        )
+    }
+}
+
+/** Always where it is drawn: a touch pushes it from its center. */
+@Composable
+private fun FixedStick(layout: TouchLayout, input: TouchControlsInput, opacity: Float, modifier: Modifier) {
+    val rect = layout.rect(TouchPart.RightStick)
+    var touch by remember { mutableStateOf<StickTouch?>(null) }
+    val held = touch?.takeIf { input.isHeld(TouchStick.Right) }
+    Box(modifier.stickGestures(TouchStick.Right, layout, input, floating = false) { touch = it }) {
+        TouchStickFace(
+            centerX = rect.width / 2f,
+            centerY = rect.height / 2f,
+            knobX = held?.knobX ?: (rect.width / 2f),
+            knobY = held?.knobY ?: (rect.height / 2f),
+            base = layout.stickBase(TouchPart.RightStick),
+            knob = layout.stickKnob(TouchPart.RightStick),
+            held = held != null,
+            opacity = opacity,
+        )
+    }
+}
+
+/**
+ * Holds [stick] from a finger's down to its lift, pushing it by where the finger is over the
+ * base: a [floating] base comes under the finger first, kept whole in the part.
+ */
+@Composable
+private fun Modifier.stickGestures(
+    stick: TouchStick,
+    layout: TouchLayout,
+    input: TouchControlsInput,
+    floating: Boolean,
+    onTouch: (StickTouch?) -> Unit,
+): Modifier {
     val haptic = LocalHapticFeedback.current
-    Box(
-        modifier = modifier
-            .clearAndSetSemantics {}
-            .absolutePadding(right = (layout.width - bounds.right).dp, bottom = (layout.height - bounds.bottom).dp)
-            .size(bounds.width.dp, bounds.height.dp),
-    ) {
-        layout.buttons.forEach { (control, rect) ->
-            TouchButton(
-                control = control,
-                pressed = control in input.pressed,
-                opacity = opacity,
-                modifier = Modifier
-                    .absoluteOffset(x = (rect.left - bounds.left).dp, y = (rect.top - bounds.top).dp)
-                    .size(rect.width.dp, rect.height.dp)
-                    .holdToPress(control, input) { haptic.performHapticFeedback(HapticFeedbackType.VirtualKey) },
-            )
+    val current by rememberUpdatedState(layout)
+    val part = if (stick == TouchStick.Left) TouchPart.LeftStick else TouchPart.RightStick
+    return pointerInput(stick, input) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            val pointer = down.id.value
+            if (!input.stickDown(stick, pointer)) return@awaitEachGesture
+            down.consume()
+            haptic.performHapticFeedback(HapticFeedbackType.VirtualKey)
+            val rect = current.rect(part)
+            val base = current.stickBase(part)
+            val (cx, cy) = if (floating) {
+                stickCenter(down.position.x.toDp().value, down.position.y.toDp().value, TouchRect(0f, 0f, rect.width, rect.height), base)
+            } else {
+                rect.width / 2f to rect.height / 2f
+            }
+            val radius = base / 2f
+            val follow = { change: PointerInputChange ->
+                val (x, y) = stickPush(change.position.x.toDp().value, change.position.y.toDp().value, cx, cy, radius)
+                input.stickMove(stick, pointer, x, y)
+                onTouch(StickTouch(cx, cy, cx + x * radius, cy - y * radius))
+            }
+            follow(down)
+            try {
+                while (true) {
+                    val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                    if (!change.pressed) break
+                    change.consume()
+                    follow(change)
+                }
+            } finally {
+                input.stickUp(stick, pointer)
+                onTouch(null)
+            }
         }
     }
 }
 
-/**
- * One button: glass at [opacity] with a hairline; pressed, the raised glass with an accent ring,
- * a little smaller and nearly opaque. A, the focal one, is the biggest and has its letter in the
- * accent.
- */
+/** Each finger presses the arm it is over, sliding between arms as on a real D-pad. */
 @Composable
-fun TouchButton(control: TouchControl, pressed: Boolean, opacity: Float, modifier: Modifier = Modifier) {
-    val tokens = FsTheme.touchControls
-    val colors = FsTheme.colors
-    val shape = if (control.shape == TouchShape.Pill) FsTheme.shapes.pill else CircleShape
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) tokens.pressedScale else 1f,
-        animationSpec = FsTheme.motion.state(),
-        label = "touchPress",
-    )
-    val style = if (control == TouchControl.Spin) FsTheme.typography.label else FsTheme.typography.title
-    Box(
-        modifier = modifier
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-                alpha = if (pressed) lerp(opacity, 1f, tokens.pressedLift) else opacity
-            }
-            .clip(shape)
-            .background(if (pressed) colors.glassHigh else colors.glass)
-            .border(
-                width = if (pressed) tokens.ringWidth else FsTheme.focus.borderWidth,
-                color = if (pressed) colors.accent else colors.glassBorder,
-                shape = shape,
-            )
-            .padding(FsTheme.spacing.xs),
-        contentAlignment = Alignment.Center,
-    ) {
-        BasicText(
-            text = stringResource(control.labelRes),
-            style = style.copy(color = if (control.shape == TouchShape.Primary) colors.accent else colors.textPrimary),
-            maxLines = 1,
-            autoSize = TextAutoSize.StepBased(maxFontSize = style.fontSize),
-        )
-    }
-}
-
-/** A finger's place on the stick, in dp from the zone's top left. */
-private data class StickTouch(val centerX: Float, val centerY: Float, val knobX: Float, val knobY: Float)
-
-@Composable
-private fun TouchStick(layout: TouchLayout, input: TouchControlsInput, opacity: Float, modifier: Modifier = Modifier) {
+private fun DPadControl(layout: TouchLayout, input: TouchControlsInput, opacity: Float, modifier: Modifier) {
     val haptic = LocalHapticFeedback.current
     val current by rememberUpdatedState(layout)
-    var touch by remember { mutableStateOf<StickTouch?>(null) }
-    val base = layout.stickBase
-    val rest = layout.stickRest
-    val held = touch?.takeIf { input.stickHeld }
-    val centerX = held?.centerX ?: (rest.centerX - layout.stickZone.left)
-    val centerY = held?.centerY ?: (rest.centerY - layout.stickZone.top)
-    Box(
+    TouchDPadFace(
+        pressed = input.pressed,
+        opacity = opacity,
         modifier = modifier.pointerInput(input) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
                 val pointer = down.id.value
-                if (!input.stickDown(pointer)) return@awaitEachGesture
                 down.consume()
-                haptic.performHapticFeedback(HapticFeedbackType.VirtualKey)
-                val zone = current.stickZone
-                val local = TouchRect(0f, 0f, zone.width, zone.height)
-                val (cx, cy) = stickCenter(down.position.x.toDp().value, down.position.y.toDp().value, local, current.stickBase)
-                val radius = current.stickBase / 2f
-                val follow = { change: PointerInputChange ->
-                    val (x, y) = stickPush(change.position.x.toDp().value, change.position.y.toDp().value, cx, cy, radius)
-                    input.stickMove(pointer, x, y)
-                    touch = StickTouch(cx, cy, cx + x * radius, cy - y * radius)
+                val direction = { change: PointerInputChange ->
+                    val size = current.rect(TouchPart.DPad).width
+                    dpadDirection(change.position.x.toDp().value, change.position.y.toDp().value, size, current.dpadDeadShare)
                 }
-                follow(down)
+                if (input.slide(pointer, direction(down))) haptic.performHapticFeedback(HapticFeedbackType.VirtualKey)
                 try {
                     while (true) {
                         val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) break
                         change.consume()
-                        follow(change)
+                        if (!change.pressed) break
+                        if (input.slide(pointer, direction(change))) haptic.performHapticFeedback(HapticFeedbackType.VirtualKey)
                     }
                 } finally {
-                    input.stickUp(pointer)
-                    touch = null
+                    input.release(pointer)
                 }
             }
         },
-    ) {
-        StickPart(x = centerX, y = centerY, size = base, opacity = opacity, held = false)
-        StickPart(
-            x = held?.knobX ?: centerX,
-            y = held?.knobY ?: centerY,
-            size = layout.stickKnob,
-            opacity = opacity,
-            held = held != null,
-        )
-    }
-}
-
-/** The stick's base or knob, a glass circle of [size] centered at [x], [y]. */
-@Composable
-private fun StickPart(x: Float, y: Float, size: Float, opacity: Float, held: Boolean) {
-    val tokens = FsTheme.touchControls
-    val colors = FsTheme.colors
-    Box(
-        Modifier
-            .absoluteOffset(x = (x - size / 2f).dp, y = (y - size / 2f).dp)
-            .size(size.dp)
-            .graphicsLayer { alpha = if (held) lerp(opacity, 1f, tokens.pressedLift) else opacity }
-            .clip(CircleShape)
-            .background(if (held) colors.glassHigh else colors.glass)
-            .border(
-                width = if (held) tokens.ringWidth else FsTheme.focus.borderWidth,
-                color = if (held) colors.accent else colors.glassBorder,
-                shape = CircleShape,
-            ),
     )
 }
 
@@ -223,22 +201,3 @@ private fun Modifier.holdToPress(control: TouchControl, input: TouchControlsInpu
             }
         },
     )
-
-@FsPreviews
-@Composable
-private fun TouchButtonPreview() {
-    FsTheme {
-        val tokens = FsTheme.touchControls
-        Row(
-            modifier = Modifier.background(FsTheme.colors.background).padding(FsTheme.spacing.xl),
-            horizontalArrangement = Arrangement.spacedBy(tokens.gap),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TouchButton(TouchControl.A, pressed = false, opacity = 1f, modifier = Modifier.size(tokens.primaryButton))
-            TouchButton(TouchControl.A, pressed = true, opacity = 1f, modifier = Modifier.size(tokens.primaryButton))
-            TouchButton(TouchControl.Spin, pressed = false, opacity = 1f, modifier = Modifier.size(tokens.button))
-            TouchButton(TouchControl.Z, pressed = false, opacity = 1f, modifier = Modifier.size(tokens.pillWidth, tokens.pillHeight))
-            TouchButton(TouchControl.C, pressed = true, opacity = 1f, modifier = Modifier.size(tokens.pillWidth, tokens.pillHeight))
-        }
-    }
-}

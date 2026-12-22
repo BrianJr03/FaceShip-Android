@@ -131,37 +131,48 @@ data class FsSky(
 )
 
 /**
- * The on-screen touch controls over the game: a floating stick at the bottom start and the
- * buttons at the bottom end. Phone sizes, with a bigger stick where the shorter side reaches
- * [largeScreenMin] (an unfolded foldable, a tablet). Opacities are over the game's picture.
+ * The on-screen touch controls over the game: a full pad laid out in thumb zones (stick and
+ * D-pad on the left, face buttons on the right, triggers above them, Back and Start between).
+ * Phone sizes; where the shorter side reaches [largeScreenMin] (an unfolded foldable, a tablet)
+ * the sticks use their large sizes and the buttons grow by [largeScale]. Opacities are over the
+ * game's picture.
  */
 @Immutable
 data class FsTouchControls(
-    val stickBase: Dp = 128.dp,
-    val stickKnob: Dp = 56.dp,
-    val stickBaseLarge: Dp = 144.dp,
-    val stickKnobLarge: Dp = 64.dp,
+    /** The left stick's zone, where a touch brings the floating stick. */
+    val stickZone: Dp = 200.dp,
+    val stickZoneLarge: Dp = 240.dp,
+    /** The left stick's base as a share of its zone's shorter side, and a knob as a share of its base. */
+    val stickShare: Float = 0.64f,
+    val knobShare: Float = 0.44f,
+    val rightStick: Dp = 112.dp,
+    val rightStickLarge: Dp = 128.dp,
     val largeScreenMin: Dp = 600.dp,
-    /** A, the focal button. */
-    val primaryButton: Dp = 76.dp,
-    val button: Dp = 64.dp,
-    /** Z and C, the Nunchuk's shoulder buttons. */
-    val pillWidth: Dp = 80.dp,
-    val pillHeight: Dp = 56.dp,
-    /** Between controls in a cluster ([FsSpacing.md]). */
+    val largeScale: Float = 1.1f,
+    /** A, B, X and Y. */
+    val faceButton: Dp = 60.dp,
+    /** LB, RB, LT and RT. */
+    val shoulderWidth: Dp = 72.dp,
+    val shoulderHeight: Dp = 52.dp,
+    /** Back and Start. */
+    val menuWidth: Dp = 68.dp,
+    val menuHeight: Dp = 52.dp,
+    /** L3 and R3, the stick clicks. */
+    val stickClick: Dp = 52.dp,
+    val dpad: Dp = 132.dp,
+    /** The D-pad's middle, as a share of its size, presses no direction. */
+    val dpadDeadShare: Float = 0.16f,
+    /** The smallest a stick or the D-pad gets, so each direction stays a 48 dp target. */
+    val minStick: Dp = 96.dp,
+    /** Between controls in a group ([FsSpacing.md]). */
     val gap: Dp = 12.dp,
-    /** From the safe edges to the clusters ([FsSpacing.lg]). */
+    /** From the safe edges to the controls ([FsSpacing.lg]). */
     val edgeMargin: Dp = 16.dp,
-    /** At least this between the stick's zone and the buttons ([FsSpacing.xl]). */
+    /** Between groups ([FsSpacing.xl]). */
     val groupGap: Dp = 24.dp,
-    /** The stick's zone takes at most this share of the safe width and height, and these sizes. */
-    val stickZoneShare: Float = 0.42f,
-    val stickZoneHeightShare: Float = 0.6f,
-    val stickZoneMaxWidth: Dp = 340.dp,
-    val stickZoneMaxHeight: Dp = 300.dp,
-    /** The pause button's corner (top end), which the buttons stay below. */
+    /** The pause button's corner (top end), which the controls stay out of. */
     val pauseReserve: Dp = 64.dp,
-    /** Where the buttons don't fit, they shrink, but never below this. */
+    /** Where the controls don't fit, they shrink evenly, but never below this. */
     val minTarget: Dp = 48.dp,
     val ringWidth: Dp = 2.dp,
     val pressedScale: Float = 0.94f,

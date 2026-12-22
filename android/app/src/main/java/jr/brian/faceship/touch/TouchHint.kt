@@ -8,8 +8,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Text
@@ -23,6 +25,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
 import jr.brian.faceship.R
 import jr.brian.faceship.ui.theme.FsTheme
 
@@ -82,12 +85,21 @@ private val PreviewEdges = TouchEdges(left = 24f, right = 24f, bottom = 24f)
 
 @Composable
 private fun TouchControlsPreviewFrame(pressA: Boolean, hint: Boolean) {
-    val input = remember { TouchControlsInput(PreviewPad).also { if (pressA) it.press(TouchControl.A, 0L) } }
+    val input = remember { TouchControlsInput(PreviewPad).also { if (pressA) it.press(TouchControl.A, 0L); it.press(TouchControl.RT, 1L) } }
     val tokens = FsTheme.touchControls
     BoxWithConstraints(Modifier.fillMaxSize().background(FsTheme.colors.background)) {
-        val layout = touchControlsLayout(maxWidth.value, maxHeight.value, PreviewEdges, tokens)
-        TouchStickCluster(layout = layout, input = input, opacity = TouchOpacity.DEFAULT, modifier = Modifier.align(Alignment.BottomStart))
-        TouchButtonsCluster(layout = layout, input = input, opacity = TouchOpacity.DEFAULT, modifier = Modifier.align(Alignment.BottomEnd))
+        val layout = TouchFrame(maxWidth.value, maxHeight.value, PreviewEdges, tokens).layout()
+        layout.shown.forEach { (part, rect) ->
+            TouchPartControl(
+                part = part,
+                layout = layout,
+                input = input,
+                opacity = TouchOpacity.DEFAULT,
+                modifier = Modifier
+                    .absoluteOffset(x = rect.left.dp, y = rect.top.dp)
+                    .size(rect.width.dp, rect.height.dp),
+            )
+        }
         if (hint) {
             Box(Modifier.align(Alignment.TopCenter).padding(FsTheme.spacing.lg)) {
                 TouchHint(onDismiss = {})
