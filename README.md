@@ -1,5 +1,18 @@
 # FaceShip Android
 
+> **This app's own interface is sunset.** The Android port is now part of
+> [FaceShip](https://github.com/tangerineturtle1/FaceShip) itself: since FaceShip 1.1.4 its
+> [releases](https://github.com/tangerineturtle1/FaceShip/releases) include an Android app that uses
+> FaceShip's own launcher, laid out for phones and handhelds. Use that one. This fork's app (the
+> Kotlin and Compose front end described below, last release
+> [v0.3.1](https://github.com/BrianJr03/FaceShip-Android/releases/tag/v0.3.1)) gets no new features.
+> Its features (named loadouts, ordering mods by hand, GameBanana's filters, the second-screen
+> panel) are being brought to FaceShip's launcher as pull requests, for every system.
+>
+> The two apps install side by side, each with its own copy of the game and its own saves. FaceShip's
+> app needs a game bundle made by `sb4 android` from its own source; bundles from this fork's
+> `make-game-bundle.sh` are for this fork's app only.
+
 **An Android port of [FaceShip](https://github.com/tangerineturtle1/FaceShip)** for handhelds like the
 AYN Thor, with a mod front end built for dual screens. This fork keeps upstream's game and
 renderer and adds the Android build, Adreno GPU fixes, custom Vulkan drivers and a
