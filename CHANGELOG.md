@@ -4,6 +4,9 @@ All notable changes to FaceShip Android (the Android app in `android/`) are list
 
 ## [Unreleased]
 
+### Added
+- Cheat codes: a Cheats tab beside Discover. Import your own Gecko code file (Dolphin's game settings `.ini` or a `.txt` code list) and turn each code on or off. Codes that read and write the game's memory work, including pointer and condition codes. Codes that change the game's program (`C2`, and `04` writes into the program) are listed but can't be turned on yet. FaceShip comes with no codes. A game built before this version keeps working, but runs no codes until you build or import it again; the Cheats tab says so. A file made for another version of the game shows a warning.
+
 ## [0.3.1] - 2026-12-21
 
 ### Added

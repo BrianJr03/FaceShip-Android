@@ -22,6 +22,7 @@ mod mod_install;
 #[path = "../../../launcher/src/gamebanana.rs"]
 #[allow(dead_code)]
 mod gamebanana;
+mod cheats;
 mod disc;
 mod filelist;
 mod gb;
@@ -184,6 +185,39 @@ pub extern "system" fn Java_jr_brian_faceship_mods_FrontBridge_gbProgress<'a>(mu
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_jr_brian_faceship_mods_FrontBridge_gbCancel<'a>(_env: JNIEnv<'a>, _class: JClass<'a>, job_id: jlong) {
     let _ = catch_unwind(|| gb::cancel(job_id));
+}
+
+/// A cheat file's codes, as [`cheats::parse`] gives them. `main_dol` is the path of the game's
+/// `extracted/sys/main.dol`, or empty where it is not known.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_jr_brian_faceship_mods_FrontBridge_parseCheats<'a>(
+    mut env: JNIEnv<'a>,
+    _class: JClass<'a>,
+    text: JString<'a>,
+    main_dol: JString<'a>,
+) -> jstring {
+    call(&mut env, [&text, &main_dol], |[text, main_dol]| cheats::parse(&text, &main_dol))
+}
+
+/// A GCT file's bytes as one code named `name`, as [`cheats::parse_gct`] gives it. `main_dol`
+/// as for `parseCheats`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_jr_brian_faceship_mods_FrontBridge_parseGct<'a>(
+    mut env: JNIEnv<'a>,
+    _class: JClass<'a>,
+    bytes: JByteArray<'a>,
+    name: JString<'a>,
+    main_dol: JString<'a>,
+) -> jstring {
+    let read = if bytes.is_null() {
+        Err(error("an argument was null"))
+    } else {
+        env.convert_byte_array(&bytes).map_err(|e| error(format!("an argument could not be read: {e}")))
+    };
+    match read {
+        Ok(bytes) => call(&mut env, [&name, &main_dol], |[name, main_dol]| cheats::parse_gct(&bytes, &name, &main_dol)),
+        Err(e) => env.new_string(e.to_string()).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut()),
+    }
 }
 
 /// Theme piece `piece` (`logo`, `backdrop`, `star_pointer`, `star_icon`, `ship`) from the game

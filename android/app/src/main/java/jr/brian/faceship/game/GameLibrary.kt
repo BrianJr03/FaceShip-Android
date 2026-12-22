@@ -165,7 +165,7 @@ object GameLibrary {
         false
     }
 
-    private fun stamp(library: File): String =
+    internal fun stamp(library: File): String =
         listOf(library.absolutePath, library.length(), library.lastModified()).joinToString("\n")
 
     /** Up to the first [HEADER_BYTES] bytes; null if [file] isn't a readable file. */

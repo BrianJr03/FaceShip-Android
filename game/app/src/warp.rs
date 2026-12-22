@@ -191,6 +191,7 @@ pub fn hle_frame_loop(c: &mut Cpu) {
     crate::shadow_swap::frame_starts();
     orig_fn_804b6a70(c);
     crate::shadow_swap::frame_ends();
+    crate::cheats::run(c.mem);
     crate::presence::tell_renderer(c);
     crate::presence::sample(c);
     crate::full_dive::see_world_map(c);

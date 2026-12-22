@@ -26,7 +26,11 @@ fun deckKeyboardOpen(tab: DeckTab, naming: Boolean, typing: Boolean): Boolean =
     (tab == DeckTab.Loadout && naming) || (tab == DeckTab.Discover && typing)
 
 /**
- * Whether the deck shows its tab's panel. Stacked on Settings leaves it out: the showcase above
- * has the same settings list, so it is shown once.
+ * Whether the deck shows its tab's panel. Where the showcase is on the same screen, Cheats is
+ * shown there only (the deck keeps its tabs and buttons), and stacked Settings too.
  */
-fun deckPanelShown(form: DeckForm, tab: DeckTab): Boolean = !(form == DeckForm.Stacked && tab == DeckTab.Settings)
+fun deckPanelShown(form: DeckForm, tab: DeckTab): Boolean = when (tab) {
+    DeckTab.Cheats -> !form.oneScreen
+    DeckTab.Settings -> form != DeckForm.Stacked
+    DeckTab.Loadout, DeckTab.Discover -> true
+}

@@ -27,6 +27,7 @@ sb4-input = { path = "../../crates/input" }
 sb4-look = { path = "../../crates/look" }
 sb4-settings = { path = "../../crates/settings" }
 sb4-audio = { path = "../../crates/audio" }
+sb4-cheats = { path = "../../crates/cheats" }
 sb4-presence = { path = "../../crates/presence" }
 
 [target.'cfg(unix)'.dependencies]

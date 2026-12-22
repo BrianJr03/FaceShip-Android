@@ -37,6 +37,10 @@ sb4-formats = { path = "../../crates/formats" }
 # The player's disc image (WIA, RVZ, ISO, WBFS, CISO) extracted on the phone. Its LZMA and bzip2
 # are C (liblzma, libbzip2), built from the sources their crates carry with the NDK's clang.
 sb4-disc = { path = "../../crates/disc" }
+# Cheat files, read as the game reads them, and the game's main.dol, for the codes that write
+# into its program.
+sb4-cheats = { path = "../../crates/cheats" }
+sb4-dol = { path = "../../crates/dol" }
 
 [dev-dependencies]
 # The tests write their own small 7z archives.

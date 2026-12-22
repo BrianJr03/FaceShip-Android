@@ -28,6 +28,10 @@ import jr.brian.faceship.browse.BrowseStatus
 import jr.brian.faceship.browse.BrowseUiState
 import jr.brian.faceship.browse.DiscoverDeck
 import jr.brian.faceship.browse.ModDetailsUiState
+import jr.brian.faceship.cheats.CheatsIntent
+import jr.brian.faceship.cheats.CheatsList
+import jr.brian.faceship.cheats.CheatsUiState
+import jr.brian.faceship.cheats.CheatsViewModel
 import jr.brian.faceship.dual.TouchActionButton
 import jr.brian.faceship.home.ModItem
 import jr.brian.faceship.home.ModsIntent
@@ -56,7 +60,7 @@ import jr.brian.faceship.ui.theme.FsTheme
 
 private const val PLAY_WEIGHT = 1.4f
 
-/** The bottom screen's control deck wired to the shared [deck], [settings] and the home screen's [mods]. */
+/** The bottom screen's control deck wired to the shared [deck], [settings], [cheats] and the home screen's [mods]. */
 @Composable
 fun ControlDeckRoute(
     deck: DeckViewModel,
@@ -64,6 +68,7 @@ fun ControlDeckRoute(
     settings: SettingsViewModel,
     safeMode: SafeModeViewModel,
     loadouts: LoadoutsViewModel,
+    cheats: CheatsViewModel,
     discover: @Composable (Modifier) -> Unit,
     modifier: Modifier = Modifier,
     form: DeckForm = DeckForm.Screen,
@@ -73,6 +78,7 @@ fun ControlDeckRoute(
     val settingsState by settings.state.collectAsStateWithLifecycle()
     val safeModeState by safeMode.state.collectAsStateWithLifecycle()
     val loadoutsState by loadouts.state.collectAsStateWithLifecycle()
+    val cheatsState by cheats.state.collectAsStateWithLifecycle()
     LaunchedEffect(loadouts, mods) {
         loadouts.effects.collect { effect ->
             when (effect) {
@@ -92,6 +98,8 @@ fun ControlDeckRoute(
         suggestedOff = safeModeState.crash?.let { suspectMod(safeModeState.lastEnabledMod, modsState.mods) },
         loadouts = loadoutsState,
         onLoadoutsIntent = loadouts::onIntent,
+        cheats = cheatsState,
+        onCheatsIntent = cheats::onIntent,
         form = form,
         typing = deckState.typing,
     )
@@ -105,7 +113,8 @@ fun ControlDeckRoute(
  * controls also take gamepad focus: as the [DeckForm.Rail] it is narrower and has no Import and
  * Play row (the showcase beside it has Play), so panels take the full height and Import sits on
  * the Loadout picker's row; [DeckForm.Stacked] under the showcase keeps the row in the thumb zone
- * and, on Settings, leaves the panel to the showcase. The system bars are hidden, so the row sits
+ * and, on Settings, leaves the panel to the showcase. On one screen Cheats is the showcase's only
+ * ([deckPanelShown]); the rail then keeps just its tabs. The system bars are hidden, so the row sits
  * a small margin from the bottom edge and the panels get the height: a tap there still reaches
  * it, only a swipe up from the edge brings the bars back.
  */
@@ -122,12 +131,14 @@ fun ControlDeck(
     suggestedOff: String? = null,
     loadouts: LoadoutsUiState = LoadoutsUiState(),
     onLoadoutsIntent: (LoadoutsIntent) -> Unit = {},
+    cheats: CheatsUiState = CheatsUiState(),
+    onCheatsIntent: (CheatsIntent) -> Unit = {},
     form: DeckForm = DeckForm.Screen,
     typing: Boolean = false,
 ) {
     val keyboardOpen = deckKeyboardOpen(tab = tab, naming = loadouts.naming, typing = typing)
     val panel = deckPanelShown(form, tab)
-    val size = if (panel) Modifier.fillMaxSize() else Modifier.fillMaxWidth()
+    val size = if (panel || form == DeckForm.Rail) Modifier.fillMaxSize() else Modifier.fillMaxWidth()
     NebulaBackground(modifier = modifier.then(size)) {
         Column(
             modifier = Modifier
@@ -153,6 +164,8 @@ fun ControlDeck(
                     suggestedOff = suggestedOff,
                     loadouts = loadouts,
                     onLoadoutsIntent = onLoadoutsIntent,
+                    cheats = cheats,
+                    onCheatsIntent = onCheatsIntent,
                     form = form,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
@@ -197,6 +210,8 @@ private fun DeckPanel(
     suggestedOff: String?,
     loadouts: LoadoutsUiState,
     onLoadoutsIntent: (LoadoutsIntent) -> Unit,
+    cheats: CheatsUiState,
+    onCheatsIntent: (CheatsIntent) -> Unit,
     form: DeckForm,
     modifier: Modifier = Modifier,
 ) {
@@ -212,6 +227,12 @@ private fun DeckPanel(
             modifier = modifier.fillMaxHeight(),
         )
         DeckTab.Discover -> discover(modifier)
+        DeckTab.Cheats -> CheatsList(
+            state = cheats,
+            onIntent = onCheatsIntent,
+            contentPadding = PaddingValues(vertical = focusEdgeRoom()),
+            modifier = modifier,
+        )
         DeckTab.Settings -> SettingsList(
             state = settings,
             onIntent = onSettingsIntent,

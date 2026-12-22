@@ -7,6 +7,7 @@ extern crate sb4_runtime;
 
 #[cfg(sb4_android_lib)]
 mod android;
+mod cheats;
 mod ctl;
 mod hooks;
 mod full_dive;
@@ -1725,6 +1726,7 @@ fn main() -> ExitCode {
     boot::setup(mem, &image);
     // What the mods write into memory before the game starts, as Riivolution does then.
     let mod_memory = write_mod_memory(mem);
+    cheats::load(&dol, &id);
 
     install_functions(&sb4_code::FUNCTIONS);
     // Code the mods changed or added runs from memory (only when a mod wrote any: without one,

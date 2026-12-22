@@ -3,6 +3,7 @@
     <!-- The bottom screen's control deck and the top screen's showcase that follows its tab. -->
     <string name="deck_tab_loadout">Loadout</string>
     <string name="deck_tab_discover">Discover</string>
+    <string name="deck_tab_cheats">Cheats</string>
     <string name="deck_tab_settings">Settings</string>
     <string name="deck_hint_previous">L1</string>
     <string name="deck_hint_next">R1</string>

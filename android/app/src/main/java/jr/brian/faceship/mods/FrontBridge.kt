@@ -69,4 +69,20 @@ internal object FrontBridge {
     /** Stops the job; also before it starts. */
     @JvmStatic
     external fun gbCancel(jobId: Long)
+
+    /**
+     * A Dolphin game settings file (`[Gecko]`) or a Gecko code list, parsed:
+     * `{"gameId": "..." | null, "codes": [{"name", "notes", "lines", "enabled", "unsupported"}]}`.
+     * With the game's [mainDol] (empty when there is none), a code that writes into the game's
+     * program is `"unsupported": "program"`.
+     */
+    @JvmStatic
+    external fun parseCheats(text: String, mainDol: String): String?
+
+    /**
+     * A GCT file ([bytes], starting `00D0C0DE00D0C0DE`) as one code named [name], in the same
+     * answer as [parseCheats] with `gameId` null, or `{"error": "not a GCT file"}`.
+     */
+    @JvmStatic
+    external fun parseGct(bytes: ByteArray, name: String, mainDol: String): String?
 }

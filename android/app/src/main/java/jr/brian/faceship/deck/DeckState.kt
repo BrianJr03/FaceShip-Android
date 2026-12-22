@@ -9,6 +9,7 @@ import jr.brian.faceship.R
 enum class DeckTab(@param:StringRes val labelRes: Int) {
     Loadout(R.string.deck_tab_loadout),
     Discover(R.string.deck_tab_discover),
+    Cheats(R.string.deck_tab_cheats),
     Settings(R.string.deck_tab_settings),
 }
 

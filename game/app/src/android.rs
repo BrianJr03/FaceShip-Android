@@ -29,6 +29,11 @@ macro_rules! faceship_lib_contract {
 #[unsafe(export_name = concat!("faceship_contract_v", faceship_lib_contract!()))]
 pub static FACESHIP_LIB_CONTRACT: u32 = faceship_lib_contract!();
 
+/// The app shows cheats as working only with a library that exports this (cheats came after
+/// contract 1, and an older library only ignores `SB4_CHEATS`, so no new contract).
+#[unsafe(export_name = "faceship_feature_cheats")]
+pub static FACESHIP_FEATURE_CHEATS: u32 = 1;
+
 /// # Safety
 /// `argv` holds `argc` C strings, as SDL passes them.
 #[unsafe(no_mangle)]

@@ -16,11 +16,13 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
+import jr.brian.faceship.cheats.CheatFiles;
 import jr.brian.faceship.drivers.DriverLaunch;
 import jr.brian.faceship.drivers.LaunchDriver;
 import jr.brian.faceship.game.FileOwnership;
 import jr.brian.faceship.game.GameLibrary;
 import jr.brian.faceship.game.GameLibraryStatus;
+import jr.brian.faceship.game.LibraryFeatures;
 import jr.brian.faceship.ingame.InGameScreenController;
 import jr.brian.faceship.ingame.SystemBackKey;
 import jr.brian.faceship.settings.ScreenSetting;
@@ -293,12 +295,31 @@ public class GameActivity extends SDLActivity {
         args.addAll(driverArguments());
         if (getIntent() != null && getIntent().getBooleanExtra(EXTRA_NO_MODS, false)) {
             args.add(NO_MODS_FLAG);
+        } else {
+            args.addAll(cheatArguments(home));
         }
         String extra = getIntent() == null ? null : getIntent().getStringExtra(EXTRA_ARGS);
         if (extra != null && !extra.isBlank()) {
             args.addAll(Arrays.asList(extra.trim().split("\\s+")));
         }
         return args.toArray(new String[0]);
+    }
+
+    /**
+     * The installed game's codes that are on, written by the Cheats tab. Left out of a no-mods
+     * start, which is the way back after a crash, and for a library built before cheats.
+     */
+    private List<String> cheatArguments(File home) {
+        File codes = CheatFiles.launchFile(home);
+        if (codes == null || gameLibrary == null) {
+            return new ArrayList<>();
+        }
+        if (!LibraryFeatures.runsCheats(this, gameLibrary)) {
+            Log.i(TAG, "cheat codes left out: the game library was built before cheats");
+            return new ArrayList<>();
+        }
+        Log.i(TAG, "cheat codes from " + codes.getName());
+        return Arrays.asList(ENV_FLAG, "SB4_CHEATS=" + codes.getAbsolutePath());
     }
 
     /**

@@ -20,8 +20,10 @@ class DeckStateTest {
     @Test
     fun nextStepsAndWrapsToTheFirst() {
         val discover = DeckUiState().reduce(DeckIntent.Next)
-        val settings = discover.reduce(DeckIntent.Next)
+        val cheats = discover.reduce(DeckIntent.Next)
+        val settings = cheats.reduce(DeckIntent.Next)
         assertEquals(DeckTab.Discover, discover.tab)
+        assertEquals(DeckTab.Cheats, cheats.tab)
         assertEquals(DeckTab.Settings, settings.tab)
         assertEquals(DeckTab.Loadout, settings.reduce(DeckIntent.Next).tab)
     }
@@ -30,7 +32,7 @@ class DeckStateTest {
     fun previousWrapsToTheLast() {
         val settings = DeckUiState().reduce(DeckIntent.Previous)
         assertEquals(DeckTab.Settings, settings.tab)
-        assertEquals(DeckTab.Discover, settings.reduce(DeckIntent.Previous).tab)
+        assertEquals(DeckTab.Cheats, settings.reduce(DeckIntent.Previous).tab)
     }
 
     @Test

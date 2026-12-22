@@ -7,7 +7,9 @@
      leave out everything else:
      safe_mode crash detection, other files, databases and the game's data on external storage. Art drawn
      from the game files (theme-art) lives in noBackupFilesDir, which no backup takes, and must
-     never be included here. Vulkan drivers (drivers, driver-state) live there too and are never
+     never be included here. Imported cheat codes (cheats/ in files) are left out like the
+     mods they sit beside: the player brings both, and the game's copy (sb4-recomp/cheats on
+     external storage) is never backed up. Vulkan drivers (drivers, driver-state) live there too and are never
      backed up; a restored active driver that isn't in the store reads as the system's.
      The Starship shortcut's icon is drawn in memory from that art and
      never written by the app, and whether it is pinned is read from the system, not saved.

@@ -6,6 +6,7 @@ Fork of tangerineturtle1/FaceShip (GPL-3.0-or-later): a Rust static recompilatio
 
 - Nothing from the game in the repo or in an APK that leaves this machine: no extracted files, generated code (`game/code`), HD pack, saves, icon drawn from the game, or texture dumps. Players build from their own disc.
 - Android changes stay behind `cfg(target_os = "android")`, `cfg(sb4_android_lib)` or a GPU check, so Windows, Linux and macOS behave exactly as before (upstream: Windows must not get slower or less stable).
+- Exception: cheat codes (`crates/cheats`, `game/app/src/cheats.rs`) are shared code on purpose, so they can go upstream. They do nothing unless `SB4_CHEATS` is set, and cost one check per frame otherwise.
 - Third-party binaries are pinned by hash; prefer building from source (Turnip: `android/build-turnip.sh`).
 
 ## Layout
@@ -18,6 +19,11 @@ Fork of tangerineturtle1/FaceShip (GPL-3.0-or-later): a Rust static recompilatio
 - `android/front/src/theme_art.rs` (paths from `crates/look/src/assets.rs`) and the app's `themeart/`: the Galaxy theme's pictures, read from `extracted/` at run time and cached only in the app's `noBackupFilesDir/theme-art/v1`.
 - `android/front/src/disc.rs` (upstream's `crates/disc`) and the app's `disc/`: the setup checklist's Extract from a disc image. The image is passed as a detached file descriptor (never copied); files go to `files/.extracting`, renamed to `extracted/` only when whole. ISO/WBFS/CISO need the player's own key file; no key is ever in the repo or tests.
 - On the device: `Android/data/jr.brian.faceship/files/` holds `extracted/`, `nand/`, `hd/pack`, `driver/` (AdrenoTools package), `sb4-recomp/` (settings, mods, crashes) and `game.log`.
+
+## UI
+
+- No duplicate UI: anything the player can see shows once. Where the showcase and the deck panel are both on screen (the deck beside the showcase on one screen, as on the Thor with the launcher on its bottom screen, or the rail), a tab's content (header, list, empty state, its own buttons) lives in one of them; the other shows only what's unique to it (the tabs, Play) or nothing for that tab. Don't copy how an older tab does it without checking that tab on screen too.
+- Check every layout before calling UI work done: both of the Thor's screens with FaceShip on each, the deck beside the showcase, the rail, stacked, and a single-screen phone. Screenshot each Thor screen: `adb -s 114202 shell dumpsys SurfaceFlinger --display-id` for the ids, then `adb -s 114202 shell screencap -d <id> -p > top.png`.
 
 ## Squad
 

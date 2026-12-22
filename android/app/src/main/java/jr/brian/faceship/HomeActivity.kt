@@ -30,6 +30,10 @@ import jr.brian.faceship.browse.BrowseViewModel
 import jr.brian.faceship.browse.DiscoverDeckRoute
 import jr.brian.faceship.browse.GbImages
 import jr.brian.faceship.browse.ModDetailsViewModel
+import jr.brian.faceship.cheats.CheatsEffects
+import jr.brian.faceship.cheats.CheatsIntent
+import jr.brian.faceship.cheats.CheatsShowcase
+import jr.brian.faceship.cheats.CheatsViewModel
 import jr.brian.faceship.deck.ControlDeckRoute
 import jr.brian.faceship.deck.DeckForm
 import jr.brian.faceship.deck.DeckIntent
@@ -87,6 +91,7 @@ import jr.brian.faceship.ui.system.LocalAvoidCutout
 import jr.brian.faceship.ui.system.anyDisplayHasCutout
 import jr.brian.faceship.ui.system.keepSystemBarsHidden
 import jr.brian.faceship.ui.theme.FsTheme
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
@@ -110,6 +115,7 @@ class HomeActivity : ComponentActivity() {
     private val disc: DiscExtractViewModel by viewModels()
     private val bundle: GameBundleViewModel by viewModels()
     private val driverPrompt: DriverPromptViewModel by viewModels()
+    private val cheats: CheatsViewModel by viewModels()
 
     // Only made once Discover first shows: Browse loads GameBanana's list as it starts.
     private val browse: BrowseViewModel by viewModels()
@@ -196,9 +202,16 @@ class HomeActivity : ComponentActivity() {
     private fun onBundleChanged(imported: BundleImported?) {
         mods.onIntent(ModsIntent.Refresh)
         library.onIntent(GameLibraryIntent.Check)
+        cheats.onIntent(CheatsIntent.GameChanged)
         if (imported != null) {
             mods.onIntent(ModsIntent.GameImported(imported.files, imported.bytes, imported.hdPack))
         }
+    }
+
+    /** A new game library or extracted game files: the checklist and the Cheats tab read them again. */
+    private fun onGameChanged() {
+        mods.onIntent(ModsIntent.Refresh)
+        cheats.onIntent(CheatsIntent.GameChanged)
     }
 
     /** GameActivity found no usable game library and sent the player back here to set it up. */
@@ -345,9 +358,17 @@ class HomeActivity : ComponentActivity() {
             refreshKey = deckState.tab,
         )
         DriverPromptEffects(viewModel = driverPrompt, onStartGame = ::startGame)
-        GameLibraryEffects(library = library, onChanged = { mods.onIntent(ModsIntent.Refresh) })
-        DiscExtractEffects(disc = disc, onExtracted = { mods.onIntent(ModsIntent.Refresh) })
+        GameLibraryEffects(library = library, onChanged = ::onGameChanged)
+        DiscExtractEffects(disc = disc, onExtracted = ::onGameChanged)
         GameBundleEffects(bundle = bundle, onChanged = ::onBundleChanged)
+        CheatsEffects(effects = cheats.effects, onIntent = cheats::onIntent)
+        // Game files copied over land through the checklist's watch, seen here as the setup changing.
+        LaunchedEffect(mods, cheats) {
+            mods.state
+                .map { it.setup.gameFiles.present to it.setup.library }
+                .distinctUntilChanged()
+                .collect { cheats.onIntent(CheatsIntent.GameChanged) }
+        }
         if (deckShowing) {
             TabShowcase(tab = deckState.tab, onBackToLoadout = toLoadout)
         } else {
@@ -373,6 +394,7 @@ class HomeActivity : ComponentActivity() {
             settings = settings,
             safeMode = safeMode,
             loadouts = loadouts,
+            cheats = cheats,
             discover = { modifier ->
                 DiscoverDeckRoute(
                     browse = browse,
@@ -415,6 +437,10 @@ class HomeActivity : ComponentActivity() {
                     onModsIntent = mods::onIntent,
                     setupNeeded = modsState.setupNeeded,
                 )
+            },
+            cheats = {
+                val cheatsState by cheats.state.collectAsStateWithLifecycle()
+                CheatsShowcase(state = cheatsState, onIntent = cheats::onIntent)
             },
             settings = {
                 val settingsState by settings.state.collectAsStateWithLifecycle()

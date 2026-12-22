@@ -39,8 +39,11 @@ class SingleScreenModeTest {
     }
 
     @Test
-    fun `stacked leaves the settings panel to the showcase and nothing else`() {
+    fun `cheats is the showcase's only on one screen, and stacked settings too`() {
         assertFalse(deckPanelShown(DeckForm.Stacked, DeckTab.Settings))
+        assertFalse(deckPanelShown(DeckForm.Stacked, DeckTab.Cheats))
+        assertFalse("the showcase beside the rail has Cheats", deckPanelShown(DeckForm.Rail, DeckTab.Cheats))
+        assertTrue(deckPanelShown(DeckForm.Screen, DeckTab.Cheats))
         assertTrue(deckPanelShown(DeckForm.Stacked, DeckTab.Loadout))
         assertTrue(deckPanelShown(DeckForm.Stacked, DeckTab.Discover))
         assertTrue(deckPanelShown(DeckForm.Rail, DeckTab.Settings))

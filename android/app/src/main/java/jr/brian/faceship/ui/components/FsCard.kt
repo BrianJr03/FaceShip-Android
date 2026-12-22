@@ -138,14 +138,18 @@ fun FsSwitchRow(
     }
 }
 
-/** The app's switch look, display only: the row or control around it handles the toggle. */
+/**
+ * The app's switch look, display only: the row or control around it handles the toggle. Not
+ * [enabled]: dimmed, for a row that can't be turned on.
+ */
 @Composable
-fun FsSwitch(checked: Boolean, modifier: Modifier = Modifier) {
+fun FsSwitch(checked: Boolean, modifier: Modifier = Modifier, enabled: Boolean = true) {
     val colors = FsTheme.colors
     Switch(
         checked = checked,
         onCheckedChange = null,
         modifier = modifier,
+        enabled = enabled,
         colors = SwitchDefaults.colors(
             checkedTrackColor = colors.accentFill,
             checkedThumbColor = colors.onAccent,
@@ -153,6 +157,9 @@ fun FsSwitch(checked: Boolean, modifier: Modifier = Modifier) {
             uncheckedTrackColor = colors.glassHigh,
             uncheckedThumbColor = colors.textTertiary,
             uncheckedBorderColor = colors.glassBorder,
+            disabledUncheckedTrackColor = colors.glass,
+            disabledUncheckedThumbColor = colors.glassBorder,
+            disabledUncheckedBorderColor = colors.glassBorder,
         ),
     )
 }

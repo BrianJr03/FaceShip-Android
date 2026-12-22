@@ -4,6 +4,8 @@ import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
+import jr.brian.faceship.cheats.CheatRepository
+import jr.brian.faceship.cheats.DeviceCheatRepository
 import jr.brian.faceship.disc.DeviceDiscRepository
 import jr.brian.faceship.drivers.DeviceDriverStoreRepository
 import jr.brian.faceship.drivers.DeviceGameExitSource
@@ -68,4 +70,7 @@ abstract class DataModule {
 
     @Binds
     abstract fun gpuProbe(impl: EglGpuProbe): GpuProbe
+
+    @Binds
+    abstract fun cheatRepository(impl: DeviceCheatRepository): CheatRepository
 }

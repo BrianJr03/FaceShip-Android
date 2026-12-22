@@ -56,6 +56,7 @@ fun TopShowcase(
     onBackToLoadout: () -> Unit,
     loadout: @Composable () -> Unit,
     discover: @Composable () -> Unit,
+    cheats: @Composable () -> Unit,
     settings: @Composable () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -65,6 +66,7 @@ fun TopShowcase(
             when (tab) {
                 DeckTab.Loadout -> loadout()
                 DeckTab.Discover -> discover()
+                DeckTab.Cheats -> cheats()
                 DeckTab.Settings -> settings()
             }
         }

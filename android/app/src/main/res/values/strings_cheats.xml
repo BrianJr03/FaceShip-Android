@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The Cheats tab, on the top screen and the deck: Gecko codes the player imports from their own file. -->
+    <string name="cheats_title">Cheats</string>
+    <!-- %1$s is the installed game's ID, such as SB4E01. -->
+    <string name="cheats_game_id">Codes for %1$s</string>
+    <string name="cheats_import">Import codes</string>
+    <string name="cheats_importing">Importing…</string>
+    <string name="cheats_remove">Remove</string>
+    <string name="cheats_confirm_remove">Press again to remove</string>
+    <string name="cheats_remove_all">Remove all</string>
+    <string name="cheats_confirm_remove_all">Press again to remove all</string>
+    <plurals name="cheats_on_count">
+        <item quantity="one">%1$d code on. It runs from the next Play.</item>
+        <item quantity="other">%1$d codes on. They run from the next Play.</item>
+    </plurals>
+    <string name="cheats_none_on">No codes on. Turn one on to use it from the next Play.</string>
+    <string name="cheats_no_game_title">No game to add codes to</string>
+    <string name="cheats_no_game_message">Set up the game on the Loadout tab first. Codes are kept for the game that is installed.</string>
+    <string name="cheats_empty_title">No cheat codes yet</string>
+    <!-- %1$s is the installed game's ID. -->
+    <string name="cheats_empty_message">FaceShip comes with no codes. Bring your own Gecko code file for %1$s (a .txt code list, a Dolphin game settings .ini or a .gct file) and import it here. Codes start off.</string>
+    <string name="cheats_unsupported_type">Code type %1$s isn\'t supported yet</string>
+    <string name="cheats_unsupported_fill">Has values to fill in</string>
+    <string name="cheats_unsupported_truncated">Incomplete code</string>
+    <string name="cheats_unsupported_program">Changes the game\'s program, not supported yet</string>
+    <string name="cheats_unsupported_other">This code can\'t run yet</string>
+    <string name="cheats_library_outdated">Your game was built before cheats existed. Build or import your game again to use cheats.</string>
+    <!-- The name of a GCT file's one code when the picked file has no name. -->
+    <string name="cheats_gct_default_name">Codes from a GCT file</string>
+    <string name="cheats_gct_note">All of the GCT file\'s codes, as one. Import the .txt list to turn codes on one by one.</string>
+    <string name="cheats_dismiss">Dismiss</string>
+    <plurals name="cheats_imported">
+        <item quantity="one">Imported %1$d code. Turn it on to use it.</item>
+        <item quantity="other">Imported %1$d codes. Turn on the ones you want.</item>
+    </plurals>
+    <!-- %1$s is the game ID the file names, %2$s the installed game's. -->
+    <string name="cheats_other_game">These codes are for %1$s and your game is %2$s. They may not work, and may make the game misbehave.</string>
+    <string name="cheats_import_empty">No codes found in that file. Pick a Gecko code list (.txt), a Dolphin game settings file (.ini) with a [Gecko] section, or a .gct file.</string>
+    <string name="cheats_import_failed">Couldn\'t import the codes</string>
+    <string name="cheats_save_failed">Couldn\'t save the change</string>
+    <string name="cheats_load_failed">Couldn\'t read the codes</string>
+    <!-- Previews only. -->
+    <string name="preview_cheat_name">Infinite lives</string>
+    <string name="preview_cheat_note">Keeps lives at 99</string>
+    <string name="preview_cheat_name_2">Moon jump [Hold B]</string>
+    <string name="preview_cheat_name_3">Custom star count</string>
+    <string name="preview_cheat_name_4">Speed modifier</string>
+    <string name="preview_cheat_name_5">Always spin</string>
+    <string name="preview_cheat_name_gct">My Gecko codes</string>
+</resources>
