@@ -57,6 +57,9 @@ data class FsFocus(
     val minTarget: Dp = 48.dp,
     /** Minimum height of a compact bottom-screen touch button (the deck's Import and Play). */
     val touchActionHeight: Dp = 64.dp,
+    /** A slider row's track and thumb (FsSliderRow). */
+    val sliderTrack: Dp = 6.dp,
+    val sliderThumb: Dp = 20.dp,
     /** Warm [FsColors.focusGlow] behind the focused control: blur radius, spread and peak alpha. */
     val glowRadius: Dp = 18.dp,
     val glowSpread: Dp = 2.dp,
@@ -125,4 +128,44 @@ data class FsSky(
     val starBitReach: Dp = 140.dp,
     /** A Star Pointer marks the gamepad focus beside the ring (Galaxy). */
     val focusPip: Boolean = false,
+)
+
+/**
+ * The on-screen touch controls over the game: a floating stick at the bottom start and the
+ * buttons at the bottom end. Phone sizes, with a bigger stick where the shorter side reaches
+ * [largeScreenMin] (an unfolded foldable, a tablet). Opacities are over the game's picture.
+ */
+@Immutable
+data class FsTouchControls(
+    val stickBase: Dp = 128.dp,
+    val stickKnob: Dp = 56.dp,
+    val stickBaseLarge: Dp = 144.dp,
+    val stickKnobLarge: Dp = 64.dp,
+    val largeScreenMin: Dp = 600.dp,
+    /** A, the focal button. */
+    val primaryButton: Dp = 76.dp,
+    val button: Dp = 64.dp,
+    /** Z and C, the Nunchuk's shoulder buttons. */
+    val pillWidth: Dp = 80.dp,
+    val pillHeight: Dp = 56.dp,
+    /** Between controls in a cluster ([FsSpacing.md]). */
+    val gap: Dp = 12.dp,
+    /** From the safe edges to the clusters ([FsSpacing.lg]). */
+    val edgeMargin: Dp = 16.dp,
+    /** At least this between the stick's zone and the buttons ([FsSpacing.xl]). */
+    val groupGap: Dp = 24.dp,
+    /** The stick's zone takes at most this share of the safe width and height, and these sizes. */
+    val stickZoneShare: Float = 0.42f,
+    val stickZoneHeightShare: Float = 0.6f,
+    val stickZoneMaxWidth: Dp = 340.dp,
+    val stickZoneMaxHeight: Dp = 300.dp,
+    /** The pause button's corner (top end), which the buttons stay below. */
+    val pauseReserve: Dp = 64.dp,
+    /** Where the buttons don't fit, they shrink, but never below this. */
+    val minTarget: Dp = 48.dp,
+    val ringWidth: Dp = 2.dp,
+    val pressedScale: Float = 0.94f,
+    /** How far a press lifts a control's opacity (the player's setting at rest) toward fully opaque. */
+    val pressedLift: Float = 0.6f,
+    val hintMaxWidth: Dp = 420.dp,
 )

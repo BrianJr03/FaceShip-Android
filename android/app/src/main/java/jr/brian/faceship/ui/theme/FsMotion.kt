@@ -5,6 +5,7 @@ import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.InfiniteRepeatableSpec
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -47,7 +48,7 @@ data class FsMotion(
     fun burst(): AnimationSpec<Float> = spec(durationBurst, emphasized)
 
     /** Opacity only, so it runs under reduced motion too: the calm stand-in for movement. */
-    fun <T> fade(): AnimationSpec<T> = tween(durationMillis = durationLong, easing = standard)
+    fun <T> fade(): FiniteAnimationSpec<T> = tween(durationMillis = durationLong, easing = standard)
 
     /** False under reduced motion: callers then skip the ambient animation entirely (no frames). */
     val ambientEnabled: Boolean get() = !reduced

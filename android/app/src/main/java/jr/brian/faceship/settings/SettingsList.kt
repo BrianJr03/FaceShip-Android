@@ -83,6 +83,7 @@ fun SettingsList(
             )
         }
         InGameSection(state = state, onIntent = onIntent)
+        TouchControlsSection(state = state, onIntent = onIntent)
         state.files?.let { files ->
             state.drivers?.let { drivers -> DriverSection(files = files, drivers = drivers, driverImport = state.driverImport, onIntent = onIntent) }
             HdPackSection(pack = files.hdPack, onIntent = onIntent)

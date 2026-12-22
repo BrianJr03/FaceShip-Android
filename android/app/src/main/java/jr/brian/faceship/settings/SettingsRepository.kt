@@ -3,6 +3,8 @@ package jr.brian.faceship.settings
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
 import jr.brian.faceship.R
+import jr.brian.faceship.touch.TouchControlsMode
+import jr.brian.faceship.touch.TouchOpacity
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -63,6 +65,9 @@ data class AppSettings(
     val avoidCutout: Boolean = true,
     /** One screen: the pause button over the game. Back opens pause either way. */
     val showPauseButton: Boolean = true,
+    /** On-screen controls over the game; the game reads both as it starts. */
+    val touchControls: TouchControlsMode = TouchControlsMode.Auto,
+    val touchOpacity: Float = TouchOpacity.DEFAULT,
 )
 
 interface SettingsRepository {
@@ -101,4 +106,9 @@ interface SettingsRepository {
     suspend fun setAvoidCutout(on: Boolean): Result<Unit>
 
     suspend fun setShowPauseButton(show: Boolean): Result<Unit>
+
+    suspend fun setTouchControls(mode: TouchControlsMode): Result<Unit>
+
+    /** Saves [opacity] kept in range and on a step ([TouchOpacity.clamp]). */
+    suspend fun setTouchOpacity(opacity: Float): Result<Unit>
 }

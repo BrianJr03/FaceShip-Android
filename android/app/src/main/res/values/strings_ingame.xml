@@ -28,4 +28,12 @@
     <string name="ingame_problem_controls">Controls act up</string>
     <string name="ingame_problem_mod">A mod isn\'t working</string>
     <string name="ingame_problem_other">Something else</string>
+    <string name="touch_hint">Left: move. Tap the picture to aim and shoot. Back pauses.</string>
+    <string name="touch_hint_dismiss">Got it</string>
+    <string name="touch_button_a" translatable="false">A</string>
+    <string name="touch_button_b" translatable="false">B</string>
+    <string name="touch_button_z" translatable="false">Z</string>
+    <string name="touch_button_c" translatable="false">C</string>
+    <string name="touch_button_plus" translatable="false">+</string>
+    <string name="touch_button_spin">Spin</string>
 </resources>

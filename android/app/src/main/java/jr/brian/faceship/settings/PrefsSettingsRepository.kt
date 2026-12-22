@@ -6,6 +6,8 @@ import androidx.core.content.edit
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
+import jr.brian.faceship.touch.TouchControlsMode
+import jr.brian.faceship.touch.TouchOpacity
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
@@ -141,6 +143,23 @@ class PrefsSettingsRepository internal constructor(
         }
     }
 
+    override suspend fun setTouchControls(mode: TouchControlsMode): Result<Unit> = withContext(io) {
+        runCatching {
+            val store = prefs.value
+            store.edit(commit = true) { putString(KEY_TOUCH_CONTROLS, mode.key) }
+            check(store.read().touchControls == mode) { "settings not saved" }
+        }
+    }
+
+    override suspend fun setTouchOpacity(opacity: Float): Result<Unit> = withContext(io) {
+        runCatching {
+            val saved = TouchOpacity.clamp(opacity)
+            val store = prefs.value
+            store.edit(commit = true) { putFloat(KEY_TOUCH_OPACITY, saved) }
+            check(store.read().touchOpacity == saved) { "settings not saved" }
+        }
+    }
+
     private fun SharedPreferences.read(): AppSettings {
         val defaults = AppSettings()
         return AppSettings(
@@ -156,6 +175,8 @@ class PrefsSettingsRepository internal constructor(
             galaxyBannerDismissed = getBoolean(KEY_GALAXY_BANNER_DISMISSED, defaults.galaxyBannerDismissed),
             avoidCutout = getBoolean(KEY_AVOID_CUTOUT, defaults.avoidCutout),
             showPauseButton = getBoolean(KEY_SHOW_PAUSE_BUTTON, defaults.showPauseButton),
+            touchControls = TouchControlsMode.fromKey(getString(KEY_TOUCH_CONTROLS, null)),
+            touchOpacity = TouchOpacity.clamp(getFloat(KEY_TOUCH_OPACITY, defaults.touchOpacity)),
         )
     }
 
@@ -167,7 +188,8 @@ class PrefsSettingsRepository internal constructor(
     internal companion object {
         /**
          * Also read by the `:game` process through [GameDriverSetting], [ScreenSetting] (second
-         * screen, camera cutout, pause button) and [ThemeSetting] (theme, game art and Star Pointer).
+         * screen, camera cutout, pause button), [ThemeSetting] (theme, game art and Star Pointer) and
+         * TouchControlsSetting (touch controls and their opacity).
          */
         const val PREFS = "settings"
         /** Before the driver store: `system` or `package`. Read only, by the migration. */
@@ -185,5 +207,7 @@ class PrefsSettingsRepository internal constructor(
         const val KEY_DISCOVER_RIIVOLUTION_ONLY = "discover_riivolution_only"
         const val KEY_AVOID_CUTOUT = "avoid_cutout"
         const val KEY_SHOW_PAUSE_BUTTON = "show_pause_button"
+        const val KEY_TOUCH_CONTROLS = "touch_controls"
+        const val KEY_TOUCH_OPACITY = "touch_opacity"
     }
 }

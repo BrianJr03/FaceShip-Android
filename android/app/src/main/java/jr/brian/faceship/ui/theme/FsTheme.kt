@@ -25,6 +25,7 @@ val LocalFsElevation = staticCompositionLocalOf { FsElevation() }
 val LocalFsFocus = staticCompositionLocalOf { FsFocus() }
 val LocalFsMotion = staticCompositionLocalOf { FsMotion(reduced = false) }
 val LocalFsSky = staticCompositionLocalOf { FsSky() }
+val LocalFsTouchControls = staticCompositionLocalOf { FsTouchControls() }
 
 /**
  * The Galaxy theme's pictures from the player's game files; null in every other theme, while the
@@ -87,6 +88,8 @@ object FsTheme {
         @Composable @ReadOnlyComposable get() = LocalFsMotion.current
     val sky: FsSky
         @Composable @ReadOnlyComposable get() = LocalFsSky.current
+    val touchControls: FsTouchControls
+        @Composable @ReadOnlyComposable get() = LocalFsTouchControls.current
     val themeArt: ThemeArt?
         @Composable @ReadOnlyComposable get() = LocalFsThemeArt.current
 }

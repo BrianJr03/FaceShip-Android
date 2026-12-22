@@ -158,4 +158,16 @@
     <string name="licenses_loading">Loading licenses</string>
     <string name="licenses_failed">Couldn\'t read the licenses</string>
     <string name="licenses_text_failed">Couldn\'t read this license</string>
+    <string name="settings_section_touch">Touch controls</string>
+    <string name="settings_touch_title">Show touch controls</string>
+    <string name="settings_touch_note">A stick, the game\'s buttons and Spin over the game, for playing without a gamepad. The game reads these as it starts.</string>
+    <string name="settings_touch_auto">Auto</string>
+    <string name="settings_touch_auto_description">Shown when no gamepad is connected. A gamepad press hides them; touch the screen to bring them back.</string>
+    <string name="settings_touch_on">On</string>
+    <string name="settings_touch_on_description">Shown even after a gamepad press. Not used when a gamepad is connected as the game starts.</string>
+    <string name="settings_touch_off">Off</string>
+    <string name="settings_touch_off_description">Never shown.</string>
+    <string name="settings_touch_opacity_title">Opacity</string>
+    <string name="settings_touch_opacity_description">How solid the controls look while you aren\'t pressing them.</string>
+    <string name="settings_touch_opacity_value">%1$d%%</string>
 </resources>

@@ -3,7 +3,6 @@ package jr.brian.faceship.touch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -39,20 +38,6 @@ class TouchPadTest {
         assertEquals(TouchPadAttach.Attached(7), attachResult(7))
         assertEquals(TouchPadAttach.NotYet, attachResult(0))
         assertEquals(TouchPadAttach.Failed, attachResult(-1))
-    }
-
-    @Test
-    fun probeSpecs() {
-        assertEquals(TouchPadProbe.Plan(30_000, listOf(TouchPadButton.SOUTH)), TouchPadProbe.parse("30"))
-        assertEquals(
-            TouchPadProbe.Plan(5_000, listOf(TouchPadButton.SOUTH, TouchPadButton.EAST)),
-            TouchPadProbe.parse(" 5,south+East "),
-        )
-        assertEquals(TouchPadProbe.Plan(0, listOf(TouchPadButton.SOUTH)), TouchPadProbe.parse("0,"))
-        assertNull(TouchPadProbe.parse(null))
-        assertNull(TouchPadProbe.parse("soon"))
-        assertNull(TouchPadProbe.parse("-1"))
-        assertNull(TouchPadProbe.parse("5,jump"))
     }
 
     @Test

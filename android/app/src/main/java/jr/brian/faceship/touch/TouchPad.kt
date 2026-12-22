@@ -1,5 +1,7 @@
 package jr.brian.faceship.touch
 
+import kotlinx.coroutines.delay
+
 /**
  * The touch controls' virtual gamepad, attached to the game's SDL (`:game` process only). The
  * game reads it as any gamepad, through the player's gamepad bindings ([DefaultRemoteMap] has
@@ -14,6 +16,22 @@ interface TouchPad {
 
     /** Sticks -1 to 1 with y up; triggers 0 (at rest) to 1. False when not attached or refused. */
     fun setAxis(axis: TouchPadAxis, value: Float): Boolean
+}
+
+private const val ATTACH_RETRY_MS = 500L
+
+/**
+ * Attaches [pad], asking again while the game hasn't started SDL's gamepads (however long its
+ * start takes; cancel to stop). False when SDL refused it.
+ */
+suspend fun attachWhenReady(pad: TouchPad): Boolean {
+    while (true) {
+        when (pad.attach()) {
+            is TouchPadAttach.Attached -> return true
+            TouchPadAttach.Failed -> return false
+            TouchPadAttach.NotYet -> delay(ATTACH_RETRY_MS)
+        }
+    }
 }
 
 sealed interface TouchPadAttach {

@@ -22,4 +22,5 @@
     <string name="preview_library_drop_path" translatable="false">Android/data/jr.brian.faceship/files/import/libmain.so</string>
     <string name="preview_mod_error">the archive has no riivolution folder</string>
     <string name="preview_mod_xml">ShinyStars.xml</string>
+    <string name="preview_slider_value" translatable="false">30%</string>
 </resources>

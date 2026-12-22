@@ -16,6 +16,7 @@ import jr.brian.faceship.drivers.DriverStoreRepository
 import jr.brian.faceship.drivers.DriverStoreState
 import jr.brian.faceship.themeart.ThemeArtRepository
 import jr.brian.faceship.themeart.ThemeArtState
+import jr.brian.faceship.touch.TouchControlsMode
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -78,6 +79,8 @@ data class SettingsUiState(
     val confirmClearArt: Long? = null,
     /** Goes up each time a build the player watched ends with art; each new one is announced once. */
     val themeArtReadyCount: Int = 0,
+    val touchControls: TouchControlsMode = AppSettings().touchControls,
+    val touchOpacity: Float = AppSettings().touchOpacity,
     /** The app icon: whether the Starship shortcut is on the home screen, and what a press did. */
     val appIcon: AppIconStatus = AppIconStatus(),
 ) {
@@ -181,6 +184,12 @@ sealed interface SettingsIntent {
 
     /** From the home screen as it starts: whether any display has a camera cutout. */
     data class CutoutPresent(val present: Boolean) : SettingsIntent
+
+    /** The game reads it as it starts. */
+    data class SetTouchControls(val mode: TouchControlsMode) : SettingsIntent
+
+    /** The controls' opacity at rest, kept in range and on a step; the game reads it as it starts. */
+    data class SetTouchOpacity(val opacity: Float) : SettingsIntent
 
     data class ShareCrashReport(val name: String) : SettingsIntent
 
@@ -303,6 +312,8 @@ class SettingsViewModel @Inject constructor(
             galaxyBannerDismissed = settings.galaxyBannerDismissed,
             confirmClearArt = files.confirmClearArt,
             themeArtReadyCount = files.themeArtReadyCount,
+            touchControls = settings.touchControls,
+            touchOpacity = settings.touchOpacity,
             appIcon = icon,
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, SettingsUiState())
@@ -381,6 +392,8 @@ class SettingsViewModel @Inject constructor(
             is SettingsIntent.SetAvoidCutout -> viewModelScope.launch { repository.setAvoidCutout(intent.on) }
             is SettingsIntent.SetShowPauseButton -> viewModelScope.launch { repository.setShowPauseButton(intent.show) }
             is SettingsIntent.CutoutPresent -> filesState.update { it.copy(hasCutout = intent.present) }
+            is SettingsIntent.SetTouchControls -> viewModelScope.launch { repository.setTouchControls(intent.mode) }
+            is SettingsIntent.SetTouchOpacity -> viewModelScope.launch { repository.setTouchOpacity(intent.opacity) }
             is SettingsIntent.ShareCrashReport -> share(intent.name)
             is SettingsIntent.DeleteCrashReport -> delete(intent.name)
             SettingsIntent.PressPlanet -> appIcon.pressPlanet()
