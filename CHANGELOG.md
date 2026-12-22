@@ -4,6 +4,9 @@ All notable changes to FaceShip Android (the Android app in `android/`) are list
 
 ## [Unreleased]
 
+### Fixed
+- Crash reports in the narrow deck beside the game (a foldable unfolded, or one screen with the rail) put Share and Delete under the report instead of squeezing its date and name into a column one letter wide.
+
 ## [0.3.0] - 2026-12-21
 
 ### Added

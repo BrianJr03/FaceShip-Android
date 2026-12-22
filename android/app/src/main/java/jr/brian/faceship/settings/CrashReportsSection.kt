@@ -9,6 +9,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.CreateDocument
 import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -23,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import java.text.DateFormat
 import java.util.Date
@@ -75,34 +78,52 @@ internal fun CrashReportsSection(
 private fun CrashReportRow(report: CrashReportFile, confirming: Boolean, onShare: () -> Unit, onDelete: () -> Unit) {
     val context = LocalContext.current
     val dateFormat = remember { DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT) }
-    Row(
+    val title = dateFormat.format(Date(report.modifiedMillis))
+    val description = stringResource(
+        R.string.settings_crash_description,
+        report.name,
+        Formatter.formatShortFileSize(context, report.sizeBytes),
+    )
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = FsTheme.focus.minTarget)
             .padding(horizontal = FsTheme.spacing.md, vertical = FsTheme.spacing.xs),
-        horizontalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        FsRowText(
-            title = dateFormat.format(Date(report.modifiedMillis)),
-            description = stringResource(
-                R.string.settings_crash_description,
-                report.name,
-                Formatter.formatShortFileSize(context, report.sizeBytes),
-            ),
-            modifier = Modifier.weight(1f),
-        )
-        FsButton(
-            text = stringResource(R.string.settings_crash_share),
-            onClick = onShare,
-            style = FsButtonStyle.Secondary,
-        )
-        FsButton(
-            text = stringResource(if (confirming) R.string.settings_crash_confirm_delete else R.string.settings_crash_delete),
-            onClick = onDelete,
-            style = FsButtonStyle.Secondary,
-        )
+        if (maxWidth < CrashRowStackBelow) {
+            Column(verticalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm)) {
+                FsRowText(title = title, description = description)
+                Row(horizontalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm)) {
+                    CrashReportButtons(confirming = confirming, onShare = onShare, onDelete = onDelete)
+                }
+            }
+        } else {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(FsTheme.spacing.sm),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FsRowText(title = title, description = description, modifier = Modifier.weight(1f))
+                CrashReportButtons(confirming = confirming, onShare = onShare, onDelete = onDelete)
+            }
+        }
     }
+}
+
+/** Narrower than this (the deck beside the showcase), the buttons go under the report's name. */
+private val CrashRowStackBelow = 560.dp
+
+@Composable
+private fun CrashReportButtons(confirming: Boolean, onShare: () -> Unit, onDelete: () -> Unit) {
+    FsButton(
+        text = stringResource(R.string.settings_crash_share),
+        onClick = onShare,
+        style = FsButtonStyle.Secondary,
+    )
+    FsButton(
+        text = stringResource(if (confirming) R.string.settings_crash_confirm_delete else R.string.settings_crash_delete),
+        onClick = onDelete,
+        style = FsButtonStyle.Secondary,
+    )
 }
 
 /**
