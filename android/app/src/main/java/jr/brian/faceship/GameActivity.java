@@ -7,6 +7,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
 import android.util.Log;
+import android.view.KeyEvent;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 
@@ -21,6 +22,7 @@ import jr.brian.faceship.game.FileOwnership;
 import jr.brian.faceship.game.GameLibrary;
 import jr.brian.faceship.game.GameLibraryStatus;
 import jr.brian.faceship.ingame.InGameScreenController;
+import jr.brian.faceship.ingame.SystemBackKey;
 import jr.brian.faceship.settings.ScreenSetting;
 import jr.brian.faceship.touch.TouchControlsController;
 import jr.brian.faceship.ui.system.Cutout;
@@ -38,10 +40,12 @@ import org.libsdl.app.SDLActivity;
  * SDL's error dialog.
  *
  * <p>The system's Back (gesture, navigation bar, the Thor's Back key) opens and closes the pause
- * overlay and never finishes the game, which could cut off a save. The manifest turns on the
- * OnBackInvokedCallback path for this activity, so KEYCODE_BACK from any device, the built-in
- * pad's Back key included, reaches {@link #backCallback} before SDL's views. A gamepad's Select
- * (KEYCODE_BUTTON_SELECT) and every other button still go to the game.
+ * overlay and never finishes the game, which could cut off a save. On Android 14 and later the
+ * manifest's per-activity enableOnBackInvokedCallback hands KEYCODE_BACK from any device, the
+ * built-in pad's Back key included, to {@link #backCallback} before SDL's views. Android 13 ignores
+ * that attribute on an activity, so there {@link #dispatchKeyEvent} takes KEYCODE_BACK first
+ * ({@link SystemBackKey}). A gamepad's Select (KEYCODE_BUTTON_SELECT) and every other button still
+ * go to the game.
  */
 public class GameActivity extends SDLActivity {
     private static final String TAG = "FaceShip";
@@ -114,6 +118,22 @@ public class GameActivity extends SDLActivity {
         if (bottomScreen != null) {
             bottomScreen.onSystemBack();
         }
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (bottomScreen != null) {
+            switch (SystemBackKey.action(event.getKeyCode(), event.getAction(), event.getSource(), event.isCanceled())) {
+                case Back:
+                    onSystemBack();
+                    return true;
+                case Consume:
+                    return true;
+                case PassOn:
+                    break;
+            }
+        }
+        return super.dispatchKeyEvent(event);
     }
 
     /**
