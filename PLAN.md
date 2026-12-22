@@ -2484,7 +2484,7 @@ held up was mended by hand. Not all of it could be tried: see the end.
   had been waiting anyway, a frame between two chose its moment before Reflex's sleep and not
   after, the pass between two upscaled pictures read a third of its texture samples for nothing, and
   the gamepad threads woke 250 times a second with nothing to read. Measured against 1.1.3 on an
-  RTX 4070 Ti SUPER, in the same level, runs of 90 seconds in turn, two of each: the game's thread
+  RTX 5090, in the same level, runs of 90 seconds in turn, two of each: the game's thread
   takes 3.26 ms a frame instead of 3.49; with path tracing at 165 Hz the drawing thread takes
   0.48 ms a picture instead of 0.56; and 6.4 GB of the models' data is hashed in 5,100 frames
   instead of 13.1. The average frame rate and the 1% and 0.1% lows are the same as far as such
@@ -2522,7 +2522,7 @@ screen), the card to itself. Main showed 60 pictures a second in Cosmic Cove's p
   by a rule of its own (`crate::fit`): as many as the screen shows to begin with, one fewer where they take most of the time
   between game frames *and* the game's next frame waits already when one is taken up (that they take nearly all of it says
   nothing: the clock goes down until they do), and one more *tried*, not reckoned, after a wait that grows from 1 s to 64 with
-  each try that does not hold, or at once when a traced picture costs a tenth less than when it was given up. FSR 4's pictures are counted
+  each try that does not hold, or at once when a traced picture costs an eighth less than when it was given up. FSR 4's pictures are counted
   so with no path tracing as well: it is the network that costs then (60 pictures a second before). So there is
   something between all and none too: 120 a second where three pictures do not fit and two do. `SB4_PT_LOG` says each change and why,
   `SB4_PT_SHOWN=<n>` has it at n.
@@ -2546,7 +2546,7 @@ screen), the card to itself. Main showed 60 pictures a second in Cosmic Cove's p
   not run there).
 - **The tracer itself had become slower**: see *Twenty-first pass, the tracer*.
 
-- **Three pictures on their way at once** where the presenter shows them (`Renderer::in_flight`; two elsewhere, as before). With two, a
+- **Three pictures on their way at once** while the presenter shows them (`Renderer::in_flight`; two elsewhere, as before). With two, a
   game frame's traced picture, which takes the drawing thread three milliseconds and more to record, was begun when all but one of
   the frame before were done, and the card stood idle meanwhile: three pictures asked of Cosmic Cove's pool slowed the game to 56
   frames a second with a tenth of the card's time to spare.
@@ -2574,6 +2574,45 @@ The card's own speed varies by a fifth with what it did in the hours before (aft
 seconds of Big Tree, 18 to 23 ms: the game slows to 45 to 55 frames there, as on main), tracing every other one and making the other from
 it kept the game at 60, and showed doubled flowers and ragged smoke in every other picture of that fast pan.
 
+### Twenty-first pass: what the merge's reading mended (21 December)
+
+The branch was read by five readers, and what they found by five more, as it was merged. It was measured on one Radeon;
+most of this is about every other card:
+
+- **FSR 4 that does not start** left the picture stretched for good, the settings page saying that FSR 4 ran. FSR 3.1 is made
+  in its place now, and stays (`Ffx::upscaler`; `SB4_FSR4_FAILS=1` has FSR 4 fail on any card).
+- **FSR 4 on a Radeon RX 9000** is another network than on the cards before (8-bit floats and the card's own matrices). FidelityFX
+  picks it by what the card has and does not see that the device was made without it. The device has now what such a card says of
+  `VK_KHR_cooperative_matrix`, `VK_EXT_shader_float8` and what goes with them (`kits::ffx::NetworkFeatures`), and has it with FSR's
+  frame generation as well, whose library picks a network in the same way there and had none of it in any release before.
+  **Not tried: there is none here.**
+  `SB4_FSR4_DEVICE=1` asks for it on any card that has cooperative matrices, for the validation layers to look at.
+- **Three pictures on their way** were made on every Radeon on Windows, also where the presenter shows none (no path tracing, or
+  vsync): a card that was the limit showed what the player did a whole picture later. Two, there (`Renderer::wait_for_slot`).
+- **A staging buffer too many** (64 or 128 MB) was made for nearly every level on all other cards: the least of the buffers in use
+  counted a third place that is never used there.
+- **NVIDIA's count of pictures between** had its wait of 4 to 64 seconds for the first time (it was forgotten at every change
+  before), and nothing but a cut ended it: out of a heavy view into a light one, 60 a second for up to a minute. A view that costs an
+  eighth less ends it (`fit::GivenUp`, the same rule as the others'), and so does a warp (`Pairing::elsewhere`).
+- **Every second row of a reflection** could be missing near the far shore of water or ice with nothing else to see through: the pick
+  of what is traced again looked at the colour and not at how far the sheet is. (By reckoning, not seen: 5 to 13 rows.)
+- **Shadows on conveyor belts and quicksand** were fainter than beside them, as what flows was taken out of the main light's rule
+  altogether. The light's least part is whole there now where the light stands 12 degrees or more above the surface, and wears off to
+  none along it, where a waterfall's sheet may be (their shadows are still fainter under a light that low).
+- A launch star's flight could be taken for a cut where pictures between came or went; the screen's HDR numbers were told
+  while the presenter's thread might be using the swapchain; the tracer's last long shader is compiled among the first on Linux; no
+  more groups are asked of a card than it takes; the ray tracing check counts the tracer's buffers itself.
+- The pick of what is traced again kept its list in an array the group shares, and naga gives every array the stride of one in a buffer,
+  which Vulkan does not allow there (VUID-StandaloneSpirv-None-10684, on every start with the validation layers): each thread keeps its
+  own three at most. The game's own FSR passes had the same since 1.1; the shader tool takes such strides off (`shared_arrays`), and a
+  test looks for one in every compiled shader.
+- FSR 4's note in the settings goes by the card the game draws with, not by any there is.
+
+Run here on an RTX 5090 with the validation layers on: path tracing with no upscaler, the presenter at work
+(`SB4_PRESENT_APART=1`) and the layer traced again for 0.1 to 2.5% of the pixels in Cosmic Cove; FSR 4 asked for (3.1.6 in its
+place), the same with FSR 4 made to fail, and the device made with what an RX 9000's network takes, all of whose structures that
+card's driver knows.
+
 ### Twenty-first pass, the pictures: 25 places beside the fast build's
 
 The same frames of 25 places from the build of 17 December and from main, side by side and looked at (FSR 3.1, SDR; six
@@ -2582,7 +2621,8 @@ had changed. Two faults came with "Path tracing shades a level's own surfaces" (
 light a part of at least `KEY_LEAST` in what the game does not light:
 
 - **A waterfall was a wall** (Cosmic Cove's pool): the sheet, turned from the sun, came out as an opaque grey-green slab at its
-  foot where it had been pale water. What flows (its draw's textures move over it) is not shaded by the main light now.
+  foot where it had been pale water. What flows (its draw's textures move over it) is not shaded by its turn from the main light
+  now, and the light's least part wears off there with that turn (see *What the merge's reading mended*).
 - **A boulder all crinkles** (Yoshi Star Galaxy): on what the game does not light, half of the relief showed in the main light's part, which had been
   small and is a third at least now, with a hard edge where the boulder's own shadow began. A fifth shows now (`Relief`).
 
@@ -2604,10 +2644,10 @@ graphics card runs 4.1.2 under the name of 3.1, and looked better for it.)
 ### Twenty-first pass, the tracer: the layer seen through, and the tracer's code
 
 The fast build of 17 December (branch `perf`, b715d73) took 9.5 to 9.7 ms of the card for a traced
-picture of Cosmic Cove's pool (RX 7900 XT, 3424x1346, FSR 3.1 Quality, the owner's settings, `place.sh`
-pool, the median of the traced pictures after game frame 3500); main took 14.3. Both were timed again
-in turns with this branch's, twice each, with one game program on the card (the programs counted every
-8 s, `runs/<name>/procs.txt`): the card's state had changed by then, old 12.0 and 12.1, main 15.6 and
+picture of Cosmic Cove's pool (RX 7900 XT, 3424x1346, FSR 3.1 Quality, the owner's settings, the pool
+reached by a warp, the median of the traced pictures after game frame 3500); main took 14.3. Both were
+timed again in turns with this branch's, twice each, with one game program on the card (the running
+programs counted every 8 s): the card's state had changed by then, old 12.0 and 12.1, main 15.6 and
 15.7, this branch 12.3 and 12.0 (the hub, Starship Mario: old 7.9 and 7.9, main 8.6 and 8.7, here 8.1; a
 first run 11.4 in which something else must have been on the card). So: **the same as the fast build
 (+0.0 to +0.3 ms), 3.4 ms under main; not the 9.5 ms asked for**, which the card was too slow to show in
@@ -2667,7 +2707,7 @@ ways of one run (`SB4_PT_CYCLE`).
   (words 4 to 15 of `layer_work` are for a shader's own counts, as the one that found the reasons
   above); debug value 524288 leaves the materials out. The build's two tests: `the_layers_list_has_room_for_every_pixel_it_may_pick` (the buffer's sizes and offsets, and that the shader's constants
   are trace.rs's).
-- **Not tested**: NVIDIA and Intel cards, Linux and macOS (the new passes use nothing of AMD's; a
+- **Not tested**: Intel cards, Linux and macOS (NVIDIA: as it was merged; the new passes use nothing of AMD's; a
   workgroup's shared list, `atomicMax` and an indirect dispatch are plain Vulkan 1.3), HDR, FSR 4 with
   it; pictures against main by pixel count: the game's frames are not the same in two runs (Mario's
   pose, a Koopa, the splash differ by what the PC was doing: one build against itself, mean 0.09 to
@@ -3076,9 +3116,9 @@ With no upscaler the default picture is drawn as before.
   (no other Radeon, and no Intel or NVIDIA card, where it is the fall back below). The launcher offers it with AMD's kit
   and a Radeon RX 6000 or newer in the card names (`settings::may_run_fsr4`: of the processors' own graphics only those
   AMD names, 880M, 890M and 8040S to 8060S, and not the RX 500 and 5000); the game's menu says the same by the names Vulkan gives. Where the card or its driver
-  has none, or the system (not Windows), the kit's FSR 3.1 runs: the log says "FSR 4 was asked for, and this graphics card or its driver has none"
-  and the page puts `FSR4_CARD_NOTE` under the row (`Renderer::lacks_fsr4`, `SettingsMenu::fsr4_falls_back`); with no kit at all the game's own
-  FSR 3.1 passes run (and `FSR4_MISSING_NOTE`). Chosen and not offered, FSR 4 stays what the file says, the row's list keeps it so that it can be put
+  has none, the kit's FSR 3.1 runs: the log says "FSR 4 was asked for, and this graphics card or its driver has none"
+  and the page puts `FSR4_CARD_NOTE` under the row (`Renderer::lacks_fsr4`, `SettingsMenu::fsr4_falls_back`); with no kit at all, which is always so on
+  Linux and macOS, the game's own FSR 3.1 passes run (the log: "AMD's program for it is not there"; the page: `FSR4_MISSING_NOTE`). Chosen and not offered, FSR 4 stays what the file says, the row's list keeps it so that it can be put
   back to Off, and the rows under it are FSR 3.1's (`Kits::stands_in`: render resolution list, no MSAA, sharpening, FSR 3 frame generation),
   never "kit not fetched". `SB4_FSR=3.1` with `upscaler = "fsr4"` makes the fall back happen on a Radeon. The counter says "FSR 4  2283x898 to 3424x1346".
   What it costs (3424x1346 window, RX 7900 XT, card to itself, `SB4_UPSCALE_TIMER`, median of the card's time for the upscaler, Big Tree Galaxy, path
@@ -3112,7 +3152,7 @@ With no upscaler the default picture is drawn as before.
     about six times as often over 4/255 as FSR 3.1 (0.66% against 0.11% of pixels with no tracer, 0.48% against 0.10% with it)
     and is much closer to the native picture (mean difference 0.97 against 1.40 of 255); it is the detail's own variation under
     jitter, not noise: no setting changed it. In motion (Mario running, the pool, Freezy Flake) the second difference between
-    consecutive pictures and the share of up-and-back pixels are those of FSR 3.1 within a tenth (see the track's results).
+    consecutive pictures and the share of up-and-back pixels are those of FSR 3.1 within a tenth.
     The pictures between two of the kit's are as sharp as the kit's own (Laplacian within 3%), so nothing pulses.
   - *What stands still is steadied* (`steady.rs`, `shaders/steady.wgsl`): right as each picture is, that detail flickered to the
     eye. Where nothing moves (under a third of a shown pixel, for the four drawn pixels round it), the mask trusts the pictures
@@ -3304,7 +3344,8 @@ With no upscaler the default picture is drawn as before.
     signature, and both were drawn without the kit. No crash, and the title drawn in each.
   - With HDR the picture the kits are given is the signal over the headroom, not linear light:
     they take it as a perceptual picture within 0 to 1, as without HDR.
-- **Menus**: *Upscaler* (Off, FSR, and XeSS and DLSS where their kits were fetched) and, while one
+- **Menus**: *Upscaler* (Off, FSR 3.1, FSR 4 on Windows where AMD's kit was fetched and a Radeon RX
+  6000 or newer is there, and XeSS and DLSS where their kits were fetched) and, while one
   is on, *Render resolution*: a list of the share of the window's size drawn, each with its size
   (Native 100%, Quality 67%, Balanced 59%, Performance 50%, Ultra performance 33%: the game drawn
   1, 1.5, 1.7, 2 and 3 times smaller across and down; and Your own, a slider from 33% to 100%),
@@ -3414,7 +3455,7 @@ With no upscaler the default picture is drawn as before.
   *Frame generation* row, under the upscaler; applied at the next start). A picture made between
   each two the game draws, so the screen shows twice as many: 60 drawn, 120 shown.
   - It needs an upscaler of its maker's kit or one it takes, as it uses what the upscaler is
-    given (depth, motion vectors, jitter, camera): FSR's with the FSR or XeSS upscaler, DLSS's
+    given (depth, motion vectors, jitter, camera): FSR's with the FSR 3.1, FSR 4 or XeSS upscaler, DLSS's
     with DLSS. Without an upscaler the row is not shown (unless one is already chosen, so that it
     can be put back to Off); with another upscaler it shows a note and the game is shown without
     it. FaceShip's own frame interpolation is off while it is at work (one or the other).
@@ -4557,7 +4598,7 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   `internal_scale` multiple, which is what a file without the key means), MSAA level (the only
   anti-aliasing; an old file's `post_aa` is left out), sharpening (0 to 100), the graphics card
   (`gpu`, by name; empty: automatic), Reflex (`reflex`: `off` / `on` / `boost`), an upscaler
-  (`upscaler`: `off` / `fsr` / `xess` / `dlss`, and `upscale_quality`: `native`, `quality`, `balanced`,
+  (`upscaler`: `off` / `fsr` / `fsr4` / `xess` / `dlss` / `metalfx`, and `upscale_quality`: `native`, `quality`, `balanced`,
   `performance`, `ultra_performance`; an unknown word reads as off and quality; offered where
   `sb4 build` fetched the kit, `hd/kits/<kit>/kit.txt` beside the launcher or in its checkout;
   see *Upscalers, motion vectors and Reflex*), anisotropic filtering, texture filtering, interpolation on/off, the FPS counter
@@ -4805,7 +4846,8 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   nineteenth pass. Built the same way (`C:\dev\sb4-test\release\v1.1.3`), with Linux's setup
   program twice: the AppImage, and the plain program as before, for 1.1.2's launchers, which
   look for that name.
-  1.1.4 (the same day) has the twentieth pass, pull request 65 and the Android app, which is in the
+  1.1.4 (the same day) has the twentieth pass, pull request 65, the twenty-first pass (epicmeme546's
+  branch `fsr4`: FSR 4, and pacing on Radeons), pull request 68 and the Android app, which is in the
   release beside the setup programs: `FaceShip-v1.1.4-android-arm64.apk` (see *Android*). Built the
   same way (`C:\dev\sb4-test\release\v1.1.4`).
   What an update builds is chosen on the same screen (*HD Texture Pack*, *NVIDIA DLSS*) and kept in
@@ -5725,8 +5767,8 @@ does, the Windows code is kept as it was and Linux has a branch of its own:
   XeSS are Windows programs. `kit_program` gives none of them on Linux, so their rows are not
   shown, and a settings file from Windows that names one is drawn without it, with a note saying
   why. One exception is the FSR upscaler, which is offered everywhere and is the game's own passes
-  (see *Own FSR* under "Upscalers"); its passes have been run on a Radeon 890M with RADV outside
-  the game (see the eighteenth pass), not yet in it. The other is DLSS on x86-64 (PR 3, by a
+  (see *Own FSR* under "Upscalers"); its passes have been run on a Radeon 890M with RADV, first
+  outside the game and then in it (see the eighteenth pass). The other is DLSS on x86-64 (PR 3, by a
   contributor, ported on the user's yes of 21 Dec): its kit there is DLSS's own Linux programs from
   NVIDIA's DLSS SDK 310.9.16 (`sb4_kits::DLSS_LINUX`, 108 MB, pinned by the SDK's git blobs, on
   the player's yes as on Windows), run through NGX, which comes with NVIDIA's Linux driver

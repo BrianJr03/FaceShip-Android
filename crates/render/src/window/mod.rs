@@ -1758,6 +1758,9 @@ impl App {
                 if let Some(last) = pace.current.take().filter(|_| pace.behind && whole) {
                     (pace.shown_frame, pace.shown_whole) = (Some(last), true);
                     pace.shown_back = pace.shown_at.map(|t| t - 1.0);
+                    // (With how the camera moved up to it: without, a launch star's flight was taken
+                    // for a cut here, and all that had been gathered was forgotten after all.)
+                    pace.came_camera = camera_before(&pace.pairing);
                 }
                 (pace.before, pace.current, pace.pairing) = (None, None, None);
                 pace.current_due = None;
@@ -1781,12 +1784,16 @@ impl App {
             pace.whole = None;
             pace.fast_unshown = false;
             pace.shown_back = None;
-            // (And from game frames shown as they came: the last is the one before this.)
+            // (And from game frames shown as they came: the last is the one before this, with how the
+            // camera moved up to it, which holds for no other.)
+            let came_camera = pace.came_camera.take();
+            let mut handed_back = false;
             if pace.current.is_none()
                 && std::mem::take(&mut pace.shown_whole)
                 && let Some(last) = pace.shown_frame.take().filter(|last| last.number + 1 == frame.number)
             {
                 (pace.current, pace.shown_at) = (Some(last), Some(1.0));
+                handed_back = true;
             }
             pace.before = pace.current.take();
             if pace.before.is_some() {
@@ -1808,7 +1815,7 @@ impl App {
                 }
             }
             pace.current_due = frame.due;
-            let camera = camera_before(&pace.pairing.take());
+            let camera = camera_before(&pace.pairing.take()).or(came_camera.filter(|_| handed_back));
             // The picture shown last is a game frame further back now.
             pace.shown_at = pace.shown_at.map(|t| t - 1.0);
             pace.shown_frame = None;
@@ -1816,7 +1823,7 @@ impl App {
             let pairing = Instant::now();
             // (Made while the frame waited for its turn, if it had to.)
             pace.pairing = pace.before.as_ref().map(|before| pace.pairer.take(before, &frame).unwrap_or_else(|| Pairing::new(before, &frame, camera.as_ref())));
-            if pace.pairing.as_ref().is_some_and(|p| p.cut) {
+            if pace.pairing.as_ref().is_some_and(|p| p.cut || p.elsewhere()) {
                 self.renderer.pace_scene_anew();
             }
             self.renderer.log_arrival(&frame, received, pairing.elapsed());
@@ -2041,7 +2048,7 @@ impl App {
             let pairing = pace.shown_frame.as_ref().map(|before| pace.pairer.take(before, &frame).unwrap_or_else(|| Pairing::new(before, &frame, camera.as_ref())));
             pace.came_camera = camera_before(&pairing);
             let shown_at = pace.shown_back.take().unwrap_or(0.0);
-            if pairing.as_ref().is_some_and(|p| p.cut) {
+            if pairing.as_ref().is_some_and(|p| p.cut || p.elsewhere()) {
                 self.renderer.pace_scene_anew();
             }
             let result = match (pace.shown_frame.as_ref(), pairing.as_ref()) {
@@ -2869,7 +2876,8 @@ fn finish_create(
         fsr: fetched(sb4_settings::Upscaler::Fsr) && (fsr_kit || renderer.runs_own_fsr()),
         fsr_kit,
         fsr4: fsr_kit && fetched(sb4_settings::Upscaler::Fsr4) && renderer.gpu_names().iter().any(|g| sb4_look::settings::may_run_fsr4(g)),
-        fsr4_falls_back: false,
+        // (Offered where any card may run it; said not to run where the one that draws cannot.)
+        fsr4_falls_back: !sb4_look::settings::may_run_fsr4(renderer.gpu_name()),
         xess: fetched(sb4_settings::Upscaler::Xess),
         dlss: fetched(sb4_settings::Upscaler::Dlss) && renderer.gpu_names().iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
         metalfx: renderer.runs_metalfx(),

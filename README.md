@@ -87,7 +87,7 @@ has no use for.
 | Where it stands | played through | builds and passes its tests; played by contributors on an AMD card (the title screen and the intro) and an NVIDIA card (levels, on the monitor and in a headset) | the tools build; the game run through most galaxies on one Mac (an M5 Pro), and to the start of the first level on another (an M6 Mac mini) |
 | Setup program | run from a disc's files to a built launcher | run up to the build, under WSL | built on GitHub; not yet run |
 | Path tracing | yes | with the port's own denoiser; not yet seen on a Linux GPU | no (MoltenVK has no ray tracing) |
-| FSR 3.1 upscaler | AMD's program, or the game's own passes | the game's own passes (their repair in 1.1.3 was checked outside the game) | the game's own passes |
+| FSR 3.1 upscaler | AMD's program, or the game's own passes | the game's own passes (run in the game on a Radeon 890M, an Xbox Ally X) | the game's own passes |
 | FSR 4 upscaler | AMD's program, on a Radeon RX 6000 or newer | no (FSR 3.1 in its place) | no (FSR 3.1 in its place) |
 | Apple MetalFX upscaler | no | no | yes |
 | DLSS and Ray Reconstruction | yes | through NVIDIA's driver, on x86-64 (run by a contributor on an RTX 4080 SUPER) | no |
@@ -355,8 +355,9 @@ graphics card). It runs through Vulkan, takes the same render resolutions and fr
 anti-aliasing too. It has been run here on one Radeon RX 7900 XT and no other card. It costs the graphics card more: at a 3424x1346
 window on that card the upscaler takes about 3 ms a picture at every render resolution from Ultra performance to Native
 (FSR 3.1: 0.5 ms at Quality), so with path tracing fewer pictures between the game's own may fit. Where the card or its driver
-has no FSR 4, or the kit is not there, or the system is not Windows (Linux's FSR library is the older SDK's), FSR 3.1 runs
-in its place, and the settings page and the game's log say so. `upscaler = "fsr4"` is the setting's word.
+has no FSR 4 or cannot start it, or the kit is not there, or the system is not Windows (Linux and macOS have the game's own
+FSR 3.1 passes), FSR 3.1 runs in its place, and the settings page and the game's log say so. `upscaler = "fsr4"` is the
+setting's word.
 
 If the checkout is deep, the Windows linker can fail with `LNK1104` (paths over 260 characters):
 `sb4 build` then points cargo's intermediate files at a short folder itself, and says when the
@@ -771,10 +772,10 @@ a crash of one graphics driver on Linux and gave the programs the name FaceShip;
 those repairs were tried.
 
 1.1.4 brings an app for Android, AMD FSR 4 and evenly spaced pictures with path tracing on Radeon
-cards (a contributor's work, tried on one card), reads the Steam Controller as it is, reads an
-Index controller's grips by how hard they are squeezed, mends a build stopped by a damaged download
-by itself, and has the repairs from a reading of the whole code, Change Version from the launcher
-among them
+cards on Windows with VSync off (a contributor's work, tried on one card), reads the Steam Controller
+as it is, reads an Index controller's grips by how hard they are squeezed, mends a build stopped by a
+damaged download by itself, and has the repairs from a reading of the whole code, Change Version from
+the launcher among them
 ([its release notes](https://github.com/tangerineturtle1/Faceship/releases/tag/v1.1.4)).
 1.1.3 makes Linux's setup program an AppImage, brings DLSS with Ray Reconstruction to Linux
 through NVIDIA's driver, and has fixes for Linux's speed and pictures, gamepads in a VR headset,
@@ -806,7 +807,9 @@ On Linux, contributors have played with a GPU: on an AMD card to the title scree
 Meta Quest 3 through WiVRn; several of this release's Linux changes are checked by builds and
 tests only. On a Mac the game has been run through most galaxies on an M5 Pro, with MetalFX, the
 game's own FSR passes and frames drawn between the game's, and by a contributor up to the start
-of the first level on an M6 Mac mini. Not yet tried: the Android app on a device, a real Wii Remote
+of the first level on an M6 Mac mini. Not yet tried: FSR 4 on any card but a Radeon RX 7900 XT, the
+path tracer's new passes for what is seen through on Intel cards and on Linux, the Android app on a
+device, a real Wii Remote
 on Linux or macOS (players have used one on Windows), Discord status with a real
 Discord, Add to Steam with a real Steam client or in the Steam Deck's Game Mode, FaceShip
 inside RecompLauncher itself (its two steps were run as it runs them, on Windows), the VR

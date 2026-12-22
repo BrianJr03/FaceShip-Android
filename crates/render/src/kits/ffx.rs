@@ -445,13 +445,122 @@ impl Generation {
             Generation::Four => "4.",
         }
     }
+
+    /// As [`Ffx::runs`] keeps it.
+    fn code(self) -> u8 {
+        match self {
+            Generation::Three => 3,
+            Generation::Four => 4,
+        }
+    }
+}
+
+/// `VK_EXT_shader_float8`, and NVIDIA's second extension of cooperative matrices, which AMD's network
+/// takes the conversions of: both are newer than the Vulkan headers ash 0.38 was made from, so
+/// their structures are declared here as the Vulkan reference has them.
+const SHADER_FLOAT8: &std::ffi::CStr = c"VK_EXT_shader_float8";
+const COOPERATIVE_MATRIX_2: &std::ffi::CStr = c"VK_NV_cooperative_matrix2";
+
+/// `VkPhysicalDeviceShaderFloat8FeaturesEXT`.
+#[repr(C)]
+struct Float8Features {
+    s_type: vk::StructureType,
+    p_next: *mut c_void,
+    shader_float8: vk::Bool32,
+    shader_float8_cooperative_matrix: vk::Bool32,
+}
+
+/// `VkPhysicalDeviceCooperativeMatrix2FeaturesNV`: workgroup scope, flexible dimensions, reductions,
+/// conversions, operations on each element, tensor addressing and block loads.
+#[repr(C)]
+struct CooperativeMatrix2Features {
+    s_type: vk::StructureType,
+    p_next: *mut c_void,
+    features: [vk::Bool32; 7],
+}
+
+unsafe impl vk::ExtendsPhysicalDeviceFeatures2 for Float8Features {}
+unsafe impl vk::ExtendsPhysicalDeviceFeatures2 for CooperativeMatrix2Features {}
+
+/// What FSR 4's network uses of a Radeon RX 9000: matrices the card multiplies itself, of 8-bit
+/// floating point numbers. FidelityFX picks it by what the card has, and cannot tell whether the
+/// device was made with it. (The Radeons before them run networks of whole numbers, which need
+/// nothing of the kind.) Not tried on such a card.
+pub(crate) struct NetworkFeatures {
+    matrix: vk::PhysicalDeviceCooperativeMatrixFeaturesKHR<'static>,
+    float8: Option<Float8Features>,
+    matrix2: Option<CooperativeMatrix2Features>,
+}
+
+impl NetworkFeatures {
+    /// Development aid (`SB4_FSR4_DEVICE=1`): the device is made with what the card has of it whatever
+    /// card it is, to have the structures checked where there is no such Radeon.
+    pub(crate) fn forced() -> bool {
+        std::env::var_os("SB4_FSR4_DEVICE").is_some_and(|v| v == "1")
+    }
+
+    /// What `physical` has of it, `has` telling its extensions: nothing where it has not both that the
+    /// network goes by.
+    pub(crate) fn of(instance: &ash::Instance, physical: vk::PhysicalDevice, has: impl Fn(&std::ffi::CStr) -> bool) -> Option<NetworkFeatures> {
+        if !has(ash::khr::cooperative_matrix::NAME) || !(has(SHADER_FLOAT8) || Self::forced()) {
+            return None;
+        }
+        let mut found = NetworkFeatures {
+            matrix: Default::default(),
+            float8: has(SHADER_FLOAT8).then_some(Float8Features {
+                s_type: vk::StructureType::from_raw(1_000_567_000),
+                p_next: std::ptr::null_mut(),
+                shader_float8: vk::FALSE,
+                shader_float8_cooperative_matrix: vk::FALSE,
+            }),
+            matrix2: has(COOPERATIVE_MATRIX_2).then_some(CooperativeMatrix2Features {
+                s_type: vk::StructureType::from_raw(1_000_593_000),
+                p_next: std::ptr::null_mut(),
+                features: [vk::FALSE; 7],
+            }),
+        };
+        let mut query = vk::PhysicalDeviceFeatures2 { p_next: found.link(std::ptr::null_mut()), ..Default::default() };
+        unsafe { instance.get_physical_device_features2(physical, &mut query) };
+        if Self::forced() {
+            eprintln!(
+                "[render] FSR 4's network: cooperative matrices {}, 8-bit floats {:?}, the second extension's features {:?}",
+                found.matrix.cooperative_matrix,
+                found.float8.as_ref().map(|f| [f.shader_float8, f.shader_float8_cooperative_matrix]),
+                found.matrix2.as_ref().map(|f| f.features)
+            );
+        }
+        (found.matrix.cooperative_matrix == vk::TRUE).then_some(found)
+    }
+
+    /// The extensions they are of.
+    pub(crate) fn names(&self) -> impl Iterator<Item = &'static std::ffi::CStr> {
+        let float8 = self.float8.as_ref().map(|_| SHADER_FLOAT8);
+        let matrix2 = self.matrix2.as_ref().map(|_| COOPERATIVE_MATRIX_2);
+        [Some(ash::khr::cooperative_matrix::NAME), float8, matrix2].into_iter().flatten()
+    }
+
+    /// Puts them before `next` in a chain of features, and gives its new beginning, which holds while
+    /// `self` stays where it is.
+    pub(crate) fn link(&mut self, mut next: *mut c_void) -> *mut c_void {
+        if let Some(matrix2) = &mut self.matrix2 {
+            matrix2.p_next = next;
+            next = (matrix2 as *mut CooperativeMatrix2Features).cast();
+        }
+        if let Some(float8) = &mut self.float8 {
+            float8.p_next = next;
+            next = (float8 as *mut Float8Features).cast();
+        }
+        self.matrix.p_next = next;
+        (&raw mut self.matrix).cast()
+    }
 }
 
 /// The FidelityFX loader, loaded.
 pub(crate) struct Ffx {
-    /// What the settings ask for, and what runs: known once an upscaler has been made.
+    /// What the settings ask for, and what runs (`Generation::code`): known once an upscaler has been
+    /// made, 0 until then.
     wants: Generation,
-    runs: std::sync::OnceLock<Generation>,
+    runs: std::sync::atomic::AtomicU8,
     /// The upscalers there are for the device, by id and name, newest first: asked for once
     /// (FidelityFX looks at the card and at what its driver brings for it: a quarter of a second).
     versions: std::sync::OnceLock<Vec<(u64, String)>>,
@@ -469,7 +578,7 @@ impl Ffx {
         unsafe {
             Ok(Ffx {
                 wants,
-                runs: std::sync::OnceLock::new(),
+                runs: Default::default(),
                 versions: std::sync::OnceLock::new(),
                 create: library.function(c"ffxCreateContext")?,
                 destroy: library.function(c"ffxDestroyContext")?,
@@ -481,14 +590,26 @@ impl Ffx {
         }
     }
 
-    /// The upscaler at work, as far as is known: what was asked for until one has been made.
-    pub(crate) fn generation(&self) -> Generation {
-        self.runs.get().copied().unwrap_or(self.wants)
+    /// What runs, once an upscaler has been made.
+    fn runs(&self) -> Option<Generation> {
+        let code = self.runs.load(std::sync::atomic::Ordering::Relaxed);
+        [Generation::Three, Generation::Four].into_iter().find(|generation| generation.code() == code)
     }
 
-    /// FSR 4 was asked for and the card or its driver has none (FSR 3.1 runs): `None` until one has been made.
+    /// The upscaler at work, as far as is known: what was asked for until one has been made.
+    pub(crate) fn generation(&self) -> Generation {
+        self.runs().unwrap_or(self.wants)
+    }
+
+    /// FSR 4 is what the settings ask for.
+    pub(crate) fn wants_four(&self) -> bool {
+        self.wants == Generation::Four
+    }
+
+    /// FSR 4 was asked for and the card or its driver has none, or could not start it (FSR 3.1 runs):
+    /// `None` until one has been made.
     pub(crate) fn lacks_four(&self) -> Option<bool> {
-        self.runs.get().map(|runs| self.wants == Generation::Four && *runs != Generation::Four)
+        self.runs().map(|runs| self.wants_four() && runs != Generation::Four)
     }
 
     /// An upscaler for pictures up to `max_render` drawn, shown at up to `max_upscale`; with
@@ -507,50 +628,41 @@ impl Ffx {
             header: Header::of(CREATE_BACKEND_VK),
             device: DeviceContext { device, physical, get_device_proc_addr: instance.fp_v1_0().get_device_proc_addr },
         };
-        let mut version = CreateUpscaleVersion { header: Header::of(CREATE_UPSCALE_VERSION), version: UPSCALER_VERSION };
-        version.header.next = &mut backend.header;
         // By name, where FidelityFX has several: left to itself it takes the newest the card can run,
         // which on recent Radeons is FSR 4, a network that takes several times as long as FSR 3.1.
         let began = std::time::Instant::now();
         let versions = self.versions.get_or_init(|| self.versions(&mut backend));
         let found = began.elapsed();
         let asked = std::env::var("SB4_FSR").ok();
-        let wanted = [asked.as_deref().unwrap_or(self.wants.starts()), Generation::Three.starts()];
-        let mut chosen = OverrideVersion { header: Header::of(OVERRIDE_VERSION), version_id: 0 };
-        let mut network = false;
-        if let Some((id, name)) = wanted.iter().find_map(|wanted| versions.iter().find(|(_, name)| name.starts_with(wanted))) {
-            network = name.starts_with(Generation::Four.starts());
-            chosen.version_id = *id;
-            chosen.header.next = version.header.next;
-            version.header.next = &mut chosen.header;
-        }
-        let linear = hdr && network && std::env::var_os("SB4_FSR4_SRGB").is_none();
-        let mut create = CreateUpscale {
-            header: Header::of(CREATE_UPSCALE),
-            // FSR 4 in HDR is given linear light and told so (see `Context::linear`); everything
-            // else is given the game's gamma-coded picture. (Development aid `SB4_FSR4_SRGB=1`:
-            // FSR 4 is given an HDR picture as it was before, to compare.)
-            flags: if linear { ENABLE_HIGH_DYNAMIC_RANGE } else { ENABLE_NON_LINEAR_COLORSPACE } | if debug { ENABLE_DEBUG_CHECKING } else { 0 },
-            max_render_size: Dimensions { width: max_render.width, height: max_render.height },
-            max_upscale_size: Dimensions { width: max_upscale.width, height: max_upscale.height },
-            message: Some(message),
+        // (What runs, once that is known: a card that could not start FSR 4 is not asked to again.)
+        let wanted = [asked.as_deref().unwrap_or(self.generation().starts()), Generation::Three.starts()];
+        let chosen = wanted.iter().find_map(|wanted| versions.iter().find(|(_, name)| name.starts_with(wanted)));
+        let network = chosen.is_some_and(|(_, name)| name.starts_with(Generation::Four.starts()));
+        // (Development aid: with `SB4_FSR4_FAILS=1`, FSR 4 does not start, on any card.)
+        let fails = self.generation() == Generation::Four && std::env::var_os("SB4_FSR4_FAILS").is_some();
+        let mut create = |version: Option<u64>, linear: bool| self.create_upscaler(&mut backend, max_render, max_upscale, debug, version, linear);
+        let mut made = match fails {
+            true => Err("made to fail".into()),
+            false => create(chosen.map(|(id, _)| *id), hdr && network && std::env::var_os("SB4_FSR4_SRGB").is_none()),
         };
-        // SDK 1.1.4 (Linux's) has no upscaler version to ask for: its FSR 3.1 is the one it has.
-        create.header.next = if cfg!(windows) { &mut version.header } else { version.header.next };
-        let mut context: *mut c_void = std::ptr::null_mut();
-        let code = unsafe { (self.create)(&mut context, &mut create.header, std::ptr::null()) };
-        if code != RETURN_OK || context.is_null() {
-            return Err(format!("FSR could not be started (FidelityFX code {code})"));
+        let mut failed = false;
+        if let (Err(e), true) = (&made, network || fails) {
+            // (A driver that has the network's name and not all it takes, or too little memory for it:
+            // the picture was stretched for good, though FSR 3.1 runs on every card.)
+            eprintln!("[render] FSR 4 is on in the settings and does not start here: {e}: FSR 3.1 in its place");
+            failed = true;
+            let three = versions.iter().find(|(_, name)| name.starts_with(Generation::Three.starts()));
+            made = create(three.map(|(id, _)| *id), false);
         }
-        let mut context = Context { context: context as usize, linear };
+        let mut context = made?;
         // Which of its upscalers FidelityFX picked for this card.
         let mut provider = QueryProviderVersion { header: Header::of(QUERY_PROVIDER_VERSION), version_id: 0, version_name: std::ptr::null() };
         let code = unsafe { (self.query)(context.raw(), &mut provider.header) };
         let known = code == RETURN_OK && !provider.version_name.is_null();
         let name = if known { unsafe { std::ffi::CStr::from_ptr(provider.version_name) }.to_string_lossy() } else { "3.1".into() };
         let runs = if name.trim_start_matches(|c: char| !c.is_ascii_digit()).starts_with(Generation::Four.starts()) { Generation::Four } else { Generation::Three };
-        let first = self.runs.set(runs).is_ok();
-        if first && self.lacks_four() == Some(true) {
+        let before = self.runs.swap(runs.code(), std::sync::atomic::Ordering::Relaxed);
+        if before != runs.code() && !failed && self.lacks_four() == Some(true) {
             eprintln!("[render] FSR 4 was asked for, and this graphics card or its driver has none (it needs a Radeon RX 6000 or newer, and a recent driver): FSR 3.1 in its place");
         }
         if known {
@@ -571,6 +683,45 @@ impl Ffx {
             }
         }
         Ok(context)
+    }
+
+    /// Has FidelityFX make the upscaler whose id is `version` (its own choice where there is none), to be
+    /// given linear light where `linear`.
+    fn create_upscaler(
+        &self,
+        backend: &mut CreateBackendVk,
+        max_render: vk::Extent2D,
+        max_upscale: vk::Extent2D,
+        debug: bool,
+        version: Option<u64>,
+        linear: bool,
+    ) -> Result<Context, String> {
+        let mut asked = CreateUpscaleVersion { header: Header::of(CREATE_UPSCALE_VERSION), version: UPSCALER_VERSION };
+        asked.header.next = &mut backend.header;
+        let mut chosen = OverrideVersion { header: Header::of(OVERRIDE_VERSION), version_id: 0 };
+        if let Some(id) = version {
+            chosen.version_id = id;
+            chosen.header.next = asked.header.next;
+            asked.header.next = &mut chosen.header;
+        }
+        let mut create = CreateUpscale {
+            header: Header::of(CREATE_UPSCALE),
+            // FSR 4 in HDR is given linear light and told so (see `Context::linear`); everything
+            // else is given the game's gamma-coded picture. (Development aid `SB4_FSR4_SRGB=1`:
+            // FSR 4 is given an HDR picture as it was before, to compare.)
+            flags: if linear { ENABLE_HIGH_DYNAMIC_RANGE } else { ENABLE_NON_LINEAR_COLORSPACE } | if debug { ENABLE_DEBUG_CHECKING } else { 0 },
+            max_render_size: Dimensions { width: max_render.width, height: max_render.height },
+            max_upscale_size: Dimensions { width: max_upscale.width, height: max_upscale.height },
+            message: Some(message),
+        };
+        // SDK 1.1.4 (Linux's) has no upscaler version to ask for: its FSR 3.1 is the one it has.
+        create.header.next = if cfg!(windows) { &mut asked.header } else { asked.header.next };
+        let mut context: *mut c_void = std::ptr::null_mut();
+        let code = unsafe { (self.create)(&mut context, &mut create.header, std::ptr::null()) };
+        if code != RETURN_OK || context.is_null() {
+            return Err(format!("FSR could not be started (FidelityFX code {code})"));
+        }
+        Ok(Context { context: context as usize, linear })
     }
 
     /// Sets one of the upscaler's settings (a newer or older one than has it says no, and goes on

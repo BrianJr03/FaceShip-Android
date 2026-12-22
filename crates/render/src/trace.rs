@@ -113,7 +113,7 @@ fn compile(
     // the others in the threads that are done.
     type Made = (std::result::Result<vk::Pipeline, vk::Result>, f32);
     let mut order: Vec<usize> = (0..entries.len()).collect();
-    order.sort_by_key(|&n| ![c"cs_direct", c"cs_bounce", c"cs_layer"].contains(&entries[n].1));
+    order.sort_by_key(|&n| ![c"cs_direct", c"cs_bounce", c"cs_layer", c"cs_layer_fix"].contains(&entries[n].1));
     let next = std::sync::atomic::AtomicUsize::new(0);
     let mut made: Vec<Made> = entries.iter().map(|_| (Err(vk::Result::ERROR_UNKNOWN), 0.0)).collect();
     let make = |n: usize| -> Made {
@@ -339,6 +339,8 @@ fn warm_up(
 /// the slot of the frame's own vertices and indices.
 pub const GEOMETRY_BUFFERS: usize = 16;
 pub const FRAME_BUFFER: u32 = GEOMETRY_BUFFERS as u32;
+/// The storage buffers in the tracer's descriptor set: nine of one, and the two arrays of geometry.
+pub const STORAGE_BUFFERS: u32 = 9 + 2 * (GEOMETRY_BUFFERS as u32 + 1);
 
 /// How the scene's draws are told apart: solid surfaces culled on one side, solid surfaces
 /// drawn on both, the sky, what is seen through (blended by its alpha over what is behind, not
@@ -1081,6 +1083,7 @@ impl Tracer {
             binding(26, T::STORAGE_BUFFER, 1),
             binding(27, T::STORAGE_BUFFER, 1),
         ];
+        debug_assert_eq!(bindings.iter().filter(|b| b.descriptor_type == T::STORAGE_BUFFER).map(|b| b.descriptor_count).sum::<u32>(), STORAGE_BUFFERS);
         let partly = vk::DescriptorBindingFlags::PARTIALLY_BOUND;
         let flags = bindings.map(|b| if b.binding == 5 || b.binding == 6 { partly } else { vk::DescriptorBindingFlags::empty() });
         let mut flags_info = vk::DescriptorSetLayoutBindingFlagsCreateInfo::default().binding_flags(&flags);
@@ -1095,7 +1098,7 @@ impl Tracer {
         so_far.layouts.push(layout);
         let f = FRAMES_IN_FLIGHT as u32;
         let sizes = [
-            vk::DescriptorPoolSize { ty: T::STORAGE_BUFFER, descriptor_count: f * (9 + 2 * geometry) },
+            vk::DescriptorPoolSize { ty: T::STORAGE_BUFFER, descriptor_count: f * STORAGE_BUFFERS },
             vk::DescriptorPoolSize { ty: T::ACCELERATION_STRUCTURE_KHR, descriptor_count: f },
             vk::DescriptorPoolSize { ty: T::SAMPLED_IMAGE, descriptor_count: f * (TRACED_TEXTURES + 1) },
             vk::DescriptorPoolSize { ty: T::SAMPLER, descriptor_count: f * (TRACED_SAMPLERS + 1) },
@@ -1426,7 +1429,9 @@ impl Tracer {
             self.images(gpu, alloc, [size, traced, traced, wide, size, size, size, size, size, size, size])?;
         // (What each pixel met, then the layer seen through's list: see `layer_work_at`.)
         let (layer_at, layer_bytes) = layer_work_at(size.width, size.height);
-        let met = match Buffer::new(gpu, layer_at + layer_bytes, vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::INDIRECT_BUFFER) {
+        // (Copied from by the development aid `SB4_PT_LAYER`.)
+        let usage = vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::INDIRECT_BUFFER | vk::BufferUsageFlags::TRANSFER_SRC;
+        let met = match Buffer::new(gpu, layer_at + layer_bytes, usage) {
             Ok(met) => met,
             Err(e) => {
                 for image in [direct, around, specular, see_through, shade, highlight, guide0, guide1, motion, shown0, shown1] {

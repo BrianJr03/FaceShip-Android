@@ -1182,6 +1182,12 @@ impl Pairing {
         }
     }
 
+    /// The two frames have next to nothing in common, though the later one is a whole scene: a warp to
+    /// another galaxy, where there is too little to judge a [`Pairing::cut`] by.
+    pub fn elsewhere(&self) -> bool {
+        self.matched < CUT_MIN_DRAWS && self.unmatched >= 4 * CUT_MIN_DRAWS
+    }
+
     /// How many matched draws are, in view, too far from where they were to have moved there.
     fn far_moves(&self, a: &Frame, b: &Frame, match_of: &[Option<usize>]) -> usize {
         match_of

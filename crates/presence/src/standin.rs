@@ -99,8 +99,13 @@ impl Standin {
 impl Drop for Standin {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        imp::wake(&self.name);
+        // (Woken until it has ended: on a busy computer the thread may not listen yet, and one that
+        // began to after a single call that found nobody waited for the next for good.)
         if let Some(thread) = self.thread.take() {
+            while !thread.is_finished() {
+                imp::wake(&self.name);
+                std::thread::sleep(Duration::from_millis(5));
+            }
             let _ = thread.join();
         }
     }

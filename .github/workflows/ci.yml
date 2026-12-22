@@ -76,9 +76,9 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked
 
-  # The game's program, and all that is only for Android, are compiled by no other job: checked here,
-  # with a stand-in for the code made from the game (game/stand-in). `ci-ok` does not wait for it:
-  # add it there once it has been seen to pass on its own.
+  # The game's program, the HD pack's builder and all that is only for Android are compiled by no other
+  # job: checked here, the game with a stand-in for the code made from it (game/stand-in). `ci-ok` does
+  # not wait for it: add it there once it has been seen to pass on its own.
   game:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -100,6 +100,10 @@ jobs:
       - name: The game's program
         working-directory: game
         run: cargo check --release
+      # (A workspace of its own, built on the player's machine: 1.1.3's did not compile on Linux.)
+      - name: The HD pack's builder
+        working-directory: tools/hd-pack
+        run: cargo check --all-targets --locked
       # With the runner's own NDK, for the C code of two crates.
       - name: The game for Android
         working-directory: game

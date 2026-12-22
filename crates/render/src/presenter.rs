@@ -101,6 +101,11 @@ impl Presenter {
         Ok(Presenter { shared, device: device.clone(), family, present, thread: Some(thread) })
     }
 
+    /// Held while anything else is done with a swapchain the thread presents on.
+    pub(crate) fn using(&self) -> MutexGuard<'_, ()> {
+        lock(&self.shared.swapchain)
+    }
+
     /// The next image of `swapchain`, as `vkAcquireNextImageKHR` gives it: waited for in short
     /// turns, as the thread that frees one needs the swapchain for it.
     pub(crate) fn acquire(&self, swapchain: vk::SwapchainKHR, acquired: vk::Semaphore) -> Outcome1 {

@@ -36,7 +36,8 @@ use std::time::{Duration, Instant};
 /// descriptors. How many there are is [`Renderer::in_flight`].
 pub(crate) const FRAMES_IN_FLIGHT: usize = 3;
 /// And where the presenter does not show them: two are enough to keep the card busy with pictures that
-/// cost as much each.
+/// cost as much each. (With a presenter there is room for all of them, and no more than these are
+/// made while it shows none: see [`Renderer::wait_for_slot`].)
 const FEWER_IN_FLIGHT: usize = 2;
 pub const EFB_WIDTH: u32 = 640;
 pub const EFB_HEIGHT: u32 = 528;
@@ -2927,6 +2928,8 @@ pub struct Renderer {
     shown_more_after: Duration,
     /// When one more was last shown, until fewer are again or it has held.
     shown_added_at: Option<Instant>,
+    /// When fewer were shown last, and what a traced picture has cost since.
+    shown_given_up: crate::fit::GivenUp,
     /// Traced pictures timed since the count last changed: one more is tried only by what the
     /// pictures cost as they are shown now.
     shown_timed: u32,
@@ -4458,6 +4461,7 @@ impl Renderer {
             shown_more_from: None,
             shown_more_after: Duration::ZERO,
             shown_added_at: None,
+            shown_given_up: Default::default(),
             shown_timed: 0,
             gpu_most: None,
             maps_drop: false,
@@ -6229,7 +6233,7 @@ impl Renderer {
                 self.gpu.ensure_host_buffer(&mut self.frames[f].staging, bytes, vk::BufferUsageFlags::TRANSFER_SRC)?;
             }
         }
-        self.ahead.set_capacity(self.frames.iter().map(|p| p.staging.size).min().unwrap_or(0));
+        self.ahead.set_capacity(self.least_staging());
         Ok(())
     }
 
@@ -6472,7 +6476,7 @@ impl Renderer {
     fn count_shown_anew(&mut self) {
         (self.shown_of_frame, self.shown_more_from, self.shown_more_after, self.shown_added_at, self.shown_timed) = (1, None, Duration::ZERO, None, 0);
         (self.gpu_ms, self.between_ms, self.gpu_most) = (None, None, None);
-        self.under_load = Default::default();
+        (self.under_load, self.shown_given_up) = Default::default();
     }
 
     /// Another scene (a cut, a warp, another galaxy): the wait the last one's tries of one more
@@ -6481,13 +6485,14 @@ impl Renderer {
     /// doubled the wait, up to a minute, and nothing but a new size or new settings undid it: the
     /// longer a session was played, the longer each stretch at one picture a game frame lasted,
     /// in scenes that could show two.) What pictures cost on average is kept, to be timed anew.
-    /// (The window says when: a cut between two game frames, not every time the pictures before are
-    /// forgotten, which one game frame shown as it comes after another blended was too: the wait
-    /// was gone each time one more did not hold, and the pool's scene, which had time for one, tried two
-    /// or three twice a second.)
+    /// (The window says when: a cut between two game frames, or a warp to another galaxy, not every
+    /// time the pictures before are forgotten, which one game frame shown as it comes after another
+    /// blended was too: the wait was gone each time one more did not hold, and the pool's scene,
+    /// which had time for one, tried two or three twice a second.)
     pub fn pace_scene_anew(&mut self) {
         (self.shown_more_after, self.shown_more_from, self.shown_added_at) = (Duration::ZERO, None, None);
         self.gpu_most = self.gpu_ms;
+        self.shown_given_up.forget();
         self.under_load.scene_anew();
     }
 
@@ -6521,6 +6526,12 @@ impl Renderer {
         // (One more by what the pictures cost as they are shown now: a dozen traced ones timed
         // since the count last changed, which is what the average is of.)
         const TIMED_FIRST: u32 = 12;
+        // (The wait after one that did not hold was for a view as heavy as that one. Walking out of
+        // it into a light one, with no cut between, the game went on at 60 pictures a second for as
+        // long as a minute where two or three to a game frame fit.)
+        if self.shown_timed >= TIMED_FIRST && before < most && self.shown_given_up.lighter(gpu, now) {
+            (self.shown_more_from, self.shown_more_after) = (None, Duration::ZERO);
+        }
         let may_add = self.shown_timed >= TIMED_FIRST && self.shown_more_from.is_none_or(|from| now >= from);
         let shown = shown_that_fit(before, most, gpu, self.gpu_most.unwrap_or(gpu), between, period, fits(), may_add);
         const LEAST_WAIT: Duration = Duration::from_secs(4);
@@ -6529,7 +6540,9 @@ impl Renderer {
         }
         if shown > before {
             self.shown_added_at = Some(now);
+            self.shown_given_up.forget();
         } else if shown < before {
+            self.shown_given_up = crate::fit::GivenUp::now(now);
             // (What one costs is only guessed until some are drawn, and a scene's pictures cost a
             // third more or less as the camera turns: one more that did not hold was one too
             // many, and fewer for any other reason says nothing of the next try. Fewer again
@@ -6642,6 +6655,11 @@ impl Renderer {
         self.upscale.as_ref().and_then(|u| u.backend.lacks_four()) == Some(true)
     }
 
+    /// The graphics card the game is drawn with, as it names itself.
+    pub fn gpu_name(&self) -> &str {
+        &self.gpu.device_name
+    }
+
     /// Apple's MetalFX can run here: a Mac whose MoltenVK hands over its Metal objects.
     pub fn runs_metalfx(&self) -> bool {
         cfg!(target_os = "macos") && self.gpu.metal_objects
@@ -6700,6 +6718,24 @@ impl Renderer {
         self.between_allowed = true;
     }
 
+    /// Waits until the graphics card is done with the picture in the place `f`, which the next one
+    /// takes. Where there is room for three pictures and they are not shown at their turns by the
+    /// presenter (no path tracing, vsync), with the one after it too: three were made then as well, and
+    /// on a card that was the limit each was shown a whole picture's time later for nothing.
+    fn wait_for_slot(&self, f: usize) -> std::result::Result<(), vk::Result> {
+        let apart = self.apart.is_some() && self.swapchain.as_ref().is_some_and(|sc| sc.apart);
+        let next = &self.frames[(f + 1) % self.in_flight];
+        let both = [self.frames[f].fence, next.fence];
+        let fences = if self.in_flight > FEWER_IN_FLIGHT && !apart && next.submitted { &both[..] } else { &both[..1] };
+        unsafe { self.gpu.device.wait_for_fences(fences, true, u64::MAX) }
+    }
+
+    /// What the smallest staging buffer in use holds, in bytes. (Of the places in use: one that never is
+    /// has none, and a buffer was made ahead for every game frame with textures of its own.)
+    fn least_staging(&self) -> u64 {
+        self.frames.iter().take(self.in_flight).map(|p| p.staging.size).min().unwrap_or(0)
+    }
+
     /// Waits until the graphics card is done with the picture whose place the next one takes, as
     /// drawing it begins with, and with Reflex or Anti-Lag until the driver says to begin. For
     /// whoever chooses the moment it shows: chosen after this, that is as late as it can be, and as
@@ -6708,7 +6744,7 @@ impl Renderer {
         let waiting = Instant::now();
         self.turn_to(Stage::Card);
         // (What goes wrong here does again as the picture is drawn, and is told then.)
-        let _ = unsafe { self.gpu.device.wait_for_fences(&[self.frames[self.current].fence], true, u64::MAX) };
+        let _ = self.wait_for_slot(self.current);
         self.turn_to(Stage::Waiting);
         // (Once for each picture shown: one that was not drawn after all leaves its sleep to the next.)
         if !self.slept_for_place && !self.unseen && self.swapchain.is_some() {
@@ -6899,10 +6935,8 @@ impl Renderer {
         };
         let waiting = Instant::now();
         self.turn_to(Stage::Card);
-        unsafe {
-            d.wait_for_fences(&[self.frames[f].fence], true, u64::MAX).map_err(vk_err("wait for frame"))?;
-            d.reset_fences(&[self.frames[f].fence]).map_err(vk_err("reset fence"))?;
-        }
+        self.wait_for_slot(f).map_err(vk_err("wait for frame"))?;
+        unsafe { d.reset_fences(&[self.frames[f].fence]) }.map_err(vk_err("reset fence"))?;
         self.frames[f].submitted = false;
         self.turn_to(Stage::Recording);
         mark("fence", None);
@@ -6918,7 +6952,7 @@ impl Renderer {
                 eprintln!("[render] frame slot {f} lets go of {} MiB of staging, unused for {} s", self.frames[f].staging.size >> 20, STAGING_IDLE.as_secs());
             }
             self.gpu.destroy_host_buffer(&mut self.frames[f].staging);
-            self.ahead.set_capacity(self.frames.iter().map(|p| p.staging.size).min().unwrap_or(0));
+            self.ahead.set_capacity(self.least_staging());
         }
         for image in std::mem::take(&mut self.frames[f].garbage) {
             self.gpu.destroy_image(&mut self.alloc, &image);

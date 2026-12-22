@@ -362,7 +362,8 @@ pub struct Kits {
     pub fsr_kit: bool,
     /// AMD FSR 4 can be offered: AMD's program was fetched (Windows), and there is a Radeon to run it.
     pub fsr4: bool,
-    /// FSR 4 was asked for and the card or its driver has none, as the game found: FSR 3.1 runs.
+    /// FSR 4 was asked for and the card drawn with or its driver has none, as the game found, or as the
+    /// cards' names say before it runs (see [`fsr4_falls_back`]): FSR 3.1 runs.
     pub fsr4_falls_back: bool,
     /// Intel XeSS's kit was fetched.
     pub xess: bool,
@@ -422,6 +423,18 @@ pub fn upscaler_missing_note(upscaler: Upscaler) -> &'static str {
         Upscaler::Xess => "Its kit was not fetched (`sb4 build --xess` fetches it): drawn without it.",
         _ => "Its kit was not fetched (`sb4 build --dlss` fetches it): drawn without it.",
     }
+}
+
+/// The game will draw with a card that has no FSR 4, going by the names of those there are and the one
+/// the settings choose (an empty name: the game takes the fastest kind there is, a card of its own
+/// before a Radeon that is part of the processor).
+pub fn fsr4_falls_back(gpus: &[String], chosen: &str) -> bool {
+    if let Some(gpu) = gpus.iter().find(|gpu| !chosen.is_empty() && *gpu == chosen) {
+        return !may_run_fsr4(gpu);
+    }
+    let own = |g: &String| ["NVIDIA", "GeForce", "Arc", " RX ", " PRO "].iter().any(|name| g.contains(name));
+    let mut cards = gpus.iter().filter(|g| own(g)).peekable();
+    cards.peek().is_some() && !cards.any(|g| may_run_fsr4(g))
 }
 
 /// A graphics card by this name may run FSR 4: AMD says a Radeon RX 6000 or newer (or a Radeon PRO W6000 or newer), and of
@@ -3589,6 +3602,24 @@ mod tests {
         assert!(may_run_fsr4("AMD Radeon RX 7900 XT") && may_run_fsr4("AMD Radeon RX 6600") && may_run_fsr4("AMD Radeon RX 9070 XT") && may_run_fsr4("AMD Radeon PRO W7800"));
         assert!(may_run_fsr4("AMD Radeon(TM) 890M Graphics") && may_run_fsr4("AMD Radeon(TM) 8060S Graphics") && !may_run_fsr4("AMD Radeon 780M Graphics"));
         assert!(may_run_fsr4("AMD Radeon RX 6600M") && !may_run_fsr4("AMD Radeon RX 640") && !may_run_fsr4("AMD Radeon RX 5700 XT") && !may_run_fsr4("Radeon RX Vega"));
+    }
+
+    /// Its note goes by the card the game will draw with: a GeForce beside a processor's own Radeon does,
+    /// and the one chosen whatever else there is.
+    #[test]
+    fn fsr4s_note_goes_by_the_card_drawn_with() {
+        let gpus = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        let laptop = gpus(&["AMD Radeon(TM) 890M Graphics", "NVIDIA GeForce RTX 5070 Laptop GPU"]);
+        assert!(fsr4_falls_back(&laptop, ""));
+        assert!(!fsr4_falls_back(&laptop, "AMD Radeon(TM) 890M Graphics"));
+        assert!(fsr4_falls_back(&laptop, "NVIDIA GeForce RTX 5070 Laptop GPU"));
+        // A name that is not there any more is as none.
+        assert!(fsr4_falls_back(&laptop, "AMD Radeon RX 6600"));
+        assert!(fsr4_falls_back(&gpus(&["AMD Radeon(TM) 8060S Graphics", "Intel(R) Arc(TM) B580 Graphics"]), ""));
+        assert!(fsr4_falls_back(&gpus(&["AMD Radeon(TM) 890M Graphics", "AMD Radeon RX 5700 XT"]), ""));
+        assert!(!fsr4_falls_back(&gpus(&["AMD Radeon(TM) 890M Graphics"]), ""));
+        assert!(!fsr4_falls_back(&gpus(&["AMD Radeon RX 7900 XT", "NVIDIA GeForce RTX 5090"]), ""));
+        assert!(!fsr4_falls_back(&gpus(&["AMD Radeon RX 7900 XT", "AMD Radeon(TM) Graphics"]), ""));
     }
 
     /// FSR 4 chosen where only FSR 3.1 runs: the frame generation row is FSR's, not "its kit is not there".

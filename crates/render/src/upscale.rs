@@ -494,6 +494,8 @@ pub(crate) struct Upscale {
     /// that could not be made, so it is not tried again.
     steady: Option<Steady>,
     steady_failed: bool,
+    /// The passes that give FSR 4 linear light could not be made: it is given none.
+    linear_failed: bool,
     /// FSR's exposure: 1, as it takes it without one (but says so each picture when checking).
     exposure: Option<Image>,
     exposure_set: std::cell::Cell<bool>,
@@ -562,6 +564,7 @@ impl Upscale {
             steady: None,
             // (Development aid: `SB4_FSR4_STEADY=0` shows the network's picture as it is.)
             steady_failed: std::env::var("SB4_FSR4_STEADY").as_deref() == Ok("0"),
+            linear_failed: false,
             exposure: None,
             exposure_set: std::cell::Cell::new(false),
             engine: None,
@@ -942,7 +945,7 @@ impl Upscale {
         self.waits = !settled;
         self.active = !matches!(self.backend, Backend::Stretch) && !larger && settled && self.unfit != Some(sizes);
         let kit = self.uses_kit();
-        let hdr = job.signal < 1.0;
+        let hdr = job.signal < 1.0 && !self.linear_failed;
         if job.guides.is_some() && self.sky_albedo.is_none() {
             // (Without it, the sky is given as before: white, all of its colour light.)
             match SkyAlbedoPass::new(&gpu.device, gpu.pipeline_cache()) {
@@ -1000,7 +1003,9 @@ impl Upscale {
         let steadied = kit && self.backend.network() && !self.steady_failed;
         let direct = !kit || (out_format == color_format && !steadied);
         if self.output.as_ref().is_none_or(|o| o.extent != job.output || o.format != color_format)
-            || (kit && direct != self.kit_output.is_none())
+            // (One there is already is kept where it is not needed any more, as FSR 3.1 has taken the place
+            // of an FSR 4 that did not start at this size: made anew, so was the upscaler.)
+            || (kit && !direct && self.kit_output.is_none())
         {
             // (Also while the picture is only stretched: a kit may take over at this size.)
             let written_by_a_kit = !matches!(self.backend, Backend::Stretch) && out_format == color_format && !steadied;
@@ -1057,7 +1062,7 @@ impl Upscale {
             }
             self.engine_sizes = Some(sizes);
         }
-        if steadied {
+        if steadied && self.backend.network() {
             let made = match &mut self.steady {
                 Some(steady) => steady.fit(gpu, alloc, job.output, garbage),
                 None => Steady::new(&gpu.device, gpu.pipeline_cache()).and_then(|steady| self.steady.insert(steady).fit(gpu, alloc, job.output, garbage)),
@@ -1069,11 +1074,23 @@ impl Upscale {
         }
         // FSR 4 on an HDR picture is given linear light: an image of the size it takes, made with
         // the passes that fill it and bring its picture back.
-        let linear = kit && matches!(&self.engine, Some(Engine::Fsr(context)) if context.linear);
+        let mut linear = kit && matches!(&self.engine, Some(Engine::Fsr(context)) if context.linear);
         if linear && self.linear_pass.is_none() {
             match LinearPass::new(&gpu.device, gpu.pipeline_cache()) {
                 Ok(pass) => self.linear_pass = Some(pass),
-                Err(e) => eprintln!("[render] FSR 4's linear light pass: {e}"),
+                Err(e) => {
+                    // (Made again for the picture as the game has it, which it takes too.)
+                    eprintln!("[render] FSR 4's linear light pass: {e}: FSR 4 is given the picture's own colours");
+                    (self.linear_failed, linear) = (true, false);
+                    if let Err(e) = self.start_engine(gpu, alloc, self.kit_input, job.output, false, false) {
+                        eprintln!("[render] {}: {e}: stretched at this size", self.backend.label());
+                        self.unfit = Some(sizes);
+                        self.active = false;
+                        self.stop_engine(gpu, alloc);
+                        return Ok(());
+                    }
+                    self.engine_sizes = Some(sizes);
+                }
             }
         }
         let size = self.kit_input;
@@ -1382,6 +1399,10 @@ impl Upscale {
         shown: (vk::ImageLayout, vk::PipelineStageFlags2, vk::AccessFlags2),
     ) -> Result<(), String> {
         let (Some(engine), backend) = (&self.engine, &self.backend) else { return Err("not started".into()) };
+        // (Before anything is recorded: the inputs stay as they were.)
+        if matches!(engine, Engine::Fsr(context) if context.linear) && (self.linear.is_none() || self.linear_pass.is_none()) {
+            return Err("the linear light pass is not made".into());
+        }
         let d = &gpu.device;
         let color = vk::ImageAspectFlags::COLOR;
         let [in_color, in_depth, in_motion, in_reactive] = inputs.each_ref().map(|given| given.image);
@@ -1413,7 +1434,7 @@ impl Upscale {
                         barrier(d, cmd, linear.image, color, general, Self::KIT_READ);
                         Some(linear)
                     }
-                    _ if context.linear => return Err("the linear light pass is not made".into()),
+                    // (Never where it takes linear light: looked at first.)
                     _ => None,
                 };
                 let frame = ffx::Frame {

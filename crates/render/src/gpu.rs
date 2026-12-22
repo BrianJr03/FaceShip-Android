@@ -1233,6 +1233,11 @@ pub trait KitNeeds {
     fn optional_compute(&self) -> bool {
         false
     }
+    /// It may run a neural network whose shaders use more than that, on the cards made for it (FSR 4
+    /// on a Radeon RX 9000: see [`crate::kits::ffx::NetworkFeatures`]).
+    fn network(&self) -> bool {
+        false
+    }
     /// Queues of its own it asks for beside the game's, asked before the device is made (of
     /// `families`, the card's).
     fn queues(&self, _instance: &ash::Instance, _physical: vk::PhysicalDevice, _families: &[vk::QueueFamilyProperties]) -> KitQueues {
@@ -1288,6 +1293,10 @@ impl KitNeeds for crate::kits::ffx::Ffx {
 
     fn optional_compute(&self) -> bool {
         true
+    }
+
+    fn network(&self) -> bool {
+        self.wants_four()
     }
 }
 
@@ -1698,7 +1707,7 @@ impl Gpu {
             && supported.shader_storage_buffer_array_dynamic_indexing == vk::TRUE
             && props.limits.max_per_stage_descriptor_sampled_images >= TRACED_TEXTURES + 16
             && props.limits.max_per_stage_descriptor_samplers >= TRACED_SAMPLERS + 16
-            && props.limits.max_per_stage_descriptor_storage_buffers >= 42
+            && props.limits.max_per_stage_descriptor_storage_buffers >= crate::trace::STORAGE_BUFFERS
             && props.limits.max_per_stage_descriptor_storage_images >= 12
             // A geometry buffer is read whole (the largest, some 140 MB: see the renderer's heap).
             && props.limits.max_storage_buffer_range >= 1 << 28;
@@ -1872,6 +1881,7 @@ impl Gpu {
         let mut kit_wait = vk::PhysicalDevicePresentWaitFeaturesKHR::default().present_wait(true);
         let mut kit_features11 = vk::PhysicalDeviceVulkan11Features::default();
         let mut kit_derivatives = vk::PhysicalDeviceComputeShaderDerivativesFeaturesNV::default();
+        let mut kit_network = None;
         let mut kit_ready = false;
         if let Some(needs) = kit {
             // Linked from the end, each before a pointer to it is taken.
@@ -1901,15 +1911,30 @@ impl Gpu {
                 // Shaders made for a subgroup size of their own (wave64 on AMD's cards).
                 kit_features13.subgroup_size_control = has13.subgroup_size_control;
                 kit_features13.compute_full_subgroups = has13.compute_full_subgroups;
+                // FSR 4's network, on an AMD card, and that of FSR's frame generation, which FidelityFX
+                // picks by the card too, whatever upscaler is on. What they use on the newest ones is
+                // asked for only where they have it: the others keep the device they had.
+                if (needs.network() || fg_picked.is_some()) && (props.vendor_id == 0x1002 || crate::kits::ffx::NetworkFeatures::forced()) {
+                    kit_features13.shader_integer_dot_product = has13.shader_integer_dot_product;
+                    kit_network = crate::kits::ffx::NetworkFeatures::of(&instance, physical, has);
+                }
+                let mut rest = kit_features12.p_next;
+                if let Some(network) = &mut kit_network {
+                    kit_features11.variable_pointers = has11.variable_pointers;
+                    kit_features11.variable_pointers_storage_buffer = has11.variable_pointers_storage_buffer;
+                    kit_features12.vulkan_memory_model = has12.vulkan_memory_model;
+                    kit_features12.vulkan_memory_model_device_scope = has12.vulkan_memory_model_device_scope;
+                    kit_exts.extend(network.names().map(CStr::as_ptr));
+                    rest = network.link(rest);
+                }
                 if derivatives {
                     kit_derivatives.compute_derivative_group_linear = has_derivatives.compute_derivative_group_linear;
                     kit_derivatives.compute_derivative_group_quads = has_derivatives.compute_derivative_group_quads;
-                    kit_derivatives.p_next = kit_features12.p_next;
-                    kit_features11.p_next = &mut kit_derivatives as *mut _ as *mut c_void;
+                    kit_derivatives.p_next = rest;
+                    rest = &mut kit_derivatives as *mut _ as *mut c_void;
                     kit_exts.push(COMPUTE_DERIVATIVES.as_ptr());
-                } else {
-                    kit_features11.p_next = kit_features12.p_next;
                 }
+                kit_features11.p_next = rest;
                 kit_features12.p_next = &mut kit_features11 as *mut _ as *mut c_void;
             }
             kit_features13.p_next = &mut kit_features12 as *mut _ as *mut c_void;
@@ -2183,6 +2208,8 @@ impl Gpu {
             .min_luminance(0.0)
             .max_content_light_level(tone.peak)
             .max_frame_average_light_level(tone.average());
+        // (Where the presenter's thread may be showing a picture on it: one thread at a time.)
+        let _using = self.presenter.as_ref().filter(|_| swapchain.apart).map(|presenter| presenter.using());
         match &swapchain.fsr {
             // (FSR passes it on, and makes its own pictures for the screen's brightness.)
             Some(chain) => unsafe { (chain.functions.set_hdr_metadata)(self.device.handle(), 1, &swapchain.handle, &data) },

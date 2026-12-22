@@ -45,6 +45,33 @@ const NO_USE: f32 = 2.2;
 const BUSY: f32 = 0.8;
 const NO_USE_BUSY: f32 = 1.02;
 
+/// When fewer pictures were shown last, and what a traced one has cost since: a much lighter view than
+/// that one is no reason to wait any longer before one more is tried.
+#[derive(Debug, Default)]
+pub(crate) struct GivenUp {
+    at: Option<Instant>,
+    /// What a traced picture cost once the count that fits had settled, after one more did not.
+    cost: Option<f32>,
+}
+
+impl GivenUp {
+    pub(crate) fn now(now: Instant) -> GivenUp {
+        GivenUp { at: Some(now), cost: None }
+    }
+
+    /// One more is shown, or it is another scene: what the next that does not hold costs is found anew.
+    pub(crate) fn forget(&mut self) {
+        self.cost = None;
+    }
+
+    /// Whether the view is much lighter than when one more did not hold. Asked with what a traced
+    /// picture takes on average, only once enough were timed since the count changed.
+    pub(crate) fn lighter(&mut self, traced: f32, now: Instant) -> bool {
+        let cost = *self.cost.get_or_insert(traced);
+        traced < LIGHTER * cost && self.at.is_none_or(|at| now >= at + LIGHTER_AFTER)
+    }
+}
+
 /// The count, and what it goes by.
 #[derive(Debug)]
 pub(crate) struct UnderLoad {
@@ -53,22 +80,21 @@ pub(crate) struct UnderLoad {
     more_from: Option<Instant>,
     wait: Duration,
     added_at: Option<Instant>,
-    given_up: Option<Instant>,
-    /// What a traced picture cost once the count that fits had settled, after one more did not.
-    given_up_at: Option<f32>,
+    given_up: GivenUp,
 }
 
 impl Default for UnderLoad {
     /// As many as the screen shows, to begin with: they are timed as they are shown.
     fn default() -> UnderLoad {
-        UnderLoad { shown: u32::MAX, over: 0, more_from: None, wait: Duration::ZERO, added_at: None, given_up: None, given_up_at: None }
+        UnderLoad { shown: u32::MAX, over: 0, more_from: None, wait: Duration::ZERO, added_at: None, given_up: GivenUp::default() }
     }
 }
 
 impl UnderLoad {
     /// Another scene: the wait the last one's tries left is its own.
     pub(crate) fn scene_anew(&mut self) {
-        (self.more_from, self.wait, self.added_at, self.given_up_at) = (None, Duration::ZERO, None, None);
+        (self.more_from, self.wait, self.added_at) = (None, Duration::ZERO, None);
+        self.given_up.forget();
     }
 
     /// How many pictures of the game frame that comes now are shown, of `most` the screen shows. A
@@ -98,7 +124,7 @@ impl UnderLoad {
             let held = (2 * self.wait).clamp(HELD_FOR, Duration::from_secs(30));
             let tried = self.added_at.take().is_some_and(|at| now < at + held);
             self.wait = if tried { (2 * self.wait).clamp(LEAST_WAIT, MOST_WAIT) } else { LEAST_WAIT };
-            (self.more_from, self.given_up, self.given_up_at) = (Some(now + self.wait), Some(now), None);
+            (self.more_from, self.given_up) = (Some(now + self.wait), GivenUp::now(now));
             (self.shown, self.over) = (self.shown - 1, 0);
             return self.shown;
         }
@@ -106,14 +132,13 @@ impl UnderLoad {
             return self.shown;
         }
         if self.shown < most {
-            let given_up_at = *self.given_up_at.get_or_insert(traced);
-            let lighter = traced < LIGHTER * given_up_at && self.given_up.is_none_or(|at| now >= at + LIGHTER_AFTER);
-            if lighter {
+            if self.given_up.lighter(traced, now) {
                 // (What did not hold was of another view: nothing is waited for.)
                 (self.more_from, self.wait) = (None, Duration::ZERO);
             }
             if self.more_from.is_none_or(|from| now >= from) && takes(self.shown + 1) < if load > BUSY { NO_USE_BUSY } else { NO_USE } * period {
-                (self.shown, self.added_at, self.given_up_at) = (self.shown + 1, Some(now), None);
+                (self.shown, self.added_at) = (self.shown + 1, Some(now));
+                self.given_up.forget();
             }
         }
         self.shown
@@ -172,6 +197,22 @@ mod tests {
         // Another scene has none of its waits.
         count.scene_anew();
         assert!(play(&mut count, start, 240, 1, 8.0, 1.4).contains(&3));
+    }
+
+    /// A view much lighter than the one that one more did not hold in ends the wait, but not the card's
+    /// first pictures after it, nor a view that costs about as much.
+    #[test]
+    fn a_much_lighter_view_ends_the_wait() {
+        let start = Instant::now();
+        let at = |seconds: f64| start + Duration::from_secs_f64(seconds);
+        let mut given_up = GivenUp::now(start);
+        assert!(!given_up.lighter(10.0, at(0.3)), "what it costs is noted first");
+        assert!(!given_up.lighter(8.0, at(1.0)), "too soon after");
+        assert!(!given_up.lighter(9.0, at(3.0)), "about as heavy");
+        assert!(given_up.lighter(8.0, at(3.0)));
+        given_up.forget();
+        assert!(!given_up.lighter(8.0, at(4.0)), "noted anew");
+        assert!(!given_up.lighter(8.0, at(9.0)));
     }
 
     /// Pictures that take nearly all the time there is, the clock as low as that allows, are kept while the

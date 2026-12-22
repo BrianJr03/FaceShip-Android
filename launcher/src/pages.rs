@@ -678,7 +678,7 @@ impl State {
                 fsr_kit: kits.fsr,
                 // FSR 4 is in AMD's Windows program, and runs on a Radeon (the game asks the card itself).
                 fsr4: cfg!(windows) && kits.fsr && self.gpus.iter().any(|g| settings::may_run_fsr4(g)),
-                fsr4_falls_back: false,
+                fsr4_falls_back: settings::fsr4_falls_back(&self.gpus, &self.settings.graphics.gpu),
                 xess: kits.xess,
                 // DLSS runs on NVIDIA's RTX cards only.
                 dlss: kits.dlss && self.gpus.iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),

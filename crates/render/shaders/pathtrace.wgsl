@@ -2497,13 +2497,6 @@ fn shares(s: Surface, view: vec3<f32>, r: u32) -> Shares {
         far_lights_only = scene;
         direct = direct_light(s, view);
         far_lights_only = false;
-        // What flows is not shaded as a level's wall is by the scene's main light (`KEY_LEAST`): a
-        // waterfall's sheet, turned from the sun, came out as an opaque grey-green slab at its
-        // foot, where the game draws it as pale water, and the lights that stand still cannot
-        // shade what moves in its place.
-        if (scene && flowing) {
-            direct.keyed = false;
-        }
         if (scene) {
             use_record(r);
         }
@@ -2511,16 +2504,24 @@ fn shares(s: Surface, view: vec3<f32>, r: u32) -> Shares {
     out.open = direct.open + out.ambient;
     relieved.shade = vec4<f32>(1.0, 0.0, 0.0, 0.0);
     relieved.around = 1.0;
+    // What flows is not shaded as a level's wall is by its turn from the scene's main light
+    // (`KEY_LEAST`): a waterfall's sheet, turned from the sun, came out as an opaque grey-green slab
+    // at its foot, where the game draws it as pale water. The light's least part wears off there as the
+    // light comes to skim the surface (whole from 12 degrees above it, none from along it): a conveyor
+    // belt's or quicksand's shadows are as deep as those on the floor beside it, but under a light that
+    // low, where they are fainter.
+    let flow_least = select(1.0, smoothstep(0.8, 1.0, direct.key_turn), flowing);
+    let turned = select(direct.key_turn, 1.0, flowing);
     if (max(out.open.r, max(out.open.g, out.open.b)) < 1e-3) {
         out.direct = vec3<f32>(0.0);
         out.around = vec3<f32>(1.0);
         if (scene && direct.keyed) {
             // (Lit by nothing as the game has it, and turned from the main light: shaded by that
             // turn alone, see `KEY_LEAST`.)
-            let part = min(KEY_LEAST, 1.0 - luminance(least_around()));
-            out.turned = direct.key_turn;
+            let part = min(KEY_LEAST, 1.0 - luminance(least_around())) * flow_least;
+            out.turned = turned;
             out.around = vec3<f32>(1.0 - part);
-            out.direct = vec3<f32>(part * mix(TURNED_KEEPS, 1.0, direct.key_turn));
+            out.direct = vec3<f32>(part * mix(TURNED_KEEPS, 1.0, turned));
         }
         return out;
     }
@@ -2542,12 +2543,12 @@ fn shares(s: Surface, view: vec3<f32>, r: u32) -> Shares {
         let now = direct.key_open * scale;
         // (Of the light's own colour, half way to white: as the light from around is.)
         let hue = direct.key_color / max(luminance(direct.key_color), 1e-3);
-        let least = min(KEY_LEAST, 1.0 - luminance(least_around())) * min(mix(vec3<f32>(1.0), hue, 0.5), vec3<f32>(1.5));
+        let least = flow_least * min(KEY_LEAST, 1.0 - luminance(least_around())) * min(mix(vec3<f32>(1.0), hue, 0.5), vec3<f32>(1.5));
         let part = clamp(max(now, least), vec3<f32>(0.0), vec3<f32>(0.9));
         // (The other lights' parts and the light from around make room for it.)
         let room = (1.0 - part) / max(1.0 - now, vec3<f32>(1e-3));
-        let turn = mix(TURNED_KEEPS, 1.0, direct.key_turn);
-        out.turned = direct.key_turn;
+        let turn = mix(TURNED_KEEPS, 1.0, turned);
+        out.turned = turned;
         out.around = out.around * room;
         out.direct = max(out.direct - direct.key * scale, vec3<f32>(0.0)) * room + part * direct.key_through * turn;
         key_part = luminance(part) * turn;
@@ -3153,7 +3154,8 @@ fn trace_layer(p: vec2<u32>, keep: bool) {
         atomicStore(&layer_work[at + 3u], pack2x16float(layer.rg));
         atomicStore(&layer_work[at + 4u], pack2x16float(vec2<f32>(layer.b, shine.r)));
         atomicStore(&layer_work[at + 5u], pack2x16float(shine.gb));
-        atomicStore(&layer_work[at + 6u], select(0u, 1u, see_through_shine.a > 0.0));
+        // (How far the sheet that reflects is, 0 where there is none.)
+        atomicStore(&layer_work[at + 6u], bitcast<u32>(max(see_through_shine.a, 0.0)));
         atomicStore(&layer_work[at + 7u], bitcast<u32>(solid_depth(p)));
     }
 }
@@ -3197,8 +3199,8 @@ fn cs_layer(@builtin(global_invocation_id) id: vec3<u32>) {
 // traced pixels round it (two beside it, or four) differ in what they found, or the pixel's own
 // first surface may be one that lies where the layer does.
 // They differ by the draw they met, the sheet that shows a copy of the screen, whether there is
-// anything, how far it is in front of the camera (more than the raster pass gathers over: the
-// slope of a surface seen edge-on), its light and what it reflects.
+// anything, how far it and the sheet that reflects are in front of the camera (more than the raster
+// pass gathers over: the slope of a surface seen edge-on), its light and what it reflects.
 fn layer_disagrees(q: vec2<u32>) -> bool {
     let across = layer_across();
     let down = layer_down();
@@ -3214,6 +3216,8 @@ fn layer_disagrees(q: vec2<u32>) -> bool {
     var light_hi = vec3<f32>(-1e30);
     var shine_lo = vec3<f32>(1e30);
     var shine_hi = vec3<f32>(-1e30);
+    var sheet_lo = 1e30;
+    var sheet_hi = 0.0;
     var records = vec2<u32>(0u);
     var same = true;
     var nearest_solid = 1e30;
@@ -3243,8 +3247,11 @@ fn layer_disagrees(q: vec2<u32>) -> bool {
             light_lo = min(light_lo, light);
             light_hi = max(light_hi, light);
         }
-        if (atomicLoad(&layer_work[at + 6u]) != 0u) {
+        let sheet = bitcast<f32>(atomicLoad(&layer_work[at + 6u]));
+        if (sheet > 0.0) {
             shined++;
+            sheet_lo = min(sheet_lo, sheet);
+            sheet_hi = max(sheet_hi, sheet);
             let shine = vec3<f32>(lb.y, sg);
             shine_lo = min(shine_lo, shine);
             shine_hi = max(shine_hi, shine);
@@ -3255,6 +3262,12 @@ fn layer_disagrees(q: vec2<u32>) -> bool {
         return true;
     }
     if (shined == n && any(shine_hi - shine_lo > vec3<f32>(LAYER_SHINE_STEP))) {
+        return true;
+    }
+    // (Water or ice with nothing else to see through, seen edge-on: only its own distance says that
+    // the rows round this one are too far from it for the raster pass to gather from, which left
+    // every second row near the far shore with no reflection.)
+    if (shined == n && sheet_hi - sheet_lo > ((sheet_lo + sheet_hi) * 0.5 * 0.03 + 0.5) * 0.5) {
         return true;
     }
     let w = solid_depth(q);
@@ -3275,13 +3288,13 @@ fn layer_disagrees(q: vec2<u32>) -> bool {
     return nearest_solid < w - (w * 0.03 + 0.5);
 }
 
-var<workgroup> picked: array<u32, 192>;
 var<workgroup> picked_count: atomic<u32>;
 var<workgroup> picked_base: u32;
 
 // Picks the pixels the layer is traced for, after `cs_layer`: those that `layer_disagrees` about,
 // a thread for each four pixels (a group of 16 by 16), put in `layer_work`'s list by the group in
-// one run, and the groups of `cs_layer_fix` made as many as they need.
+// one run, and the groups of `cs_layer_fix` made as many as they need. (Each thread keeps its own
+// until the run has its place.)
 @compute @workgroup_size(8, 8)
 fn cs_layer_pick(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) local: u32) {
     let skip = trace.flags >> 8u;
@@ -3291,12 +3304,17 @@ fn cs_layer_pick(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_in
     }
     workgroupBarrier();
     let p = id.xy * LAYER_STEP;
+    // The pixels this thread picks, three at most, and their places in the group's run.
+    var codes = vec3<u32>(0u);
+    var places = vec3<u32>(0u);
+    var mine = 0u;
     if (on && p.x < trace.width && p.y < trace.height) {
         for (var k = 1u; k < LAYER_STEP * LAYER_STEP; k++) {
             let q = p + vec2<u32>(k % LAYER_STEP, k / LAYER_STEP);
             if (q.x < trace.width && q.y < trace.height && layer_disagrees(q)) {
-                let slot = atomicAdd(&picked_count, 1u);
-                picked[slot] = q.y * trace.width + q.x;
+                places[mine] = atomicAdd(&picked_count, 1u);
+                codes[mine] = q.y * trace.width + q.x;
+                mine++;
             }
         }
     }
@@ -3305,12 +3323,14 @@ fn cs_layer_pick(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_in
     if (local == 0u && n > 0u) {
         let first = atomicAdd(&layer_work[0], n);
         picked_base = first;
-        atomicMax(&layer_work[1], (first + n + 63u) / 64u);
+        // (No more groups than every card takes: what is past them stays untraced, and is given
+        // the layer of the pixels round it.)
+        atomicMax(&layer_work[1], min((first + n + 63u) / 64u, 65535u));
     }
     workgroupBarrier();
     let list = layer_list_at() + picked_base;
-    for (var i = local; i < n; i += 64u) {
-        atomicStore(&layer_work[list + i], picked[i]);
+    for (var i = 0u; i < mine; i++) {
+        atomicStore(&layer_work[list + places[i]], codes[i]);
     }
 }
 
