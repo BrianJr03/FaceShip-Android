@@ -1493,7 +1493,7 @@ impl Host {
             return Prompts::Wii;
         }
         // On a touch screen's controls likewise: they show the same pictures.
-        if self.settings.prompts == PromptStyle::Auto && self.fingers_shown && !self.tracker.gamepad_leads() {
+        if self.settings.prompts == PromptStyle::Auto && self.fingers_shown && !self.tracker.on_gamepad() {
             return Prompts::Wii;
         }
         self.settings.prompts.shown(self.tracker.device())
@@ -2229,6 +2229,24 @@ mod tests {
         assert!(h.touch_wanted(), "a finger brings them back");
         h.settings.touch_controls = TouchControls::Off;
         assert!(!h.touch_wanted());
+    }
+
+    #[test]
+    fn touch_controls_kept_on_show_the_remotes_prompts_beside_an_untouched_gamepad() {
+        let mut h = Host::new();
+        h.settings.touch_controls = TouchControls::On;
+        h.test_pads = vec![plugged(PadKind::Xbox, Pad::default())];
+        h.test_now = Some(1.0);
+        h.sample();
+        h.fingers_shown = h.touch_wanted();
+        assert!(h.fingers_shown);
+        assert_eq!(h.prompts(), Prompts::Wii, "the pictures on the screen's controls");
+        let mut pressed = Pad::default();
+        pressed.set_button(PadButton::South, true);
+        h.test_pads = vec![plugged(PadKind::Xbox, pressed)];
+        h.test_now = Some(2.0);
+        h.sample();
+        assert_eq!(h.prompts(), Prompts::Gamepad(PadKind::Xbox), "the pad's, once it is played on");
     }
 
     #[test]
