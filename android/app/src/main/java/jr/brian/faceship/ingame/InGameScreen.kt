@@ -141,6 +141,15 @@ private fun RunActions(
                 modifier = Modifier.weight(1f).fillMaxHeight(),
             )
         }
+        if (onResume != null && state.panel == InGamePanel.Run && state.touchLayoutEditable) {
+            TouchActionButton(
+                text = stringResource(R.string.ingame_edit_touch),
+                onClick = { onIntent(InGameIntent.EditTouchLayout) },
+                enabled = !state.quitting,
+                compact = true,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+            )
+        }
         TouchActionButton(
             text = stringResource(secondary.labelRes),
             onClick = { onIntent(secondary.intent) },

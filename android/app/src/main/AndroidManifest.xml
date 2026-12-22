@@ -45,6 +45,14 @@
             android:theme="@style/Theme.FaceShip.Game"
             android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
             android:preferMinimalPostProcessing="true" />
+        <!-- Settings' Edit layout for the touch controls: landscape like the game, so it edits the
+             game's window shape. Folding or unfolding mid-edit keeps the edits in memory. -->
+        <activity
+            android:name=".touch.TouchLayoutEditorActivity"
+            android:exported="false"
+            android:screenOrientation="sensorLandscape"
+            android:theme="@style/Theme.FaceShip.Game"
+            android:configChanges="orientation|screenLayout|screenSize|smallestScreenSize|uiMode|keyboard|keyboardHidden|navigation" />
         <!-- Settings' Share for crash reports. -->
         <provider
             android:name="androidx.core.content.FileProvider"

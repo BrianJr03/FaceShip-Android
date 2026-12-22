@@ -3,6 +3,7 @@ package jr.brian.faceship.settings
 import java.io.File
 import javax.xml.parsers.DocumentBuilderFactory
 import jr.brian.faceship.loadouts.PrefsLoadoutRepository
+import jr.brian.faceship.touch.TouchLayoutStore
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.w3c.dom.Element
@@ -12,10 +13,11 @@ class BackupRulesTest {
     private val expected = setOf(
         "sharedpref" to "${PrefsSettingsRepository.PREFS}.xml",
         "sharedpref" to "${PrefsLoadoutRepository.PREFS}.xml",
+        "file" to TouchLayoutStore.FILE_NAME,
     )
 
     @Test
-    fun `cloud backup and device transfer keep only settings and loadouts`() {
+    fun `cloud backup and device transfer keep only settings, loadouts and touch layouts`() {
         val root = parse(DATA_EXTRACTION_RULES)
         for (section in listOf(CLOUD_BACKUP, DEVICE_TRANSFER)) {
             val element = root.getElementsByTagName(section).item(0) as Element

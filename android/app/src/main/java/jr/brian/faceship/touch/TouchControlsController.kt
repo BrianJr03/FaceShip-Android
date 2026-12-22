@@ -73,6 +73,8 @@ class TouchControlsController(
 ) {
     private val mode = TouchControlsSetting.mode(activity)
     private val opacity = TouchControlsSetting.opacity(activity)
+    private val theme = ThemeSetting.theme(activity)
+    private val avoidCutout = ScreenSetting.avoidCutout(activity)
 
     // The theme's touch tokens are these defaults everywhere; the views' layout is set outside composition.
     private val tokens = FsTouchControls()
@@ -86,6 +88,10 @@ class TouchControlsController(
     private var watcher: InputWatcher? = null
     private val inputManager = activity.getSystemService(InputManager::class.java)
     private val views = mutableMapOf<TouchPart, ComposeView>()
+    private val store = TouchLayoutStore.of(activity)
+    private val saved = MutableStateFlow(TouchLayouts())
+    private var editor: TouchLayoutEditorDialog? = null
+    private var editing: TouchEditorSession? = null
 
     // android.R: the app's own R is imported.
     private val content: ViewGroup = activity.findViewById(android.R.id.content)
@@ -93,9 +99,14 @@ class TouchControlsController(
     private val visible = state.map { it.visible }.distinctUntilChanged()
     private val hintShowing = combine(visible, hintDismissed) { shown, dismissed -> shown && !dismissed }
 
-    private val layout: StateFlow<TouchLayout?> = gameWindow
-        .map { it?.let { w -> TouchFrame(w.width, w.height, w.edges, tokens, w.pauseAtLeft).layout() } }
-        .stateIn(scope, SharingStarted.Eagerly, null)
+    private val layout: StateFlow<TouchLayout?> = combine(gameWindow, saved) { window, layouts ->
+        window?.let { w -> TouchFrame(w.width, w.height, w.edges, tokens, w.pauseAtLeft).let { it.layout(layouts[it.bucket]) } }
+    }.stateIn(scope, SharingStarted.Eagerly, null)
+
+    /** Whether the pause screen offers the layout editor: the controls are in use this run. */
+    val editable: StateFlow<Boolean> = state
+        .map { mode != TouchControlsMode.Off && it.attach == TouchControlsState.PadAttach.Attached }
+        .stateIn(scope, SharingStarted.Eagerly, false)
 
     private val devices = object : InputManager.InputDeviceListener {
         override fun onInputDeviceAdded(deviceId: Int) = padsChanged()
@@ -114,6 +125,7 @@ class TouchControlsController(
     }
 
     private fun start(inGame: StateFlow<InGameUiState>) {
+        scope.launch { saved.value = withContext(Dispatchers.IO) { store.load() } }
         TouchPart.entries.forEach(::addPartView)
         addHint()
         content.addOnLayoutChangeListener(sizeWatcher)
@@ -139,8 +151,32 @@ class TouchControlsController(
         input.releaseAll()
     }
 
+    /**
+     * Opens the layout editor over the game (from the pause screen, before it closes, so the game
+     * stays paused). Done or Back saves the layouts and the controls take them at once.
+     */
+    fun editLayout() {
+        if (editor != null || activity.isFinishing) return
+        val session = TouchEditorSession(saved.value)
+        editing = session
+        editor = TouchLayoutEditorDialog(activity, onBack = ::finishEditing) {
+            OverlayTheme { TouchLayoutEditorHost(session = session, onDone = ::finishEditing) }
+        }.also { it.show() }
+    }
+
+    private fun finishEditing() {
+        val layouts = editing?.state?.layouts ?: return
+        saved.value = layouts
+        scope.launch(Dispatchers.IO) { store.save(layouts) }
+        editor?.dismiss()
+        editor = null
+        editing = null
+    }
+
     /** The game is ending; the pad goes with its process. */
     fun release() {
+        editor?.dismiss()
+        editor = null
         input.releaseAll()
         scope.cancel()
         inputManager?.unregisterInputDeviceListener(devices)
@@ -241,9 +277,19 @@ class TouchControlsController(
         }
     }
 
+    /** The player's theme for the views over the game, laid out left to right whatever the language. */
+    @Composable
+    private fun OverlayTheme(body: @Composable () -> Unit) {
+        FsTheme(theme = theme, animateStars = false, starPointer = false) {
+            CompositionLocalProvider(
+                LocalAvoidCutout provides avoidCutout,
+                LocalLayoutDirection provides LayoutDirection.Ltr,
+                content = body,
+            )
+        }
+    }
+
     private fun addOverlayView(id: Int, params: FrameLayout.LayoutParams, hideFromAccessibility: Boolean, body: @Composable () -> Unit): ComposeView {
-        val theme = ThemeSetting.theme(activity)
-        val avoidCutout = ScreenSetting.avoidCutout(activity)
         val view = ComposeView(activity).apply {
             this.id = id
             descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
@@ -252,15 +298,7 @@ class TouchControlsController(
             setViewTreeLifecycleOwner(owner)
             setViewTreeViewModelStoreOwner(owner)
             setViewTreeSavedStateRegistryOwner(owner)
-            setContent {
-                FsTheme(theme = theme, animateStars = false, starPointer = false) {
-                    CompositionLocalProvider(
-                        LocalAvoidCutout provides avoidCutout,
-                        LocalLayoutDirection provides LayoutDirection.Ltr,
-                        content = body,
-                    )
-                }
-            }
+            setContent { OverlayTheme(body) }
         }
         owner.resume()
         activity.addContentView(view, params)

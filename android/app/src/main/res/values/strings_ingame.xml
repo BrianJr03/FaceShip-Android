@@ -48,4 +48,13 @@
     <string name="touch_layout_bucket_phone">Phone layout</string>
     <string name="touch_layout_bucket_large">Large screen layout</string>
     <string name="touch_layout_bucket_portrait">Upright layout</string>
+    <string name="touch_editor_hint">Drag a control to move it. Pinch it, or pick it and use Smaller and Larger, to resize.</string>
+    <string name="touch_editor_overlap">Outlined controls overlap another control or the pause button, so they may be hard to press.</string>
+    <string name="touch_editor_smaller">Smaller</string>
+    <string name="touch_editor_larger">Larger</string>
+    <string name="touch_editor_hide">Hide</string>
+    <string name="touch_editor_show">Show</string>
+    <string name="touch_editor_reset">Reset to default</string>
+    <string name="touch_editor_done">Done</string>
+    <string name="ingame_edit_touch">Touch controls</string>
 </resources>

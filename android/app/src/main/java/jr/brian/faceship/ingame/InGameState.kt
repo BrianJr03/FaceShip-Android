@@ -26,6 +26,8 @@ data class InGameUiState(
     val reportStatus: ReportStatus? = null,
     /** One screen: the run deck is open over the game as the pause overlay. */
     val paused: Boolean = false,
+    /** The touch controls are in use this run, so the pause overlay offers their layout editor. */
+    val touchLayoutEditable: Boolean = false,
 ) {
     val confirmingQuit: Boolean get() = panel == InGamePanel.ConfirmQuit
 }
@@ -45,6 +47,9 @@ sealed interface InGameIntent {
      * a question first, else the pause overlay opens, or closes when open. Never ends the game.
      */
     data object SystemBack : InGameIntent
+
+    /** The pause overlay's Touch controls: it closes as the layout editor opens over the game. */
+    data object EditTouchLayout : InGameIntent
 
     data object RequestQuit : InGameIntent
     data object ConfirmQuit : InGameIntent
@@ -80,6 +85,7 @@ fun InGameUiState.reduce(intent: InGameIntent): InGameUiState {
             paused -> reduce(InGameIntent.Resume)
             else -> reduce(InGameIntent.Pause)
         }
+        InGameIntent.EditTouchLayout -> if (paused && touchLayoutEditable && !quitting && panel == InGamePanel.Run) copy(paused = false) else this
         InGameIntent.RequestQuit -> if (quitting || report?.saving == true) this else copy(panel = InGamePanel.ConfirmQuit)
         InGameIntent.CancelQuit -> if (confirmingQuit) copy(panel = InGamePanel.Run) else this
         // The overlay closes first so the game has focus back (SDL resumes) to hear the quit.

@@ -90,13 +90,62 @@ class TouchFrame(
 
     val defaults: Map<TouchPart, TouchRect> by lazy { defaultRects() }
 
-    /** Every part where the defaults put it. */
-    fun layout(): TouchLayout = TouchLayout(
+    /** The safe area's shorter side, which saved sizes are shares of. */
+    private val unit: Float get() = min(safe.width, safe.height)
+
+    /** [rect] as a saved placement: its center as shares of [safe], its size as shares of its shorter side. */
+    fun placementOf(rect: TouchRect, hidden: Boolean = false) = TouchPlacement(
+        x = (rect.centerX - safe.left) / safe.width,
+        y = (rect.centerY - safe.top) / safe.height,
+        width = rect.width / unit,
+        height = rect.height / unit,
+        hidden = hidden,
+    )
+
+    /** Where [placement] puts [part] in this window, [fit] to it. */
+    fun rectOf(part: TouchPart, placement: TouchPlacement): TouchRect = fit(
+        part,
+        TouchRect.centered(
+            safe.left + placement.x * safe.width,
+            safe.top + placement.y * safe.height,
+            placement.width * unit,
+            placement.height * unit,
+        ),
+    )
+
+    /**
+     * [rect] no smaller than [minSize], no larger than [FsTouchControls.maxScale] times its
+     * [natural] size or [safe], then moved inside [safe]. Buttons, sticks and the D-pad keep their
+     * shape; the left stick's zone can be any rectangle.
+     */
+    fun fit(part: TouchPart, rect: TouchRect): TouchRect {
+        val least = minSize(part)
+        val most = natural(part) * tokens.maxScale
+        val width: Float
+        val height: Float
+        if (part == TouchPart.LeftStick) {
+            width = rect.width.coerceIn(least.width, max(least.width, min(most.width, safe.width)))
+            height = rect.height.coerceIn(least.height, max(least.height, min(most.height, safe.height)))
+        } else {
+            val shape = natural(part)
+            val k = (rect.width / shape.width).takeIf { it.isFinite() && it > 0f } ?: 1f
+            val lo = max(least.width / shape.width, least.height / shape.height)
+            val hi = minOf(tokens.maxScale, safe.width / shape.width, safe.height / shape.height)
+            val scale = k.coerceIn(lo, max(lo, hi))
+            width = shape.width * scale
+            height = shape.height * scale
+        }
+        return TouchRect.centered(rect.centerX, rect.centerY, width, height).movedInside(safe)
+    }
+
+    /** Every part where [placements] put it (the player's layout for this [bucket]), else where the defaults do. */
+    fun layout(placements: Map<TouchPart, TouchPlacement>? = null): TouchLayout = TouchLayout(
         width = width,
         height = height,
         safe = safe,
         pauseCorner = pauseCorner,
-        rects = defaults,
+        rects = if (placements == null) defaults else defaults.mapValues { (part, rect) -> placements[part]?.let { rectOf(part, it) } ?: rect },
+        hidden = placements.orEmpty().filterValues { it.hidden }.keys,
         stickShare = tokens.stickShare,
         minStick = tokens.minStick.value,
         knobShare = tokens.knobShare,

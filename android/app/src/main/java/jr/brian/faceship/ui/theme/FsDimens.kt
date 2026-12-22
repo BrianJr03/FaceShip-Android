@@ -179,4 +179,14 @@ data class FsTouchControls(
     /** How far a press lifts a control's opacity (the player's setting at rest) toward fully opaque. */
     val pressedLift: Float = 0.6f,
     val hintMaxWidth: Dp = 420.dp,
+    /** Layout editor: one Smaller or Larger step, and the largest a control gets over its default size. */
+    val resizeStep: Float = 1.15f,
+    val maxScale: Float = 2f,
+    /** Layout editor: the game or sky behind it, and the controls and a hidden control's opacity. */
+    val editorScrimAlpha: Float = 0.6f,
+    val editorControlAlpha: Float = 0.9f,
+    val hiddenAlpha: Float = 0.35f,
+    /** Layout editor: the left stick's zone fill, as an opacity of the glass. */
+    val zoneAlpha: Float = 0.4f,
+    val editorPanelMaxWidth: Dp = 640.dp,
 )

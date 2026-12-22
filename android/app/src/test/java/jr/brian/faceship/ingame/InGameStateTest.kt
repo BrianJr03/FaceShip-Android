@@ -9,6 +9,18 @@ import org.junit.Test
 class InGameStateTest {
 
     @Test
+    fun `touch controls in the pause overlay close it for the editor, only while they are in use`() {
+        val paused = InGameUiState(paused = true, touchLayoutEditable = true)
+        assertFalse(paused.reduce(InGameIntent.EditTouchLayout).paused)
+        val notInUse = InGameUiState(paused = true)
+        assertEquals(notInUse, notInUse.reduce(InGameIntent.EditTouchLayout))
+        val playing = InGameUiState(touchLayoutEditable = true)
+        assertEquals(playing, playing.reduce(InGameIntent.EditTouchLayout))
+        val asking = paused.reduce(InGameIntent.RequestQuit)
+        assertEquals(asking, asking.reduce(InGameIntent.EditTouchLayout))
+    }
+
+    @Test
     fun `quit asks first and cancel keeps playing`() {
         val asking = InGameUiState().reduce(InGameIntent.RequestQuit)
         assertTrue(asking.confirmingQuit)

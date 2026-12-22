@@ -112,6 +112,7 @@ public class GameActivity extends SDLActivity {
         bottomScreen = new InGameScreenController(this, noMods, singleScreen, this::quitToMods);
         getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCallback);
         touchControls = new TouchControlsController(this, bottomScreen.getState());
+        bottomScreen.attachTouchLayoutEditor(touchControls.getEditable(), touchControls::editLayout);
     }
 
     private void onSystemBack() {

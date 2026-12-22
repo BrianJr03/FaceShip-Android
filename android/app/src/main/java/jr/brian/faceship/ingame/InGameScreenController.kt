@@ -98,6 +98,7 @@ class InGameScreenController(
     }
 
     private val pauseButtonOwner = PresentationOwner()
+    private var editTouchLayout: Runnable? = null
     private var pauseOverlay: PauseOverlayDialog? = null
 
     init {
@@ -147,10 +148,21 @@ class InGameScreenController(
         val before = mutableState.value
         val after = before.reduce(intent)
         mutableState.value = after
+        // The editor opens before the overlay closes, so the game never gets focus back between them.
+        if (intent == InGameIntent.EditTouchLayout && before.paused && !after.paused) editTouchLayout?.run()
         showPauseOverlay(after.paused)
         if (after.quitting && !before.quitting) onQuit.run()
         val problem = (after.panel as? InGamePanel.Report)?.problem
         if (problem != null && startsSaving(before, after)) saveReport(problem)
+    }
+
+    /**
+     * The touch controls' layout editor, offered in the pause overlay while [editable]; [edit]
+     * opens it over the game.
+     */
+    fun attachTouchLayoutEditor(editable: StateFlow<Boolean>, edit: Runnable) {
+        editTouchLayout = edit
+        scope.launch { editable.collect { on -> mutableState.update { it.copy(touchLayoutEditable = on) } } }
     }
 
     /** The system's Back from either screen: never ends the game, see [InGameIntent.SystemBack]. */

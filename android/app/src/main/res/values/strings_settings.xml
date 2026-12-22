@@ -170,4 +170,6 @@
     <string name="settings_touch_opacity_title">Opacity</string>
     <string name="settings_touch_opacity_description">How solid the controls look while you aren\'t pressing them.</string>
     <string name="settings_touch_opacity_value">%1$d%%</string>
+    <string name="settings_touch_edit_title">Edit layout</string>
+    <string name="settings_touch_edit_description">Move, resize or hide each control. A phone, a larger screen and an upright window each keep their own layout.</string>
 </resources>

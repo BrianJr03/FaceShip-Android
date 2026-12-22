@@ -3,4 +3,5 @@
 <full-backup-content>
     <include domain="sharedpref" path="settings.xml" />
     <include domain="sharedpref" path="loadouts.xml" />
+    <include domain="file" path="touch_layout.json" />
 </full-backup-content>
