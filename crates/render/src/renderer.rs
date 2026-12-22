@@ -32,7 +32,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-pub(crate) const FRAMES_IN_FLIGHT: usize = 2;
+/// Pictures recorded and not yet done by the graphics card, at most: each has its own buffers and
+/// descriptors. How many there are is [`Renderer::in_flight`].
+pub(crate) const FRAMES_IN_FLIGHT: usize = 3;
+/// And where the presenter does not show them: two are enough to keep the card busy with pictures that
+/// cost as much each.
+const FEWER_IN_FLIGHT: usize = 2;
 pub const EFB_WIDTH: u32 = 640;
 pub const EFB_HEIGHT: u32 = 528;
 /// The framebuffer lines the picture shows.
@@ -2813,6 +2818,13 @@ pub struct Renderer {
     pool: vk::CommandPool,
     frames: Vec<PerFrame>,
     current: usize,
+    /// How many pictures may be on their way at once: three where the presenter shows them at their
+    /// turns ([`crate::presenter`]). Of a game frame's pictures there one takes the card ten times as
+    /// long as the others, and the drawing thread three milliseconds and more: with two on their
+    /// way it could begin that one only when the last but one of the frame before was done, and the
+    /// card stood idle for the rest. (Cosmic Cove's pool: 90 pictures a second, or the game slowed to 56
+    /// frames; with three, 164 and 60.)
+    in_flight: usize,
     /// The render target drawn into: multisampled with `samples` above 1.
     efb_color: Image,
     efb_depth: Image,
@@ -2907,6 +2919,10 @@ pub struct Renderer {
     /// And how many pictures of a game frame are shown then (see [`Renderer::shown_of_traced`]),
     /// from when one more may be tried, and how long the wait after the last that did not fit was.
     shown_of_frame: u32,
+    under_load: crate::fit::UnderLoad,
+    /// How long after the one before each picture is shown, at the soonest (see
+    /// [`Renderer::show_apart`]).
+    apart: Option<Duration>,
     shown_more_from: Option<Instant>,
     shown_more_after: Duration,
     /// When one more was last shown, until fewer are again or it has held.
@@ -3981,7 +3997,7 @@ impl Renderer {
             let scale = efb_scale(picture.0, picture.1, internal, true, gpu.limits.max_image_dimension2_d);
             let drawn = vk::Extent2D { width: (EFB_WIDTH as f32 * scale[0]).round() as u32, height: (PICTURE_LINES as f32 * scale[1]).round() as u32 };
             let shown = vk::Extent2D { width: picture.0, height: picture.1 };
-            backend.warm_up(&gpu, vk::Extent2D { width: drawn.width.min(shown.width), height: drawn.height.min(shown.height) }, shown, validation)
+            backend.warm_up(&gpu, vk::Extent2D { width: drawn.width.min(shown.width), height: drawn.height.min(shown.height) }, shown, validation, Self::color_for(&gpu, &settings, host.is_some()) == Color::Hdr)
         });
         if framegen.is_some() && (gpu.fg_queues.is_none() || backend.is_none() || !gpu.independent_blend) {
             framegen = None;
@@ -4311,6 +4327,7 @@ impl Renderer {
         let mix_shown_lines = settings.line_blend || std::env::var("SB4_COPY_FILTER").as_deref() == Ok("console");
         let log = settings.frame_log.clone().map(FrameLog::new);
         let ahead = Arc::new(StagingAhead::new(gpu.host_buffer_maker(), if hd.is_some() { HD_UPLOAD_BUDGET as u64 } else { 0 }));
+        let in_flight = if gpu.presenter.is_some() { FRAMES_IN_FLIGHT } else { FEWER_IN_FLIGHT };
         let mut renderer = Renderer {
             gpu,
             alloc,
@@ -4385,6 +4402,7 @@ impl Renderer {
             pool,
             frames,
             current: 0,
+            in_flight,
             efb_color,
             efb_depth,
             scene_depth: None,
@@ -4435,6 +4453,8 @@ impl Renderer {
             lit_again: false,
             traced_at: None,
             shown_of_frame: 1,
+            under_load: Default::default(),
+            apart: None,
             shown_more_from: None,
             shown_more_after: Duration::ZERO,
             shown_added_at: None,
@@ -5086,7 +5106,7 @@ impl Renderer {
         // (Large enough for the interface drawn over the upscaled picture too: see `Split`.)
         let words = [Some(self.efb_extent()), self.picture_extent().filter(|_| self.motion_wanted())].into_iter().flatten().map(cover_words).max().unwrap_or(0);
         self.cover_words = words;
-        for _ in 0..FRAMES_IN_FLIGHT {
+        for _ in 0..self.in_flight {
             match self.gpu.create_arena(words, 4, vk::BufferUsageFlags::STORAGE_BUFFER) {
                 Ok(arena) => self.cover.push(arena),
                 Err(e) => {
@@ -6388,7 +6408,7 @@ impl Renderer {
         // (With no upscaler: of a game frame's pictures one is traced, and the frame before drawn
         // as the game made it and those shown between cost what one lit again does. As a third of
         // what a game frame's pictures take together, which is how `Pace::keep_up` counts.)
-        if self.tracing_wanted() && self.upscale.is_none() && !self.generates_frames() {
+        if self.counts_shown() {
             let between = self.between_ms.unwrap_or(gpu * LIT_AGAIN_COST);
             return Some((gpu + between * self.shown_of_frame as f32) / 3.0);
         }
@@ -6437,7 +6457,8 @@ impl Renderer {
     /// it (half a minute at most), the wait is twice as long, up to a minute. (Each time fewer were shown it was twice as
     /// long: a scene that began with some costly pictures, three shown, then two, then one, was
     /// shown at the game's sixty a second for the next half minute, at 8 ms a traced picture.)
-    /// The window goes by this count alone (see `Pace::keep_up`).
+    /// The window goes by this count alone (see `Pace::keep_up`), and says whether another of the
+    /// game's frames `waits` already.
     /// (It had a rule of its own for when frames go between, with other margins: a traced picture
     /// that took long as a scene began left it showing the game's sixty frames a second for two
     /// minutes of a scene in which two pictures a game frame fitted, at 5120 by 2160 on an RTX
@@ -6451,6 +6472,7 @@ impl Renderer {
     fn count_shown_anew(&mut self) {
         (self.shown_of_frame, self.shown_more_from, self.shown_more_after, self.shown_added_at, self.shown_timed) = (1, None, Duration::ZERO, None, 0);
         (self.gpu_ms, self.between_ms, self.gpu_most) = (None, None, None);
+        self.under_load = Default::default();
     }
 
     /// Another scene (a cut, a warp, another galaxy): the wait the last one's tries of one more
@@ -6459,19 +6481,43 @@ impl Renderer {
     /// doubled the wait, up to a minute, and nothing but a new size or new settings undid it: the
     /// longer a session was played, the longer each stretch at one picture a game frame lasted,
     /// in scenes that could show two.) What pictures cost on average is kept, to be timed anew.
-    fn pace_scene_anew(&mut self) {
+    /// (The window says when: a cut between two game frames, not every time the pictures before are
+    /// forgotten, which one game frame shown as it comes after another blended was too: the wait
+    /// was gone each time one more did not hold, and the pool's scene, which had time for one, tried two
+    /// or three twice a second.)
+    pub fn pace_scene_anew(&mut self) {
         (self.shown_more_after, self.shown_more_from, self.shown_added_at) = (Duration::ZERO, None, None);
         self.gpu_most = self.gpu_ms;
+        self.under_load.scene_anew();
     }
 
-    pub fn shown_of_traced(&mut self, period: f32, most: u32) -> Option<u32> {
-        if !(self.tracing_wanted() && self.upscale.is_none() && !self.generates_frames()) {
+    pub fn shown_of_traced(&mut self, period: f32, most: u32, waits: bool) -> Option<u32> {
+        if !self.counts_shown() {
             return None;
         }
         let gpu = self.gpu_ms?;
         let between = self.between_ms.unwrap_or(gpu * LIT_AGAIN_COST).max(0.05);
         let now = Instant::now();
         let before = self.shown_of_frame.clamp(1, most.max(1));
+        // (By what they take while they are shown, except as it was found out on an NVIDIA card with
+        // no upscaler, whose rule follows.)
+        if self.upscale.is_some() || !self.gpu.nvidia {
+            // (Development aid: `SB4_PT_SHOWN=<n>` shows that many whatever they take.)
+            static GIVEN: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+            let given = *GIVEN.get_or_init(|| std::env::var("SB4_PT_SHOWN").ok().and_then(|v| v.trim().parse().ok()));
+            let shown = match given {
+                Some(given) => given.clamp(1, most.max(1)),
+                None => self.under_load.count(most, gpu, between, period, self.shown_timed, waits, now),
+            };
+            if shown != before {
+                if log_on() {
+                    eprintln!("[pace] {shown} pictures of a game frame, not {before}, of the {most} the screen shows: {gpu:.1} ms a traced one, {between:.1} one between, {period:.1} between game frames");
+                }
+                self.shown_timed = 0;
+            }
+            self.shown_of_frame = shown;
+            return Some(shown);
+        }
         // (One more by what the pictures cost as they are shown now: a dozen traced ones timed
         // since the count last changed, which is what the average is of.)
         const TIMED_FIRST: u32 = 12;
@@ -6501,6 +6547,29 @@ impl Renderer {
         }
         self.shown_of_frame = shown;
         Some(shown)
+    }
+
+    /// Has pictures shown `apart` one after another at the soonest, where the card's queues allow it
+    /// (see [`crate::presenter`]), or each as soon as the card is done with it (`None`).
+    pub fn show_apart(&mut self, apart: Option<Duration>) {
+        self.apart = apart;
+    }
+
+    /// Whether the count of [`Renderer::shown_of_traced`] decides how many pictures of a game frame are
+    /// shown: while path tracing with no upscaler, and with FSR or XeSS, whose own picture is the one
+    /// traced. (With those it was all the screen shows or the game's frames alone: with FSR 4, whose
+    /// network makes a traced picture 11 ms of the 16.7 on a Radeon RX 7900 XT, the three pictures
+    /// did not fit by a hair, and 60 a second were shown where 120 to 175 are possible.)
+    /// And with FSR 4 whatever lights the scene: its own pictures cost several times those between
+    /// too. (The network's three milliseconds were measured as six with the card's clock down, and
+    /// frames between were left for good: 60 pictures a second.)
+    fn counts_shown(&self) -> bool {
+        let Some(upscale) = &self.upscale else { return self.tracing_wanted() && !self.generates_frames() };
+        (self.tracing_wanted() || upscale.backend.network())
+            && !self.generates_frames()
+            && self.motion_wanted()
+            && upscale.can_go_between()
+            && matches!(upscale.backend, upscale::Backend::Fsr(_) | upscale::Backend::OwnFsr | upscale::Backend::Xess(_))
     }
 
     /// Whether DLSS Ray Reconstruction denoises the light traced.
@@ -6567,6 +6636,12 @@ impl Renderer {
         crate::fsr3::runs_here(&self.gpu).is_ok()
     }
 
+    /// FSR 4 was asked for and is not what runs, the card or its driver having none: known once the first
+    /// picture's upscaler was made.
+    pub fn lacks_fsr4(&self) -> bool {
+        self.upscale.as_ref().and_then(|u| u.backend.lacks_four()) == Some(true)
+    }
+
     /// Apple's MetalFX can run here: a Mac whose MoltenVK hands over its Metal objects.
     pub fn runs_metalfx(&self) -> bool {
         cfg!(target_os = "macos") && self.gpu.metal_objects
@@ -6605,9 +6680,6 @@ impl Renderer {
             return;
         }
         self.trace_cut |= reset || before.is_none();
-        if reset || before.is_none() {
-            self.pace_scene_anew();
-        }
         let mut kept = self.motion_before.take().unwrap_or_else(|| std::mem::take(&mut self.motion_spare));
         kept.clear();
         self.motion_reset |= reset || before.is_none();
@@ -6806,7 +6878,7 @@ impl Renderer {
         }
         let d = self.gpu.device.clone();
         let f = self.current;
-        self.current = (self.current + 1) % FRAMES_IN_FLIGHT;
+        self.current = (self.current + 1) % self.in_flight;
         self.overlay.poll(&self.gpu, &mut self.alloc, self.setup_cmd);
         self.collect_pipelines();
         // Another frame than the last one drawn (0 numbers none): its register blocks are its own.
@@ -6945,7 +7017,9 @@ impl Renderer {
             // a third of it, then one, then two, lit it again at no steady beat, which flickered.)
             let again = if tracing && self.reconstructs() { 1000.0 } else { 3.0 };
             let times = if self.upscaled_of == frame.number { again } else { 1.2 };
-            let mut least = if tracing { Duration::from_secs_f32((self.gpu_ms.unwrap_or(0.0) * times / 1000.0).min(0.05)) } else { Duration::ZERO };
+            // (FSR 4's pictures are as far apart with no path tracing: the network is what costs then.)
+            let costly = tracing || self.upscale.as_ref().is_some_and(|u| u.backend.network());
+            let mut least = if costly { Duration::from_secs_f32((self.gpu_ms.unwrap_or(0.0) * times / 1000.0).min(0.05)) } else { Duration::ZERO };
             if self.shown_dumped.is_some() && shown_at_pace().is_none() {
                 // (Dumping every picture: the kit makes the first of each game frame, as it does
                 // where the card has time for no more, whatever the dumping takes.)
@@ -7884,7 +7958,7 @@ impl Renderer {
         // were held up went on and off with XeSS and lost up to a third. Not with vsync, where
         // presenting waits for the screen as it should.
         let draining = Instant::now();
-        let before = (f + FRAMES_IN_FLIGHT - 1) % FRAMES_IN_FLIGHT;
+        let before = (f + self.in_flight - 1) % self.in_flight;
         let unsynced = self.swapchain.as_ref().is_some_and(|sc| matches!(sc.mode, vk::PresentModeKHR::MAILBOX | vk::PresentModeKHR::IMMEDIATE));
         // (At a picture size of its own, as for the headset, the upscaler is not used. And it is
         // NVIDIA's presenting that holds the thread up: on a Radeon RX 7900 XT the wait only costs.)
@@ -7953,7 +8027,7 @@ impl Renderer {
                 anti_lag.mark(crate::anti_lag::Stage::Present, frame);
             }
             let generated = self.framegen.as_mut().is_some_and(|framegen| framegen.presenting(sc));
-            let queued = self.gpu.present(sc, &info);
+            let queued = self.gpu.present(sc, index, &info, self.apart);
             if let Some(waiting) = waiting {
                 waited += waiting.elapsed();
             }
@@ -8037,6 +8111,9 @@ impl Renderer {
             }
             if let Some(memory) = memory {
                 log.sample(memory);
+            }
+            if let Some(presenter) = &self.gpu.presenter {
+                log.presented(&presenter.times());
             }
         }
 
@@ -9482,7 +9559,8 @@ impl Renderer {
         }
         if let (Some(row), Some(log)) = (row, self.log.as_mut()) {
             let wait_us = span(data[1], data[2]) as f64 * f64::from(self.gpu.limits.timestamp_period) / 1e3;
-            log.gpu_time(row, (ms * 1000.0) as u32, wait_us as u32);
+            let end_us = (data[3] & mask) as f64 * f64::from(self.gpu.limits.timestamp_period) / 1e3;
+            log.gpu_time(row, (ms * 1000.0) as u32, wait_us as u32, end_us as u64);
             // The upscaler's share, read apart: a frame that did not reach it left them unwritten.
             let mut up = [0u64; 2];
             if upscale_timed

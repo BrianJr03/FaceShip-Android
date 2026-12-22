@@ -58,7 +58,7 @@
       {
         "id": "fsr",
         "label": "AMD FSR (AMD's own library)",
-        "note": "AMD's own FSR 3.1 upscaler and FSR 3 frame generation, from AMD's GitHub (73 MB). They work on any graphics card. Without it, FSR is still there: the game carries its own FSR 3.1 passes.",
+        "note": "AMD's own FSR 3.1 upscaler and FSR 3 frame generation, from AMD's GitHub (73 MB). They work on any graphics card; FSR 4, a neural network, comes with them for Radeon RX 6000 cards and newer. Without it, FSR is still there: the game carries its own FSR 3.1 passes.",
         "os": ["windows"],
         "args": ["--fsr", "--accept-amd-license"],
         "license": { "name": "AMD FidelityFX SDK license", "url": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/v2.4.0/Kits/FidelityFX/docs/license.md" }

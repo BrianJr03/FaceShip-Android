@@ -15,8 +15,8 @@ Remote, two new ways to play in a VR headset (Immersive, and First person throug
 path tracing that lights surfaces by what they are made of and runs much faster, AMD FSR on every
 system and Apple's MetalFX on a Mac, and many fixes (see [Status](#status)). From 1.1.2 on, a
 copy the setup program made updates itself from its launcher (see [Updates](#updates)). 1.1.4
-brings an app for Android, reads the Steam Controller without Steam, and mends what a reading of
-the whole code turned up.
+brings an app for Android and AMD FSR 4, reads the Steam Controller without Steam, and mends what
+a reading of the whole code turned up.
 
 ## What it does
 
@@ -32,9 +32,10 @@ the whole code turned up.
   at your screen's rate.
 - **Graphics.** Vulkan, MSAA, a render resolution from 50% to 800% of the window's, native HDR (HDR10 and
   scRGB) with a calibration screen, and on Windows the upscalers NVIDIA DLSS (with Ray
-  Reconstruction and frame generation), AMD FSR 3 (with frame generation) and Intel XeSS; on Linux
+  Reconstruction and frame generation), AMD FSR 3.1 (with frame generation), AMD FSR 4 (a neural
+  network, on Radeon RX 6000 cards and newer) and Intel XeSS; on Linux
   NVIDIA DLSS with Ray Reconstruction, through NVIDIA's driver (x86-64), and on Linux and macOS
-  the game's own FSR 3.1 upscaler (not yet run there). NVIDIA
+  the game's own FSR 3.1 upscaler. NVIDIA
   Reflex on Windows, and on Linux where NVIDIA's driver offers it. On macOS, HDR through EDR and a
   Low latency mode (experimental).
 - **Path tracing.** The whole game can be path traced: light, shadows, light from around and
@@ -86,7 +87,8 @@ has no use for.
 | Where it stands | played through | builds and passes its tests; played by contributors on an AMD card (the title screen and the intro) and an NVIDIA card (levels, on the monitor and in a headset) | the tools build; the game run through most galaxies on one Mac (an M5 Pro), and to the start of the first level on another (an M6 Mac mini) |
 | Setup program | run from a disc's files to a built launcher | run up to the build, under WSL | built on GitHub; not yet run |
 | Path tracing | yes | with the port's own denoiser; not yet seen on a Linux GPU | no (MoltenVK has no ray tracing) |
-| FSR 3.1 upscaler | AMD's program, or the game's own passes | the game's own passes (not yet run on Linux) | the game's own passes |
+| FSR 3.1 upscaler | AMD's program, or the game's own passes | the game's own passes (their repair in 1.1.3 was checked outside the game) | the game's own passes |
+| FSR 4 upscaler | AMD's program, on a Radeon RX 6000 or newer | no (FSR 3.1 in its place) | no (FSR 3.1 in its place) |
 | Apple MetalFX upscaler | no | no | yes |
 | DLSS and Ray Reconstruction | yes | through NVIDIA's driver, on x86-64 (run by a contributor on an RTX 4080 SUPER) | no |
 | XeSS, frame generation | yes | no | no |
@@ -329,7 +331,8 @@ kept) and goes on by itself when the game ends.
 
 **Upscaler kits.** Each is its maker's own program, fetched from the maker's release page into
 `hd/kits` (never into the repository), checked against a pinned hash, and optional: AMD FSR
-(73 MB; upscaling and frame generation, any graphics card), Intel XeSS (77 MB; any graphics card),
+(73 MB; FSR 3.1 upscaling and frame generation on any graphics card, and FSR 4 upscaling on a
+Radeon RX 6000 or newer), Intel XeSS (77 MB; any graphics card),
 and NVIDIA DLSS (276 MB; the Streamline kit with Ray Reconstruction, frame generation and Reflex;
 GeForce RTX cards only). NVIDIA's programs come under NVIDIA's own licences, which are kept with
 them in `hd/kits/dlss`, and while DLSS is on in the game, NVIDIA's driver updater runs at each
@@ -343,6 +346,17 @@ them through NGX, which comes with NVIDIA's Linux driver (`libnvidia-ngx.so.1`;
 too, which by the driver's README downloads newer DLSS from NVIDIA only where the system's NGX
 configuration allows it (`allow_ngx_updater` in `nvidia-ngx-conf.json`). FSR 3's frame generation
 and XeSS are Windows programs: on Linux they are neither offered nor fetched.
+
+**AMD FSR 4.** Graphics, Upscaler offers "AMD FSR 4" beside "AMD FSR 3.1" on Windows when AMD's FSR kit was
+fetched and a Radeon RX 6000 or newer (AMD's words) is among the graphics cards. It is FSR 4.1.2 of AMD's FidelityFX
+SDK 2.4.0, a neural network, from the same kit as FSR 3.1 (nothing more
+to fetch; it was not offered before only because the game asked the kit which versions it has without telling it the
+graphics card). It runs through Vulkan, takes the same render resolutions and frame generation as FSR 3.1, and is the
+anti-aliasing too. It has been run here on one Radeon RX 7900 XT and no other card. It costs the graphics card more: at a 3424x1346
+window on that card the upscaler takes about 3 ms a picture at every render resolution from Ultra performance to Native
+(FSR 3.1: 0.5 ms at Quality), so with path tracing fewer pictures between the game's own may fit. Where the card or its driver
+has no FSR 4, or the kit is not there, or the system is not Windows (Linux's FSR library is the older SDK's), FSR 3.1 runs
+in its place, and the settings page and the game's log say so. `upscaler = "fsr4"` is the setting's word.
 
 If the checkout is deep, the Windows linker can fail with `LNK1104` (paths over 260 characters):
 `sb4 build` then points cargo's intermediate files at a short folder itself, and says when the
@@ -756,9 +770,11 @@ a crash of one graphics driver on Linux and gave the programs the name FaceShip;
 [its release notes](https://github.com/tangerineturtle1/Faceship/releases/tag/v1.0.1) say how far
 those repairs were tried.
 
-1.1.4 brings an app for Android, reads the Steam Controller as it is, reads an Index controller's
-grips by how hard they are squeezed, mends a build stopped by a damaged download by itself, and has
-the repairs from a reading of the whole code, Change Version from the launcher among them
+1.1.4 brings an app for Android, AMD FSR 4 and evenly spaced pictures with path tracing on Radeon
+cards (a contributor's work, tried on one card), reads the Steam Controller as it is, reads an
+Index controller's grips by how hard they are squeezed, mends a build stopped by a damaged download
+by itself, and has the repairs from a reading of the whole code, Change Version from the launcher
+among them
 ([its release notes](https://github.com/tangerineturtle1/Faceship/releases/tag/v1.1.4)).
 1.1.3 makes Linux's setup program an AppImage, brings DLSS with Ray Reconstruction to Linux
 through NVIDIA's driver, and has fixes for Linux's speed and pictures, gamepads in a VR headset,

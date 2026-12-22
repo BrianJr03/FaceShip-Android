@@ -213,6 +213,21 @@ pub const WORDS: &[(&str, &str, &str)] = &[
         "Aquí, FSR es la versión propia del juego del escalador de AMD (código de AMD, licencia MIT): nada que descargar. En un Mac, Apple MetalFX es mucho más rápido.",
     ),
     (
+        "FSR 4 is AMD's neural network upscaler: several times the work of FSR 3.1 for the graphics card. Radeon RX 6000 and newer.",
+        "FSR 4 est le réseau de neurones d'AMD : plusieurs fois le travail de FSR 3.1 pour la carte graphique. Radeon RX 6000 et plus récentes.",
+        "FSR 4 es la red neuronal de AMD: varias veces el trabajo de FSR 3.1 para la tarjeta gráfica. Radeon RX 6000 y posteriores.",
+    ),
+    (
+        "This graphics card or its driver has no FSR 4 (it needs a Radeon RX 6000 or newer): FSR 3.1 runs in its place.",
+        "Cette carte graphique ou son pilote n'a pas FSR 4 (il faut une Radeon RX 6000 ou plus récente) : FSR 3.1 tourne à la place.",
+        "Esta tarjeta gráfica o su controlador no tiene FSR 4 (necesita una Radeon RX 6000 o posterior): FSR 3.1 funciona en su lugar.",
+    ),
+    (
+        "FSR 4 needs AMD's kit (`sb4 build --fsr` fetches it, on Windows) and a Radeon RX 6000 or newer: FSR 3.1 runs in its place.",
+        "FSR 4 nécessite le kit d'AMD (`sb4 build --fsr` le télécharge, sous Windows) et une Radeon RX 6000 ou plus récente : FSR 3.1 tourne à la place.",
+        "FSR 4 necesita el kit de AMD (`sb4 build --fsr` lo descarga, en Windows) y una Radeon RX 6000 o posterior: FSR 3.1 funciona en su lugar.",
+    ),
+    (
         "MetalFX needs a MoltenVK that hands over its Metal objects (VK_EXT_metal_objects): drawn without it.",
         "MetalFX a besoin d'un MoltenVK qui fournit ses objets Metal (VK_EXT_metal_objects) : rendu sans.",
         "MetalFX necesita un MoltenVK que entregue sus objetos Metal (VK_EXT_metal_objects): se dibuja sin él.",
@@ -248,9 +263,9 @@ pub const WORDS: &[(&str, &str, &str)] = &[
         "La generación de fotogramas DLSS funciona con el escalador DLSS: se muestra sin ella.",
     ),
     (
-        "FSR frame generation works with the FSR or XeSS upscaler: shown without it.",
-        "La génération d'images FSR fonctionne avec la mise à l'échelle FSR ou XeSS : affiché sans.",
-        "La generación de fotogramas FSR funciona con el escalador FSR o XeSS: se muestra sin ella.",
+        "FSR frame generation works with the FSR 3.1, FSR 4 or XeSS upscaler: shown without it.",
+        "La génération d'images FSR fonctionne avec la mise à l'échelle FSR 3.1, FSR 4 ou XeSS : affiché sans.",
+        "La generación de fotogramas FSR funciona con el escalador FSR 3.1, FSR 4 o XeSS: se muestra sin ella.",
     ),
     (
         "Makes a picture between each two the game draws, so the screen shows twice as many (NVIDIA RTX 40 cards and newer). Frame interpolation is off with it, and Reflex on.",
@@ -3284,7 +3299,7 @@ mod tests {
     /// without its line here would be English for a French or Spanish player.
     #[test]
     fn the_notes_under_the_upscaler_row_are_translated() {
-        use crate::settings::{DLSS_UPDATER_NOTE, FSR_CARD_NOTE, FSR_OWN_NOTE, FSR_OWN_NOTE_HERE, FSR_OWN_NOTE_MAC, upscaler_missing_note};
+        use crate::settings::{DLSS_UPDATER_NOTE, FSR4_CARD_NOTE, FSR4_NOTE, FSR_CARD_NOTE, FSR_OWN_NOTE, FSR_OWN_NOTE_HERE, FSR_OWN_NOTE_MAC, upscaler_missing_note};
         use sb4_settings::Upscaler;
         let notes = [
             FSR_OWN_NOTE,
@@ -3292,7 +3307,10 @@ mod tests {
             FSR_OWN_NOTE_MAC,
             FSR_CARD_NOTE,
             DLSS_UPDATER_NOTE,
+            FSR4_NOTE,
+            FSR4_CARD_NOTE,
             upscaler_missing_note(Upscaler::Fsr),
+            upscaler_missing_note(Upscaler::Fsr4),
             upscaler_missing_note(Upscaler::Xess),
             upscaler_missing_note(Upscaler::Dlss),
             upscaler_missing_note(Upscaler::MetalFx),

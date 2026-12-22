@@ -1030,6 +1030,8 @@ struct Pace {
     /// card has time for, as the renderer counts them (`Renderer::shown_of_traced`). It decides
     /// whether frames go between the game's own, see [`Pace::keep_up`].
     traced_shown: Option<u32>,
+    /// Another of the game's frames was waiting when the last was taken: drawing holds the game up.
+    held_up: bool,
     /// That count decided the last time (see [`Pace::keep_up`]).
     counted: bool,
     /// How many pictures' cost must fit between game frames for frames between to come back (see
@@ -1090,6 +1092,10 @@ struct Pace {
     shown_frame: Option<Arc<Frame>>,
     /// How the camera moved up to `shown_frame`, drawn as it came (see [`camera_before`]).
     came_camera: Option<Motion>,
+    /// Where the picture the upscaler made last was, when `shown_frame` was the one being blended towards
+    /// and the next game frame is shown as it comes: a share of the way from that frame to the
+    /// next, below 0.
+    shown_back: Option<f32>,
     /// `shown_frame` came whole and was drawn as it came: it is the one drawn again under the
     /// settings menu, `whole` being empty then (see [`App::draw_again`]).
     shown_whole: bool,
@@ -1151,6 +1157,7 @@ impl Pace {
             min_interval,
             between_traced: None,
             traced_shown: None,
+            held_up: false,
             counted: false,
             before: None,
             current: None,
@@ -1174,6 +1181,7 @@ impl Pace {
             shown_at: None,
             shown_frame: None,
             came_camera: None,
+            shown_back: None,
             shown_whole: false,
             motion_blocks: Vec::new(),
             behind: false,
@@ -1629,7 +1637,7 @@ impl App {
         // hair more than one of the screen's pictures is not two.)
         let steady = self.pace.steady_period();
         let most = (steady * refresh - 0.02).ceil().clamp(1.0, 32.0) as u32;
-        let fitting = self.renderer.shown_of_traced((steady * 1000.0) as f32, most);
+        let fitting = self.renderer.shown_of_traced((steady * 1000.0) as f32, most, self.pace.held_up);
         self.pace.traced_shown = fitting;
         self.pace.between_traced = if let Some(shown) = fitting {
             Some(Duration::from_secs_f64((self.pace.period / f64::from(shown.max(1))).max(1.0 / refresh)))
@@ -1640,6 +1648,7 @@ impl App {
         } else {
             None
         };
+        self.show_evenly();
         self.pace.back_pictures = if every { TRACED_BACK } else if self.pace.between_traced.is_some() { TRACED_SOME_BACK } else { 4.0 };
         // Pictures between the game's frames were left to frame generation: while it makes none
         // (it failed, and says why) they are FaceShip's own again, and its again once it does (a
@@ -1673,6 +1682,7 @@ impl App {
                 None => match self.frames.try_recv() {
                     Ok(frame) => {
                         took_one();
+                        self.pace.held_up = waiting() > 0;
                         let received = Instant::now();
                         let start = self.pace.start_time(&frame, received);
                         (Arc::new(frame), start, received)
@@ -1719,7 +1729,7 @@ impl App {
                         eprintln!("[pace] path traced, and the screen shows one picture of a game frame: its frames are shown as they come")
                     }
                     Some(true) if self.pace.traced_shown.is_some() => {
-                        eprintln!("[pace] path traced, one picture of a game frame is all the card has time for: its frames are shown as they come, with none between them")
+                        eprintln!("[pace] one picture of a game frame is all the card has time for: its frames are shown as they come, with none between them")
                     }
                     Some(true) => eprintln!(
                         "[pace] drawing falls behind the game ({:.1} ms a picture): its frames are shown as they come, with none between them (game frame {})",
@@ -1742,6 +1752,13 @@ impl App {
                     pace.behind_due = None;
                 }
                 pace.split = !shows(&frame) && !frame.commands.is_empty();
+                // (What the upscaler and the tracer gathered goes on: the picture shown last was on its
+                // way to `current`. Forgotten here, each change between frames between and none was
+                // a picture of bare noise and stairs.)
+                if let Some(last) = pace.current.take().filter(|_| pace.behind && whole) {
+                    (pace.shown_frame, pace.shown_whole) = (Some(last), true);
+                    pace.shown_back = pace.shown_at.map(|t| t - 1.0);
+                }
                 (pace.before, pace.current, pace.pairing) = (None, None, None);
                 pace.current_due = None;
                 // In VR each game frame is shown as it comes: the headset's frames show the last.
@@ -1763,6 +1780,14 @@ impl App {
             }
             pace.whole = None;
             pace.fast_unshown = false;
+            pace.shown_back = None;
+            // (And from game frames shown as they came: the last is the one before this.)
+            if pace.current.is_none()
+                && std::mem::take(&mut pace.shown_whole)
+                && let Some(last) = pace.shown_frame.take().filter(|last| last.number + 1 == frame.number)
+            {
+                (pace.current, pace.shown_at) = (Some(last), Some(1.0));
+            }
             pace.before = pace.current.take();
             if pace.before.is_some() {
                 let shown_apart = match (frame.due, pace.current_due) {
@@ -1791,6 +1816,9 @@ impl App {
             let pairing = Instant::now();
             // (Made while the frame waited for its turn, if it had to.)
             pace.pairing = pace.before.as_ref().map(|before| pace.pairer.take(before, &frame).unwrap_or_else(|| Pairing::new(before, &frame, camera.as_ref())));
+            if pace.pairing.as_ref().is_some_and(|p| p.cut) {
+                self.renderer.pace_scene_anew();
+            }
             self.renderer.log_arrival(&frame, received, pairing.elapsed());
             let pace = &mut self.pace;
             pace.current = Some(frame);
@@ -1803,6 +1831,14 @@ impl App {
             }
         }
         self.update_title();
+    }
+
+    /// Has the pictures of a game frame shown at even times where one of them is traced and others go
+    /// between (see `crate::presenter`), and each as it is done anywhere else.
+    fn show_evenly(&mut self) {
+        let pace = &self.pace;
+        let evenly = pace.traced_shown.is_some_and(|shown| shown > 1) && pace.interpolate && !pace.behind && !pace.fast && !pace.split && !self.in_vr;
+        self.renderer.show_apart(pace.interval().filter(|_| evenly));
     }
 
     /// How long until the frame-rate cap lets the next frame be shown, if it does not yet.
@@ -2004,10 +2040,14 @@ impl App {
             let camera = pace.came_camera.take();
             let pairing = pace.shown_frame.as_ref().map(|before| pace.pairer.take(before, &frame).unwrap_or_else(|| Pairing::new(before, &frame, camera.as_ref())));
             pace.came_camera = camera_before(&pairing);
+            let shown_at = pace.shown_back.take().unwrap_or(0.0);
+            if pairing.as_ref().is_some_and(|p| p.cut) {
+                self.renderer.pace_scene_anew();
+            }
             let result = match (pace.shown_frame.as_ref(), pairing.as_ref()) {
                 (Some(before), Some(pairing)) => {
                     let mut between = Between { pairing, before, current: &frame, t: None, shown: None };
-                    let reset = motion_from(&mut between, Some(0.0), &mut pace.motion_blocks);
+                    let reset = motion_from(&mut between, Some(shown_at), &mut pace.motion_blocks);
                     self.renderer.set_motion(Some(&mut pace.motion_blocks), reset);
                     self.renderer.render_blended(&frame, Some(&between), show)
                 }
@@ -2061,6 +2101,9 @@ impl App {
     /// the one after, or `None` if there is nothing to draw until the next game frame.
     fn tick(&mut self) -> Option<Duration> {
         self.menu.step(&mut self.renderer, self.vr.as_mut(), Nav::default(), &mut self.pace);
+        if self.renderer.lacks_fsr4() {
+            self.menu.menu.fsr4_falls_back();
+        }
         if self.platform.is_minimised() {
             return None;
         }
@@ -2825,6 +2868,8 @@ fn finish_create(
         // (Offered with AMD's program, or where the card runs the game's own passes of it.)
         fsr: fetched(sb4_settings::Upscaler::Fsr) && (fsr_kit || renderer.runs_own_fsr()),
         fsr_kit,
+        fsr4: fsr_kit && fetched(sb4_settings::Upscaler::Fsr4) && renderer.gpu_names().iter().any(|g| sb4_look::settings::may_run_fsr4(g)),
+        fsr4_falls_back: false,
         xess: fetched(sb4_settings::Upscaler::Xess),
         dlss: fetched(sb4_settings::Upscaler::Dlss) && renderer.gpu_names().iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
         metalfx: renderer.runs_metalfx(),

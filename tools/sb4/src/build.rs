@@ -650,7 +650,7 @@ pub fn describe(part: Part) -> String {
         Part::Fsr => {
             let size = sb4_kits::for_this_system("fsr").or(sb4_kits::find("fsr")).map(|k| k.download_words()).unwrap_or_default();
             if cfg!(windows) {
-                format!("AMD FSR ({size} to download): FSR 3.1 upscaling and FSR 3 frame generation, which run on any graphics card.")
+                format!("AMD FSR ({size} to download): FSR 3.1 upscaling and FSR 3 frame generation, which run on any graphics card, and FSR 4 upscaling, a neural network for Radeon RX 6000 cards and newer.")
             } else {
                 format!("AMD FSR ({size} to download): FSR 3.1 upscaling, which runs on any graphics card.")
             }

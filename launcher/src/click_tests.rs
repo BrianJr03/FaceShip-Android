@@ -1447,6 +1447,65 @@ fn fsr_is_offered_with_or_without_its_kit_and_stands_in_for_msaa() {
     assert_eq!(h.state.settings.graphics.msaa, 1);
 }
 
+/// FSR 4 is offered with AMD's kit and a Radeon RX 6000 or newer among the cards, and by neither alone;
+/// chosen, it has FSR's rows, is kept in the settings file, and where it is not offered but is what the
+/// file says, FSR 3.1's rows stand in for it.
+#[cfg(windows)]
+#[test]
+fn fsr4_is_offered_with_amds_kit_and_a_radeon_and_kept() {
+    use sb4_settings::{FrameGeneration, Upscaler};
+    let mut h = Harness::new("fsr4");
+    let kits = h.game.join("kits");
+    std::fs::create_dir_all(kits.join("fsr")).unwrap();
+    std::fs::write(kits.join("fsr").join(sb4_hd::KIT_STAMP), b"").unwrap();
+    std::fs::write(kits.join("fsr").join(sb4_hd::frame_generation_program("fsr").unwrap()), b"").unwrap();
+    let fsr4 = Id::new("upscaler").with(2usize);
+
+    // The kit and an NVIDIA card alone, or the processor's own graphics: Off and FSR 3.1.
+    for cards in [vec!["NVIDIA GeForce RTX 5090".to_string()], vec!["AMD Radeon(TM) Graphics".to_string()], vec![]] {
+        h.state.kits = Some(kits.clone());
+        h.state.gpus = cards.clone();
+        h.open_settings(Tab::Graphics);
+        h.frame(vec![]);
+        assert!(h.ctx.read_response(fsr4).is_none(), "no Radeon RX among {cards:?}: Off and FSR 3.1 only");
+    }
+    // A Radeon without the kit: nor.
+    h.state.kits = None;
+    h.state.gpus = vec!["AMD Radeon RX 7900 XT".into()];
+    h.frame(vec![]);
+    assert!(h.ctx.read_response(fsr4).is_none(), "no kit, no FSR 4");
+
+    // Both: it is the third in the list (Off, FSR 3.1, FSR 4), and chosen it has FSR's rows.
+    h.state.kits = Some(kits.clone());
+    h.state.gpus = vec!["NVIDIA GeForce RTX 5090".into(), "AMD Radeon RX 7900 XT".into()];
+    h.frame(vec![]);
+    assert!(h.ctx.read_response(Id::new("upscaler").with(3usize)).is_none(), "Off, FSR 3.1 and FSR 4 only");
+    h.click(fsr4);
+    assert_eq!(h.state.settings.graphics.upscaler, Upscaler::Fsr4);
+    assert!(h.ctx.read_response(Id::new("msaa").with(0usize)).is_none(), "it is the anti-aliasing");
+    assert!(h.ctx.read_response(Id::new("render_resolution")).is_some(), "the share list");
+    assert!(h.ctx.read_response(Id::new("internal_scale")).is_none());
+    h.click(Id::new("frame_generation").with(1usize));
+    assert_eq!(h.state.settings.graphics.frame_generation, FrameGeneration::Fsr, "FSR 3 frame generation goes with it");
+    // Kept over a restart.
+    h.state.save().unwrap();
+    let on_disk = Settings::load_from(&h.state.settings_path).unwrap();
+    assert_eq!((on_disk.graphics.upscaler, on_disk.graphics.frame_generation), (Upscaler::Fsr4, FrameGeneration::Fsr));
+    assert!(std::fs::read_to_string(&h.state.settings_path).unwrap().contains("upscaler = \"fsr4\""));
+
+    // The Radeon gone (the file went to another PC): FSR 4 is still the choice, and FSR 3.1's rows are there.
+    h.state.gpus = vec!["NVIDIA GeForce RTX 5090".into()];
+    h.frame(vec![]);
+    h.frame(vec![]);
+    assert_eq!(h.state.settings.graphics.upscaler, Upscaler::Fsr4, "not changed behind the player's back");
+    assert!(h.ctx.read_response(Id::new("msaa").with(0usize)).is_none(), "FSR 3.1 stands in: no MSAA row");
+    assert!(h.ctx.read_response(Id::new("render_resolution")).is_some(), "its share list");
+    assert!(h.ctx.read_response(Id::new("frame_generation").with(1usize)).is_some(), "and its frame generation");
+    // The list has FSR 4 in it still, so that it can be put back to Off.
+    h.click(Id::new("upscaler").with(0usize));
+    assert_eq!(h.state.settings.graphics.upscaler, Upscaler::Off);
+}
+
 /// DLSS is offered where its kit was fetched and there is an NVIDIA card; NVIDIA is credited
 /// wherever its kit is.
 #[cfg(windows)]
@@ -2651,8 +2710,8 @@ fn sweep_launcher(h: &mut Harness) -> Vec<Short> {
         (Tab::Display, &["monitor", "resolution", "screen_mode"][..]),
         (Tab::Graphics, &["upscaler", "render_resolution", "gpu"]),
         (Tab::Audio, &["audio_device"]),
-        (Tab::Controls, &["prompts"]),
-        (Tab::Game, &[]),
+        (Tab::Controls, &["co_star", "prompts"]),
+        (Tab::Game, &["language"]),
         (Tab::Vr, &["vr_theme", "vr_resolution"]),
     ]
     .into_iter()
@@ -2786,13 +2845,23 @@ fn sweep_states(h: &mut Harness) -> Vec<Short> {
         std::fs::write(kits.join(kit).join(sb4_hd::KIT_STAMP), b"").unwrap();
     }
     std::fs::write(kits.join("fsr").join(sb4_hd::FSR_LINUX_LIBRARY), b"").unwrap();
-    for upscaler in [Upscaler::Off, Upscaler::Fsr, Upscaler::Xess, Upscaler::Dlss] {
+    for upscaler in [Upscaler::Off, Upscaler::Fsr, Upscaler::Fsr4, Upscaler::Xess, Upscaler::Dlss] {
         reset(h);
         h.state.kits = Some(kits.clone());
+        // (A Radeon beside the NVIDIA card, for FSR 4 to be offered.)
+        if !h.state.gpus.iter().any(|g| g.contains("RX 7900")) {
+            h.state.gpus.push("AMD Radeon RX 7900 XT".into());
+        }
         h.state.settings.graphics.upscaler = upscaler;
         h.state.settings.graphics.reflex = Reflex::Boost;
         found.extend(look_at(h, &format!("Kits, {upscaler:?}"), graphics));
     }
+    // FSR 4 chosen where there is no Radeon RX to run it: FSR 3.1 stands in, and the page says so.
+    reset(h);
+    h.state.kits = Some(kits.clone());
+    h.state.gpus.retain(|g| !g.contains("RX 7900"));
+    h.state.settings.graphics.upscaler = Upscaler::Fsr4;
+    found.extend(look_at(h, "FSR 4 without a Radeon", graphics));
     // An upscaler chosen whose kit was not fetched.
     reset(h);
     h.state.settings.graphics.upscaler = Upscaler::Dlss;

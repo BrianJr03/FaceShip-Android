@@ -360,6 +360,10 @@ pub struct Kits {
     pub fsr: bool,
     /// AMD's own FSR program was fetched (Windows), and runs in place of the game's passes.
     pub fsr_kit: bool,
+    /// AMD FSR 4 can be offered: AMD's program was fetched (Windows), and there is a Radeon to run it.
+    pub fsr4: bool,
+    /// FSR 4 was asked for and the card or its driver has none, as the game found: FSR 3.1 runs.
+    pub fsr4_falls_back: bool,
     /// Intel XeSS's kit was fetched.
     pub xess: bool,
     /// NVIDIA DLSS's kit (NVIDIA Streamline) was fetched, and there is an NVIDIA card to run it.
@@ -396,10 +400,18 @@ pub const FSR_OWN_NOTE_MAC: &str = "FSR here is the game's own version of AMD's 
 /// of it (and AMD's program is not what runs): only the game's own menu can know that of the card.
 pub const FSR_CARD_NOTE: &str = "This graphics card cannot run the game's own FSR (it cannot write 16-bit images from compute shaders): drawn without it.";
 
+/// Under the Upscaler row while FSR 4 is chosen and can run: what it is, and what it takes.
+pub const FSR4_NOTE: &str = "FSR 4 is AMD's neural network upscaler: several times the work of FSR 3.1 for the graphics card. Radeon RX 6000 and newer.";
+/// The same where the card or its driver turned out to have no FSR 4.
+pub const FSR4_CARD_NOTE: &str = "This graphics card or its driver has no FSR 4 (it needs a Radeon RX 6000 or newer): FSR 3.1 runs in its place.";
+/// The same where AMD's program is not there, or no Radeon is.
+pub const FSR4_MISSING_NOTE: &str = "FSR 4 needs AMD's kit (`sb4 build --fsr` fetches it, on Windows) and a Radeon RX 6000 or newer: FSR 3.1 runs in its place.";
+
 /// Under the Upscaler row for an upscaler that is chosen and not offered: why it is not at work.
 pub fn upscaler_missing_note(upscaler: Upscaler) -> &'static str {
     match upscaler {
         Upscaler::Fsr => FSR_CARD_NOTE,
+        Upscaler::Fsr4 => FSR4_MISSING_NOTE,
         Upscaler::MetalFx if cfg!(target_os = "macos") => "MetalFX needs a MoltenVK that hands over its Metal objects (VK_EXT_metal_objects): drawn without it.",
         Upscaler::MetalFx => "MetalFX is Apple's, part of macOS: here the game is drawn without it.",
         Upscaler::Dlss if cfg!(all(target_os = "linux", target_arch = "x86_64")) => {
@@ -412,12 +424,29 @@ pub fn upscaler_missing_note(upscaler: Upscaler) -> &'static str {
     }
 }
 
+/// A graphics card by this name may run FSR 4: AMD says a Radeon RX 6000 or newer (or a Radeon PRO W6000 or newer), and of
+/// the processors' own graphics the newest (Radeon 880M and 890M, 8040S to 8060S, by a smaller network). The others
+/// ("AMD Radeon(TM) Graphics") and older Radeons are not among them; the card's driver has the last word, which
+/// FidelityFX gives once the game runs.
+pub fn may_run_fsr4(gpu: &str) -> bool {
+    // (Its number, of four figures: an RX 640 is an older card's name.)
+    let after = |marker: &str| {
+        let lower = gpu.to_ascii_lowercase();
+        let number: String = lower.find(marker).map(|at| lower[at + marker.len()..].chars().take_while(char::is_ascii_digit).collect())?;
+        (number.len() == 4).then(|| number.chars().next().and_then(|c| c.to_digit(10))).flatten()
+    };
+    let named = |names: &[&str]| names.iter().any(|name| gpu.to_ascii_lowercase().contains(name));
+    let card = [" rx ", " pro w"].iter().any(|marker| after(marker).is_some_and(|first| first >= 6));
+    named(&["radeon"]) && (card || named(&["880m", "890m", "8040s", "8050s", "8060s"]))
+}
+
 impl Kits {
     /// The note to show under the Upscaler row for `upscaler`'s own sake, if any: DLSS's
     /// updater, while DLSS is chosen and its kit is there to run.
     pub fn upscaler_note(&self, upscaler: Upscaler) -> Option<&'static str> {
         match upscaler {
             Upscaler::Dlss if self.offers(upscaler) => Some(DLSS_UPDATER_NOTE),
+            Upscaler::Fsr4 if self.offers(upscaler) => Some(if self.fsr4_falls_back { FSR4_CARD_NOTE } else { FSR4_NOTE }),
             Upscaler::Fsr if self.offers(upscaler) && !self.fsr_kit => Some(if cfg!(windows) {
                 FSR_OWN_NOTE
             } else if cfg!(target_os = "macos") && self.metalfx {
@@ -443,10 +472,22 @@ impl Kits {
         match upscaler {
             Upscaler::Off => true,
             Upscaler::Fsr => self.fsr,
+            Upscaler::Fsr4 => self.fsr4,
             Upscaler::Xess => self.xess,
             Upscaler::Dlss => self.dlss,
             Upscaler::MetalFx => self.metalfx,
         }
+    }
+
+    /// FSR 4 is what is chosen and is not offered, but FSR 3.1 is: it runs in its place (the game's own passes of it
+    /// where AMD's program is not there), and the rows under the Upscaler row are those of FSR.
+    pub fn stands_in(&self, upscaler: Upscaler) -> bool {
+        upscaler == Upscaler::Fsr4 && !self.offers(upscaler) && self.offers(Upscaler::Fsr)
+    }
+
+    /// Whether the game is upscaled with `upscaler` chosen: it is offered, or another FSR stands in for it.
+    pub fn upscales(&self, upscaler: Upscaler) -> bool {
+        upscaler != Upscaler::Off && (self.offers(upscaler) || self.stands_in(upscaler))
     }
 }
 
@@ -461,14 +502,14 @@ pub fn frame_generation_note(graphics: &sb4_settings::GraphicsSettings, kits: &K
             FrameGeneration::Dlss => "Needs NVIDIA's kit (`sb4 build --dlss` fetches it) and an NVIDIA RTX card: shown without it.",
             _ => "Its kit was not fetched (`sb4 build --fsr` fetches it): shown without it.",
         }
-    } else if generation != FrameGeneration::Off && !kits.offers(graphics.upscaler) {
+    } else if generation != FrameGeneration::Off && !kits.upscales(graphics.upscaler) && graphics.upscaler != Upscaler::Off {
         "The upscaler's kit is not there, so neither is frame generation: shown without it."
     } else if graphics.upscaler == Upscaler::Off {
         "Needs an upscaler: it makes its pictures from what the upscaler is given."
     } else if !generation.works_with(graphics.upscaler) {
         match generation {
             FrameGeneration::Dlss => "DLSS frame generation works with the DLSS upscaler: shown without it.",
-            _ => "FSR frame generation works with the FSR or XeSS upscaler: shown without it.",
+            _ => "FSR frame generation works with the FSR 3.1, FSR 4 or XeSS upscaler: shown without it.",
         }
     } else if generation == FrameGeneration::Dlss {
         "Makes a picture between each two the game draws, so the screen shows twice as many (NVIDIA RTX 40 cards and newer). Frame interpolation is off with it, and Reflex on."
@@ -1068,7 +1109,21 @@ impl Pages<'_> {
     /// A drop-down list: draws the closed field, opens the list on click (or A), steps through
     /// it with Left and Right, and returns the index picked.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn dropdown(
+    /// A row of choices: side by side while there are few enough to be read there, else a list (five
+    /// languages, or five ways to be the second player, were each half as wide as their words).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn choices_row(&mut self, ui: &Ui, cx: &Cx, rows: &mut Rows, label: &str, id: &str, labels: &[&str], current: Option<usize>) -> Option<usize> {
+        const SIDE_BY_SIDE: usize = 4;
+        if labels.len() <= SIDE_BY_SIDE {
+            return page::choice_row(ui, cx, rows, label, id, labels, current, true);
+        }
+        let control = rows.labeled(ui, cx, label, true);
+        let keys = rows.keys();
+        let shown = current.and_then(|i| labels.get(i)).copied().unwrap_or_default();
+        self.dropdown(ui, cx, control, Id::new(id), shown, labels.iter().map(|l| l.to_string()).collect(), current, keys)
+    }
+
+    fn dropdown(
         &mut self,
         ui: &Ui,
         cx: &Cx,
@@ -1844,7 +1899,8 @@ impl Pages<'_> {
         }
         let graphics = &self.settings.graphics;
         let chosen = graphics.upscaler;
-        let upscaling = chosen != Upscaler::Off && host.kits.offers(chosen);
+        // (FSR 4 where it cannot run is FSR 3.1, whose rows are then the ones that apply.)
+        let upscaling = host.kits.upscales(chosen);
         // (FSR runs everywhere, as the game's own passes where AMD's library is not there: it is
         // missing only where the card cannot run them.)
         let note = if chosen != Upscaler::Off && !host.kits.offers(chosen) {
@@ -2362,7 +2418,7 @@ impl Pages<'_> {
         let players = if phone() { &[CoStar::Off, CoStar::Gamepad][..] } else { &CoStar::ALL };
         let labels: Vec<&str> = players.iter().map(|p| p.label()).collect();
         let current = players.iter().position(|p| *p == self.settings.input.co_star);
-        if let Some(i) = page::choice_row(ui, cx, rows, "Co-Star Luma", "co_star", &labels, current, true) {
+        if let Some(i) = self.choices_row(ui, cx, rows, "Co-Star Luma", "co_star", &labels, current) {
             self.settings.input.co_star = players[i];
         }
         let note = match self.settings.input.co_star {
@@ -3510,6 +3566,43 @@ mod tests {
         assert_eq!(Kits { fsr: true, ..Kits::default() }.upscaler_note(Upscaler::Fsr), Some(if cfg!(windows) { FSR_OWN_NOTE } else { FSR_OWN_NOTE_HERE }));
         // Chosen, but its kit is not there: drawn without it, so Streamline never runs.
         assert_eq!(Kits::default().upscaler_note(Upscaler::Dlss), None);
+    }
+
+    /// FSR 4's notes: what it is while it runs, that FSR 3.1 runs where the card has none, and why
+    /// it is not offered; and FSR 3.1 stands in for it only where FSR 3.1 itself is on offer.
+    #[test]
+    fn fsr4_has_its_notes_and_fsr_stands_in_for_it() {
+        let kits = Kits { fsr: true, fsr_kit: true, fsr4: true, ..Kits::default() };
+        assert_eq!(kits.upscaler_note(Upscaler::Fsr4), Some(FSR4_NOTE));
+        assert_eq!(Kits { fsr4_falls_back: true, ..kits }.upscaler_note(Upscaler::Fsr4), Some(FSR4_CARD_NOTE));
+        // Not offered (no kit, no Radeon, not Windows): its note is the missing one, shown by the page.
+        let none = Kits { fsr4: false, ..kits };
+        assert_eq!(none.upscaler_note(Upscaler::Fsr4), None);
+        assert_eq!(upscaler_missing_note(Upscaler::Fsr4), FSR4_MISSING_NOTE);
+        assert!(none.stands_in(Upscaler::Fsr4) && none.upscales(Upscaler::Fsr4));
+        assert!(!kits.stands_in(Upscaler::Fsr4) && kits.upscales(Upscaler::Fsr4));
+        // Nothing stands in where FSR 3.1 is not there either, and FSR 3.1 is never stood in for.
+        let nothing = Kits::default();
+        assert!(!nothing.stands_in(Upscaler::Fsr4) && !nothing.upscales(Upscaler::Fsr4));
+        assert!(!none.stands_in(Upscaler::Fsr) && !none.stands_in(Upscaler::Xess) && !none.upscales(Upscaler::Off));
+        assert!(!may_run_fsr4("NVIDIA GeForce RTX 5090") && !may_run_fsr4("AMD Radeon(TM) Graphics") && !may_run_fsr4("AMD Radeon RX 580"));
+        assert!(may_run_fsr4("AMD Radeon RX 7900 XT") && may_run_fsr4("AMD Radeon RX 6600") && may_run_fsr4("AMD Radeon RX 9070 XT") && may_run_fsr4("AMD Radeon PRO W7800"));
+        assert!(may_run_fsr4("AMD Radeon(TM) 890M Graphics") && may_run_fsr4("AMD Radeon(TM) 8060S Graphics") && !may_run_fsr4("AMD Radeon 780M Graphics"));
+        assert!(may_run_fsr4("AMD Radeon RX 6600M") && !may_run_fsr4("AMD Radeon RX 640") && !may_run_fsr4("AMD Radeon RX 5700 XT") && !may_run_fsr4("Radeon RX Vega"));
+    }
+
+    /// FSR 4 chosen where only FSR 3.1 runs: the frame generation row is FSR's, not "its kit is not there".
+    #[test]
+    fn frame_generation_goes_with_fsr4_and_with_what_stands_in_for_it() {
+        let kits = Kits { fsr: true, fsr4: true, fsr_frame_generation: true, ..Kits::default() };
+        let mut graphics = sb4_settings::GraphicsSettings { frame_generation: FrameGeneration::Fsr, upscaler: Upscaler::Fsr4, ..Default::default() };
+        assert!(frame_generation_note(&graphics, &kits).starts_with("Makes a picture"));
+        let stood_in = Kits { fsr4: false, ..kits };
+        assert!(frame_generation_note(&graphics, &stood_in).starts_with("Makes a picture"));
+        let nothing = Kits { fsr: false, fsr4: false, ..kits };
+        assert!(frame_generation_note(&graphics, &nothing).starts_with("The upscaler's kit is not there"));
+        graphics.frame_generation = FrameGeneration::Dlss;
+        assert!(frame_generation_note(&graphics, &Kits { dlss_frame_generation: true, ..kits }).starts_with("DLSS frame generation works with"));
     }
 
     /// The Frame generation row says why it is not at work, and what it does when it is.

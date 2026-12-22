@@ -24,8 +24,10 @@
 use crate::gpu::{Allocator, Gpu, Image, barrier, barriers};
 use crate::fsr3;
 use crate::kits::{self, dlss, ffx, xess};
+use crate::linear::LinearPass;
 use crate::moved::{self, MovedPass};
 use crate::sky_albedo::SkyAlbedoPass;
+use crate::steady::{Drawn, Steady};
 use ash::vk;
 use std::path::Path;
 
@@ -38,7 +40,7 @@ pub(crate) const REACTIVE_FORMAT: vk::Format = vk::Format::R8_UNORM;
 pub(crate) enum Backend {
     /// Development aid: the picture stretched to the window's size, nothing more.
     Stretch,
-    /// AMD FSR 3.1, through the FidelityFX SDK's loader.
+    /// AMD FSR 3.1 or FSR 4, through the FidelityFX SDK's loader (see [`Backend::network`]).
     Fsr(std::sync::Arc<ffx::Ffx>),
     /// AMD FSR 3.1's upscaler as the renderer's own compute passes ([`fsr3`]): where AMD's program
     /// is not there (Linux, macOS, a Windows build that did not fetch it), or when asked for.
@@ -62,7 +64,11 @@ impl Backend {
         if std::env::var("SB4_UPSCALER").is_ok_and(|v| v == "stretch") {
             return Some(Backend::Stretch);
         }
-        if upscaler == sb4_settings::Upscaler::Fsr && (std::env::var_os("SB4_FSR_OWN").is_some() || kits.and_then(kits::fsr_program).is_none()) {
+        let fsr = matches!(upscaler, sb4_settings::Upscaler::Fsr | sb4_settings::Upscaler::Fsr4);
+        if fsr && (std::env::var_os("SB4_FSR_OWN").is_some() || kits.and_then(kits::fsr_program).is_none()) {
+            if upscaler == sb4_settings::Upscaler::Fsr4 {
+                eprintln!("[render] FSR 4 is on in the settings, and AMD's program for it is not there: FSR 3.1, the game's own passes of it, in its place");
+            }
             return Some(Backend::OwnFsr);
         }
         if upscaler == sb4_settings::Upscaler::MetalFx {
@@ -74,7 +80,7 @@ impl Backend {
         }
         let program = match upscaler {
             sb4_settings::Upscaler::Off => return None,
-            sb4_settings::Upscaler::Fsr => kits.and_then(kits::fsr_program),
+            sb4_settings::Upscaler::Fsr | sb4_settings::Upscaler::Fsr4 => kits.and_then(kits::fsr_program),
             sb4_settings::Upscaler::Xess => kits.and_then(kits::xess_program),
             sb4_settings::Upscaler::Dlss => kits.and_then(kits::dlss_program),
             sb4_settings::Upscaler::MetalFx => None,
@@ -89,7 +95,8 @@ impl Backend {
             return None;
         };
         let loaded = match upscaler {
-            sb4_settings::Upscaler::Fsr => ffx::Ffx::load(&program).map(|ffx| Backend::Fsr(std::sync::Arc::new(ffx))),
+            sb4_settings::Upscaler::Fsr => ffx::Ffx::load(&program, ffx::Generation::Three).map(|ffx| Backend::Fsr(std::sync::Arc::new(ffx))),
+            sb4_settings::Upscaler::Fsr4 => ffx::Ffx::load(&program, ffx::Generation::Four).map(|ffx| Backend::Fsr(std::sync::Arc::new(ffx))),
             sb4_settings::Upscaler::Xess => xess::Xess::load(&program).map(Backend::Xess),
             _ => dlss::Dlss::load(&program, dlss_generation).map(|d| Backend::Dlss(std::rc::Rc::new(d))),
         };
@@ -97,7 +104,7 @@ impl Backend {
             Ok(backend) => Some(backend),
             // AMD's library there but not loading (on Linux a C++ runtime or driver it lacks, say):
             // FSR is the game's own passes then, as where there is none.
-            Err(e) if upscaler == sb4_settings::Upscaler::Fsr => {
+            Err(e) if fsr => {
                 eprintln!("[render] {}: {e}: the game's own passes instead", upscaler.label());
                 Some(Backend::OwnFsr)
             }
@@ -111,6 +118,7 @@ impl Backend {
     pub(crate) fn label(&self) -> &'static str {
         match self {
             Backend::Stretch => "stretch (development aid)",
+            Backend::Fsr(_) if self.network() => "AMD FSR 4",
             Backend::Fsr(_) => "AMD FSR 3.1",
             Backend::OwnFsr => "AMD FSR 3.1 (the port's own passes)",
             Backend::Xess(_) => "Intel XeSS",
@@ -123,11 +131,26 @@ impl Backend {
     pub(crate) fn short(&self) -> &'static str {
         match self {
             Backend::Stretch => "Stretch",
+            Backend::Fsr(_) if self.network() => "FSR 4",
             // (The game's own passes are FSR 3.1 too: the long label tells them apart.)
             Backend::Fsr(_) | Backend::OwnFsr => "FSR 3.1",
             Backend::Xess(_) => "XeSS",
             Backend::Dlss(_) => "DLSS",
             Backend::MetalFx => "MetalFX",
+        }
+    }
+
+    /// The upscaler is FSR 4: a network, which takes the card several times as long as FSR 3.1
+    /// (2.4 ms a picture against 0.6 on a Radeon RX 7900 XT, 2283x898 to 3424x1346).
+    pub(crate) fn network(&self) -> bool {
+        matches!(self, Backend::Fsr(ffx) if ffx.generation() == ffx::Generation::Four)
+    }
+
+    /// FSR 4 is asked for and is not what runs: `None` where that is not known yet, or nothing asks for it.
+    pub(crate) fn lacks_four(&self) -> Option<bool> {
+        match self {
+            Backend::Fsr(ffx) => ffx.lacks_four(),
+            _ => None,
         }
     }
 
@@ -144,14 +167,14 @@ impl Backend {
     /// With FSR, starts making its upscaler for pictures drawn at `input` and shown at `output`
     /// on a thread of its own: it takes more than a second, which the game's first picture would
     /// otherwise wait for (see [`Warming`]).
-    pub(crate) fn warm_up(&self, gpu: &Gpu, input: vk::Extent2D, output: vk::Extent2D, debug: bool) -> Option<Warming> {
+    pub(crate) fn warm_up(&self, gpu: &Gpu, input: vk::Extent2D, output: vk::Extent2D, debug: bool, hdr: bool) -> Option<Warming> {
         let Backend::Fsr(ffx) = self else { return None };
         let (maker, instance, device, physical) = (ffx.clone(), gpu.instance.clone(), gpu.device.handle(), gpu.physical);
         let made = std::thread::Builder::new()
             .name("fsr-start".into())
-            .spawn(move || maker.upscaler(&instance, device, physical, input, output, debug))
+            .spawn(move || maker.upscaler(&instance, device, physical, input, output, debug, hdr))
             .ok()?;
-        Some(Warming { sizes: (input, output), ffx: ffx.clone(), made: Some(made) })
+        Some(Warming { sizes: (input, output), hdr, ffx: ffx.clone(), made: Made::Making(made) })
     }
 
     /// Shuts the kit down for good, where it has to be before the device goes (Streamline,
@@ -382,14 +405,34 @@ struct Given<'a> {
 /// made drops its device next, which AMD's program would still be at work on.
 pub(crate) struct Warming {
     sizes: (vk::Extent2D, vk::Extent2D),
+    /// Made for an HDR picture (FSR 4 is given those another way).
+    hdr: bool,
     ffx: std::sync::Arc<ffx::Ffx>,
-    made: Option<std::thread::JoinHandle<Result<ffx::Context, String>>>,
+    made: Made,
+}
+
+/// The upscaler made ahead: on its way, or here (`None` where its thread failed, or it was taken).
+enum Made {
+    Making(std::thread::JoinHandle<Result<ffx::Context, String>>),
+    Here(Option<Result<ffx::Context, String>>),
 }
 
 impl Warming {
-    /// What the thread made, once it is done.
+    /// Waits for it, if it is still on its way: which FSR runs is known from then on.
+    fn settle(&mut self) {
+        self.made = match std::mem::replace(&mut self.made, Made::Here(None)) {
+            Made::Making(making) => Made::Here(making.join().ok()),
+            here => here,
+        };
+    }
+
+    /// It, waited for: whoever takes it lets go of it.
     fn context(&mut self) -> Option<ffx::Context> {
-        self.made.take()?.join().ok()?.ok()
+        self.settle();
+        match &mut self.made {
+            Made::Here(made) => made.take()?.ok(),
+            Made::Making(_) => None,
+        }
     }
 }
 
@@ -443,6 +486,14 @@ pub(crate) struct Upscale {
     planned: u32,
     /// What a kit writes, where it cannot write the output itself (another format).
     kit_output: Option<Image>,
+    /// FSR 4 on an HDR picture: the picture as linear light, which it is given, and the passes
+    /// that make it and bring the kit's picture back (see [`crate::linear`]).
+    linear: Option<Image>,
+    linear_pass: Option<LinearPass>,
+    /// FSR 4: what stands still in its picture is kept from flickering (see [`crate::steady`]); and
+    /// that could not be made, so it is not tried again.
+    steady: Option<Steady>,
+    steady_failed: bool,
     /// FSR's exposure: 1, as it takes it without one (but says so each picture when checking).
     exposure: Option<Image>,
     exposure_set: std::cell::Cell<bool>,
@@ -506,6 +557,11 @@ impl Upscale {
             every: std::env::var("SB4_UPSCALE_EVERY").ok().and_then(|v| v.trim().parse().ok()).filter(|&n| n > 0),
             planned: 0,
             kit_output: None,
+            linear: None,
+            linear_pass: None,
+            steady: None,
+            // (Development aid: `SB4_FSR4_STEADY=0` shows the network's picture as it is.)
+            steady_failed: std::env::var("SB4_FSR4_STEADY").as_deref() == Ok("0"),
             exposure: None,
             exposure_set: std::cell::Cell::new(false),
             engine: None,
@@ -702,7 +758,7 @@ impl Upscale {
         let Some(output) = &self.output else { return Err("no picture to move on".into()) };
         if self.between.as_ref().is_none_or(|pass| pass.format != output.format) {
             if let Some(old) = self.between.take() {
-                let _ = unsafe { gpu.device.device_wait_idle() };
+                let _ = gpu.wait_idle();
                 old.destroy(&gpu.device);
             }
             self.between = Some(MovedPass::new(&gpu.device, gpu.pipeline_cache(), output.format)?);
@@ -886,6 +942,7 @@ impl Upscale {
         self.waits = !settled;
         self.active = !matches!(self.backend, Backend::Stretch) && !larger && settled && self.unfit != Some(sizes);
         let kit = self.uses_kit();
+        let hdr = job.signal < 1.0;
         if job.guides.is_some() && self.sky_albedo.is_none() {
             // (Without it, the sky is given as before: white, all of its colour light.)
             match SkyAlbedoPass::new(&gpu.device, gpu.pipeline_cache()) {
@@ -933,12 +990,20 @@ impl Upscale {
         // (MetalFX writes the picture's own format: what it writes is shown as it is, as the
         // picture's commands after it run apart from those before.)
         let out_format = if matches!(self.backend, Backend::MetalFx) { color_format } else { kit_format(color_format) };
-        let direct = !kit || out_format == color_format;
+        // (Asked for on a card that has none, FSR 4 is FSR 3.1: known before anything is made for it, or
+        // all of it was made twice, a second and more at the start.)
+        if kit && let Some(warming) = &mut self.warming {
+            warming.settle();
+        }
+        // (FSR 4's goes into an image of its own always: the steadying pass reads it, and what that
+        // makes is copied over.)
+        let steadied = kit && self.backend.network() && !self.steady_failed;
+        let direct = !kit || (out_format == color_format && !steadied);
         if self.output.as_ref().is_none_or(|o| o.extent != job.output || o.format != color_format)
             || (kit && direct != self.kit_output.is_none())
         {
             // (Also while the picture is only stretched: a kit may take over at this size.)
-            let written_by_a_kit = !matches!(self.backend, Backend::Stretch) && out_format == color_format;
+            let written_by_a_kit = !matches!(self.backend, Backend::Stretch) && out_format == color_format && !steadied;
             let storage = if written_by_a_kit && gpu.format_has(color_format, vk::FormatFeatureFlags::STORAGE_IMAGE) { U::STORAGE } else { U::empty() };
             if kit && direct && !gpu.format_has(color_format, vk::FormatFeatureFlags::STORAGE_IMAGE) {
                 return Err(format!("this graphics card cannot write {color_format:?} pictures from compute shaders"));
@@ -975,12 +1040,12 @@ impl Upscale {
         let reconstructs = matches!(&self.backend, Backend::Dlss(dlss) if dlss.has_ray_reconstruction());
         let denoise = (job.guides.is_some() || self.wants_denoise && reconstructs) && !self.denoise_failed;
         if kit && (remade || self.engine.is_none() || denoise != self.denoising) {
-            let mut started = self.start_engine(gpu, alloc, self.kit_input, job.output, denoise);
+            let mut started = self.start_engine(gpu, alloc, self.kit_input, job.output, denoise, hdr);
             if let (true, Err(e)) = (denoise, &started) {
                 // DLSS's upscaler instead, and the game's own denoiser from the next picture.
                 eprintln!("[render] DLSS Ray Reconstruction: {e}: the game's own denoiser instead");
                 self.denoise_failed = true;
-                started = self.start_engine(gpu, alloc, self.kit_input, job.output, false);
+                started = self.start_engine(gpu, alloc, self.kit_input, job.output, false, hdr);
             }
             self.denoising = denoise && started.is_ok() && !self.denoise_failed;
             if let Err(e) = started {
@@ -992,12 +1057,38 @@ impl Upscale {
             }
             self.engine_sizes = Some(sizes);
         }
+        if steadied {
+            let made = match &mut self.steady {
+                Some(steady) => steady.fit(gpu, alloc, job.output, garbage),
+                None => Steady::new(&gpu.device, gpu.pipeline_cache()).and_then(|steady| self.steady.insert(steady).fit(gpu, alloc, job.output, garbage)),
+            };
+            if let Err(e) = made {
+                eprintln!("[render] {e}: FSR 4's picture is shown as it is");
+                self.steady_failed = true;
+            }
+        }
+        // FSR 4 on an HDR picture is given linear light: an image of the size it takes, made with
+        // the passes that fill it and bring its picture back.
+        let linear = kit && matches!(&self.engine, Some(Engine::Fsr(context)) if context.linear);
+        if linear && self.linear_pass.is_none() {
+            match LinearPass::new(&gpu.device, gpu.pipeline_cache()) {
+                Ok(pass) => self.linear_pass = Some(pass),
+                Err(e) => eprintln!("[render] FSR 4's linear light pass: {e}"),
+            }
+        }
+        let size = self.kit_input;
+        if !linear || self.linear.as_ref().is_some_and(|image| image.extent != size) {
+            garbage.extend(self.linear.take());
+        }
+        if linear && self.linear.is_none() {
+            self.linear = Some(gpu.create_image(alloc, vk::Format::R16G16B16A16_SFLOAT, size, 1, U::STORAGE | U::SAMPLED, vk::ImageAspectFlags::COLOR)?);
+        }
         Ok(())
     }
 
     /// Makes (or readies again) the kit's upscaler for pictures drawn at `input` and shown at
     /// `output`, denoising them too where `denoise` (DLSS's only).
-    fn start_engine(&mut self, gpu: &Gpu, alloc: &mut Allocator, input: vk::Extent2D, output: vk::Extent2D, denoise: bool) -> Result<(), String> {
+    fn start_engine(&mut self, gpu: &Gpu, alloc: &mut Allocator, input: vk::Extent2D, output: vk::Extent2D, denoise: bool, hdr: bool) -> Result<(), String> {
         let physical = gpu.physical;
         let device = gpu.device.handle();
         let started = std::time::Instant::now();
@@ -1023,10 +1114,10 @@ impl Upscale {
             }
             Backend::Fsr(ffx) => {
                 // The one made ahead, if it is for these sizes (else let go of).
-                let ahead = self.warming.take().filter(|warming| warming.sizes == (input, output)).and_then(|mut warming| warming.context());
+                let ahead = self.warming.take().filter(|warming| warming.sizes == (input, output) && warming.hdr == hdr).and_then(|mut warming| warming.context());
                 let context = match ahead {
                     Some(context) => context,
-                    None => ffx.upscaler(&gpu.instance, device, physical, input, output, self.debug)?,
+                    None => ffx.upscaler(&gpu.instance, device, physical, input, output, self.debug, hdr)?,
                 };
                 self.engine = Some(Engine::Fsr(context));
                 Ok(())
@@ -1214,6 +1305,17 @@ impl Upscale {
                 // The render target's own images as they were; the copies of the motion vectors
                 // and mask ready to be copied from, for `motion_inputs`.
                 let made = self.kit_output.as_ref().unwrap_or(output);
+                let network = self.backend.network() && !self.steady_failed;
+                let steadied = match (&mut self.steady, &self.kit_output) {
+                    (Some(steady), Some(kit_output)) if network => {
+                        let read = (vk::ImageLayout::GENERAL, vk::PipelineStageFlags2::COMPUTE_SHADER, vk::AccessFlags2::SHADER_READ);
+                        barrier(d, cmd, kit_output.image, color, Self::KIT_WRITE, read);
+                        // (The kit is given the region drawn from its corner on, copied where it is not there.)
+                        let drawn = Drawn { motion: given[2].image, mask: given[3].image, at: vk::Offset2D::default(), size: self.kit_input };
+                        steady.record(gpu, cmd, kit_output, &drawn, 1.0 / job.signal, job.reset)
+                    }
+                    _ => None,
+                };
                 let mut after = vec![(made.image, color, Self::KIT_WRITE, src_read)];
                 for (n, (_, aspect, held, copy)) in targets.iter().enumerate() {
                     match copy {
@@ -1223,12 +1325,15 @@ impl Upscale {
                     }
                 }
                 barriers(d, cmd, &after);
-                if let Some(kit_output) = &self.kit_output {
+                if let Some(kit_output) = steadied.or(self.kit_output.as_ref()) {
                     // Into the output's format, at its size.
                     stretch(kit_output, vk::Offset2D::default(), job.output, vk::Filter::NEAREST);
                 }
             }
             Err(e) => {
+                if let Some(steady) = &mut self.steady {
+                    steady.forget();
+                }
                 if !e.is_empty() && self.denoising {
                     // DLSS's upscaler from the next picture, with the game's own denoiser.
                     eprintln!("[render] DLSS Ray Reconstruction: {e}: stretched this once, the game's own denoiser from now on");
@@ -1296,10 +1401,25 @@ impl Upscale {
         let ran = match (backend, engine) {
             (Backend::Fsr(ffx), Engine::Fsr(context)) => {
                 let image = |i: &Image| ffx::Image { image: i.image, format: i.format, extent: i.extent };
+                // FSR 4 on an HDR picture is given it as linear light, made from the signal.
+                let converted = match (&self.linear, &self.linear_pass) {
+                    (Some(linear), Some(pass)) if context.linear => {
+                        let general = (vk::ImageLayout::GENERAL, vk::PipelineStageFlags2::COMPUTE_SHADER, vk::AccessFlags2::SHADER_WRITE);
+                        let none = (vk::ImageLayout::UNDEFINED, vk::PipelineStageFlags2::ALL_COMMANDS, vk::AccessFlags2::NONE);
+                        barrier(d, cmd, linear.image, color, none, general);
+                        // (The colour starts at the copy's corner, or where the region does.)
+                        let at = if self.inputs[0].is_some() { vk::Offset2D::default() } else { job.src.offset };
+                        pass.encode(gpu, cmd, in_color, at, linear, self.kit_input);
+                        barrier(d, cmd, linear.image, color, general, Self::KIT_READ);
+                        Some(linear)
+                    }
+                    _ if context.linear => return Err("the linear light pass is not made".into()),
+                    _ => None,
+                };
                 let frame = ffx::Frame {
                     render: self.kit_input,
                     exposure: self.exposure.as_ref().map(image),
-                    color: image(in_color),
+                    color: image(converted.unwrap_or(in_color)),
                     depth: image(in_depth),
                     motion: image(in_motion),
                     reactive: image(in_reactive),
@@ -1309,7 +1429,11 @@ impl Upscale {
                     reset: job.reset,
                     camera: job.camera.unwrap_or(SOME_CAMERA),
                 };
-                ffx.dispatch(context, cmd, &frame)
+                let ran = ffx.dispatch(context, cmd, &frame);
+                if let (Ok(()), Some(pass), true) = (&ran, &self.linear_pass, converted.is_some()) {
+                    pass.decode(gpu, cmd, target, job.output);
+                }
+                ran
             }
             (Backend::OwnFsr, Engine::Own(context)) => match &self.own {
                 Some(passes) => {
@@ -1425,7 +1549,13 @@ impl Upscale {
         if let Some(pass) = self.sky_albedo.take() {
             pass.destroy(&gpu.device);
         }
-        let images = std::mem::take(&mut self.inputs).into_iter().flatten().chain(self.output.take()).chain(self.moved.take()).chain(self.kept_depth.take()).chain(self.kept_color.take()).chain(self.kept_mask.take()).chain(self.kit_output.take()).chain(self.exposure.take());
+        if let Some(pass) = self.linear_pass.take() {
+            pass.destroy(&gpu.device);
+        }
+        if let Some(steady) = self.steady.take() {
+            steady.destroy(gpu, alloc);
+        }
+        let images = std::mem::take(&mut self.inputs).into_iter().flatten().chain(self.output.take()).chain(self.moved.take()).chain(self.kept_depth.take()).chain(self.kept_color.take()).chain(self.kept_mask.take()).chain(self.kit_output.take()).chain(self.linear.take()).chain(self.exposure.take());
         for image in images {
             gpu.destroy_image(alloc, &image);
         }

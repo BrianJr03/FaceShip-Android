@@ -263,7 +263,7 @@ impl Fsr {
     /// Frame generation through the FidelityFX loader at `loader` (with the validation layer,
     /// `debug`: FidelityFX checks what it is given and says).
     fn load(loader: &std::path::Path, debug: bool) -> Result<Fsr, String> {
-        let ffx = Arc::new(Ffx::load(loader)?);
+        let ffx = Arc::new(Ffx::load(loader, crate::kits::ffx::Generation::Three)?);
         eprintln!("[render] frame generation: AMD FSR 3");
         Ok(Fsr { ffx, made: None, generator: None, frame_id: 0, failed: false, debug, prepared: false, last_shown: None })
     }

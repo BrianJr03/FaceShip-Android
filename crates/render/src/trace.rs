@@ -92,12 +92,20 @@ fn compile(
         (shader, c"cs_layer", layout, false),
         (shader, c"cs_material", layout, false),
         (shader, c"cs_material_end", layout, false),
+        (shader, c"cs_layer_pick", layout, false),
+        (shader, c"cs_layer_fix", layout, false),
     ];
     if with_guides {
         entries.push((shader, c"cs_direct", layout, false));
     }
     if let Some(b) = shader_b {
-        entries.extend([(b, c"cs_direct", layout, true), (b, c"cs_bounce", layout, false), (b, c"cs_layer", layout, false)]);
+        entries.extend([
+            (b, c"cs_direct", layout, true),
+            (b, c"cs_bounce", layout, false),
+            (b, c"cs_layer", layout, false),
+            (b, c"cs_layer_pick", layout, false),
+            (b, c"cs_layer_fix", layout, false),
+        ]);
     }
     // Each pipeline is made in a thread of its own: the driver compiles those of one call one
     // after another (on a cold cache, the first start after an update, all six took 8.4 s: the
@@ -348,9 +356,22 @@ pub const GLOWS: usize = 4;
 pub const CUT_OFF: usize = 5;
 pub const PARTS: usize = 6;
 
-/// The layer seen through is traced for every this many pixels each way (uber.wgsl's
-/// `LAYER_STEP`, which says why it is every one; the raster pass gathers it from them).
-const LAYER_STEP: u32 = 1;
+/// The layer seen through is traced for every this many pixels each way (pathtrace.wgsl's
+/// `LAYER_STEP`, which says what is traced for the others), and then for those pixels where the
+/// traced ones round them disagree.
+const LAYER_STEP: u32 = 2;
+
+/// Where `layer_work` (pathtrace.wgsl) is in the buffer of what each pixel met, after the pixels'
+/// records, and how many bytes it is: the pixels picked, the groups of the dispatch that traces
+/// them, eight words for each traced pixel, and a word for every other pixel at the most.
+const LAYER_ALIGN: u64 = 256;
+/// The words of `layer_work` before the traced pixels' results (pathtrace.wgsl's `LAYER_HEAD`).
+const LAYER_HEAD: u32 = 16;
+fn layer_work_at(width: u32, rows: u32) -> (u64, u64) {
+    let pixels = u64::from(width) * u64::from(rows);
+    let traced = u64::from(width.div_ceil(LAYER_STEP)) * u64::from(rows.div_ceil(LAYER_STEP));
+    ((pixels * MET_BYTES).next_multiple_of(LAYER_ALIGN), (u64::from(LAYER_HEAD) + traced * 8 + pixels) * 4)
+}
 
 /// What `cs_direct` keeps of each pixel's first surface (pathtrace.wgsl's `Met`).
 const MET_BYTES: u64 = 20;
@@ -782,10 +803,10 @@ pub struct Tracer {
     /// `cs_material`'s and `cs_material_end`'s: which of the scene's draws give light of their own.
     material_pipelines: [vk::Pipeline; 2],
     sky_pipeline: vk::Pipeline,
-    /// `cs_direct`'s, `cs_bounce`'s and `cs_layer`'s.
-    trace_pipelines: [vk::Pipeline; 3],
-    /// (Development aid: the second two, `SB4_PT_SHADER_B`'s, or null.)
-    trace_pipelines_b: [vk::Pipeline; 3],
+    /// `cs_direct`'s, `cs_bounce`'s, `cs_layer`'s, `cs_layer_pick`'s and `cs_layer_fix`'s.
+    trace_pipelines: [vk::Pipeline; 5],
+    /// (Development aid: the second five, `SB4_PT_SHADER_B`'s, or null.)
+    trace_pipelines_b: [vk::Pipeline; 5],
     /// The light's direct pipeline for DLSS Ray Reconstruction (where the card has it).
     guides_pipeline: vk::Pipeline,
     with_guides: bool,
@@ -850,6 +871,9 @@ pub struct Tracer {
     /// Development aid (`SB4_PT_EMITS`): `emits` as it was copied back at a frame, with each of
     /// that frame's records' flags and corners, said in the log once the copy is done.
     emits_said: Option<(HostBuffer, u64, Vec<(u32, u32)>)>,
+    /// Development aid (`SB4_PT_LAYER`): the head of `layer_work` as it was copied back at a frame,
+    /// with the number of pixels of the picture, said in the log once the copy is done.
+    layer_said: Option<(HostBuffer, u64, u32)>,
     /// It holds nothing yet: whatever was in its memory, which the first frame traced clears. (Its
     /// counts and averages go on from the picture before's: from numbers that are none, they
     /// stayed none.)
@@ -1055,6 +1079,7 @@ impl Tracer {
             binding(24, T::STORAGE_IMAGE, 1),
             binding(25, T::STORAGE_IMAGE, 1),
             binding(26, T::STORAGE_BUFFER, 1),
+            binding(27, T::STORAGE_BUFFER, 1),
         ];
         let partly = vk::DescriptorBindingFlags::PARTIALLY_BOUND;
         let flags = bindings.map(|b| if b.binding == 5 || b.binding == 6 { partly } else { vk::DescriptorBindingFlags::empty() });
@@ -1070,7 +1095,7 @@ impl Tracer {
         so_far.layouts.push(layout);
         let f = FRAMES_IN_FLIGHT as u32;
         let sizes = [
-            vk::DescriptorPoolSize { ty: T::STORAGE_BUFFER, descriptor_count: f * (8 + 2 * geometry) },
+            vk::DescriptorPoolSize { ty: T::STORAGE_BUFFER, descriptor_count: f * (9 + 2 * geometry) },
             vk::DescriptorPoolSize { ty: T::ACCELERATION_STRUCTURE_KHR, descriptor_count: f },
             vk::DescriptorPoolSize { ty: T::SAMPLED_IMAGE, descriptor_count: f * (TRACED_TEXTURES + 1) },
             vk::DescriptorPoolSize { ty: T::SAMPLER, descriptor_count: f * (TRACED_SAMPLERS + 1) },
@@ -1157,8 +1182,8 @@ impl Tracer {
             scene_pipeline: vk::Pipeline::null(),
             material_pipelines: [vk::Pipeline::null(); 2],
             sky_pipeline: vk::Pipeline::null(),
-            trace_pipelines: [vk::Pipeline::null(); 3],
-            trace_pipelines_b: [vk::Pipeline::null(); 3],
+            trace_pipelines: [vk::Pipeline::null(); 5],
+            trace_pipelines_b: [vk::Pipeline::null(); 5],
             guides_pipeline: vk::Pipeline::null(),
             with_guides: gpu.nvidia,
             denoise_set_layout,
@@ -1196,6 +1221,7 @@ impl Tracer {
             stand_in,
             openness,
             emits_said: None,
+            layer_said: None,
             openness_fresh: true,
             timer: Timer::new(gpu),
             sized: Default::default(),
@@ -1224,14 +1250,14 @@ impl Tracer {
         let made = compiling.join().map_err(|_| "path tracing: compiling stopped".to_string())??;
         [self.scene_pipeline, self.sky_pipeline, self.temporal_pipeline, self.filter_pipeline, self.finish_pipeline] =
             [made[0], made[1], made[4], made[5], made[6]];
-        self.trace_pipelines = [made[2], made[3], made[7]];
+        self.trace_pipelines = [made[2], made[3], made[7], made[10], made[11]];
         self.material_pipelines = [made[8], made[9]];
-        let more = 10 + usize::from(self.with_guides);
+        let more = 12 + usize::from(self.with_guides);
         if self.with_guides {
-            self.guides_pipeline = made[10];
+            self.guides_pipeline = made[12];
         }
-        if made.len() > more + 2 {
-            self.trace_pipelines_b = [made[more], made[more + 1], made[more + 2]];
+        if made.len() > more + 4 {
+            self.trace_pipelines_b = [made[more], made[more + 1], made[more + 2], made[more + 3], made[more + 4]];
         }
         Ok(())
     }
@@ -1398,7 +1424,9 @@ impl Tracer {
         let wide = vk::Extent2D { width: if size.width * 2 > gpu.limits.max_image_dimension2_d { size.width } else { size.width * 2 }, ..size };
         let [direct, around, specular, see_through, shade, highlight, guide0, guide1, motion, shown0, shown1] =
             self.images(gpu, alloc, [size, traced, traced, wide, size, size, size, size, size, size, size])?;
-        let met = match Buffer::new(gpu, u64::from(size.width) * u64::from(size.height) * MET_BYTES, vk::BufferUsageFlags::STORAGE_BUFFER) {
+        // (What each pixel met, then the layer seen through's list: see `layer_work_at`.)
+        let (layer_at, layer_bytes) = layer_work_at(size.width, size.height);
+        let met = match Buffer::new(gpu, layer_at + layer_bytes, vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::INDIRECT_BUFFER) {
             Ok(met) => met,
             Err(e) => {
                 for image in [direct, around, specular, see_through, shade, highlight, guide0, guide1, motion, shown0, shown1] {
@@ -1644,6 +1672,7 @@ impl Tracer {
             }
         }
         self.say_emits(gpu);
+        self.say_layer(gpu);
 
         // The parts' geometries: one a draw, its own triangles.
         // (Each list as long as it will be from the start.)
@@ -1840,7 +1869,10 @@ impl Tracer {
         let storage = |i: &Image| [vk::DescriptorImageInfo { sampler: vk::Sampler::null(), image_view: i.view, image_layout: vk::ImageLayout::GENERAL }];
         let direct_info = storage(&targets.direct);
         let around_info = storage(&targets.around);
-        let met_info = buffer(targets.met.buffer);
+        let met_buffer = targets.met.buffer;
+        let met_info = buffer(met_buffer);
+        let (layer_at, layer_bytes) = layer_work_at(targets.extent.width.max(1), targets.rows.max(1));
+        let layer_info = [vk::DescriptorBufferInfo { buffer: targets.met.buffer, offset: layer_at, range: layer_bytes }];
         let openness_info = buffer(self.openness.buffer);
         let specular_info = storage(&targets.specular);
         let see_through_info = storage(&targets.see_through);
@@ -1882,6 +1914,7 @@ impl Tracer {
             write(24, T::STORAGE_IMAGE).image_info(&shade_info),
             write(25, T::STORAGE_IMAGE).image_info(&highlight_info),
             write(26, T::STORAGE_BUFFER).buffer_info(&gathered_info),
+            write(27, T::STORAGE_BUFFER).buffer_info(&layer_info),
         ];
         let mut tlas_desc = write(2, T::ACCELERATION_STRUCTURE_KHR).push_next(&mut tlas_write);
         tlas_desc.descriptor_count = 1;
@@ -2017,6 +2050,13 @@ impl Tracer {
             .src_access_mask(vk::AccessFlags2::SHADER_WRITE)
             .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
             .dst_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE);
+        // (The groups of the dispatch that traces the layer again are read from the buffer the
+        // picking wrote.)
+        let picked_to_fix = vk::MemoryBarrier2::default()
+            .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
+            .src_access_mask(vk::AccessFlags2::SHADER_WRITE)
+            .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::DRAW_INDIRECT)
+            .dst_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::INDIRECT_COMMAND_READ);
         let memory_barrier = |b: vk::MemoryBarrier2| unsafe { d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().memory_barriers(&[b])) };
 
         let mut timer = self.timer.take();
@@ -2097,7 +2137,7 @@ impl Tracer {
             mark(5);
             // (The layer seen through, for one pixel in every `LAYER_STEP` by as many, after the
             // pixels' first surfaces, whose distance it looks up to.)
-            let [mut direct, bounce, layer] = pipelines;
+            let [mut direct, bounce, layer, pick, fix] = pipelines;
             if options.guides && self.guides_pipeline != vk::Pipeline::null() {
                 direct = self.guides_pipeline;
             }
@@ -2105,6 +2145,18 @@ impl Tracer {
                 if n != 1 || scene.parts[SEE_THROUGH] > 0 {
                     d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, pipeline);
                     d.cmd_dispatch(cmd, extent.width.div_ceil(8 * rate), rows.div_ceil(8 * rate), 1);
+                    if n == 1 {
+                        // The pixels between the traced ones where those round them disagree
+                        // are picked, then traced, in groups of threads that are all of such
+                        // pixels (see `cs_layer`). The number of groups is what the picking
+                        // found.
+                        memory_barrier(compute_to_compute);
+                        d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, pick);
+                        d.cmd_dispatch(cmd, extent.width.div_ceil(8 * rate), rows.div_ceil(8 * rate), 1);
+                        memory_barrier(picked_to_fix);
+                        d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, fix);
+                        d.cmd_dispatch_indirect(cmd, met_buffer, layer_at + 4);
+                    }
                     // (The layer and the light from around read the same, write different
                     // pictures, and wait for each other for nothing: the barrier after the
                     // second serves both.)
@@ -2116,6 +2168,7 @@ impl Tracer {
             }
         }
         self.copy_emits(gpu, cmd, scene);
+        self.copy_layer(gpu, cmd, met_buffer, layer_at, extent.width * rows);
 
         // Denoised over time and space (or shown as traced).
         self.timer = timer;
@@ -2134,6 +2187,46 @@ impl Tracer {
         self.between = options.between && !options.denoise;
         self.last = options.denoise || self.between;
         Ok(())
+    }
+
+    /// Development aid (`SB4_PT_LAYER`): every few seconds, copies the head of `layer_work` back (the
+    /// number of pixels `cs_layer_pick` picked, and the counts a shader of the aid's own keeps in
+    /// the words after), for [`Tracer::say_layer`] to say once the copy is done.
+    fn copy_layer(&mut self, gpu: &Gpu, cmd: vk::CommandBuffer, met: vk::Buffer, at: u64, pixels: u32) {
+        static WANTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !*WANTED.get_or_init(|| std::env::var_os("SB4_PT_LAYER").is_some()) || self.frame % 300 != 150 || self.layer_said.is_some() {
+            return;
+        }
+        let Ok(host) = gpu.create_host_buffer(1 << 12, vk::BufferUsageFlags::TRANSFER_DST) else { return };
+        let to_copy = vk::MemoryBarrier2::default()
+            .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
+            .src_access_mask(vk::AccessFlags2::SHADER_WRITE)
+            .dst_stage_mask(vk::PipelineStageFlags2::ALL_TRANSFER)
+            .dst_access_mask(vk::AccessFlags2::TRANSFER_READ);
+        unsafe {
+            gpu.device.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().memory_barriers(&[to_copy]));
+            gpu.device.cmd_copy_buffer(cmd, met, host.buffer, &[vk::BufferCopy { src_offset: at, dst_offset: 0, size: u64::from(LAYER_HEAD) * 4 }]);
+        }
+        self.layer_said = Some((host, self.frame, pixels));
+    }
+
+    /// Says what [`Tracer::copy_layer`] copied, once the frame it was copied in is done.
+    fn say_layer(&mut self, gpu: &Gpu) {
+        if self.layer_said.as_ref().is_none_or(|(_, at, _)| self.frame < at + FRAMES_IN_FLIGHT as u64 + 2) {
+            return;
+        }
+        let Some((mut host, at, pixels)) = self.layer_said.take() else { return };
+        let bytes = host.read(LAYER_HEAD as usize * 4).to_vec();
+        let words: Vec<u32> = bytes.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+        let traced = u64::from(pixels.div_ceil(LAYER_STEP * LAYER_STEP));
+        eprintln!(
+            "[trace] frame {at}: the layer traced again for {} of {} pixels (of {} not traced first); counts of the aid's shader: {:?}",
+            words[0],
+            pixels,
+            u64::from(pixels) - traced,
+            &words[4..]
+        );
+        gpu.destroy_host_buffer(&mut host);
     }
 
     /// Development aid (`SB4_PT_EMITS`): every few seconds, copies what `cs_material` told of this
@@ -2340,7 +2433,7 @@ impl Tracer {
                 d.destroy_query_pool(t.pool, None);
             }
         }
-        for mut b in self.records.iter_mut().filter_map(Option::take).chain(self.emits_said.take().map(|said| said.0)) {
+        for mut b in self.records.iter_mut().filter_map(Option::take).chain(self.emits_said.take().map(|said| said.0)).chain(self.layer_said.take().map(|said| said.0)) {
             gpu.destroy_host_buffer(&mut b);
         }
         for b in self.instances.iter_mut().filter_map(Option::take).chain(self.corners.take()).chain(self.made.take()).chain(self.emits.take()).chain(self.gathered.take()).chain(self.scratch.take()) {
@@ -2405,6 +2498,27 @@ mod tests {
                 assert!((there[0] - found[0]).abs() < 1e-4 && (there[1] - found[1]).abs() < 1e-4, "{there:?} {found:?}");
             }
         }
+    }
+
+    /// The layer seen through is traced for some of the pixels and again for others (pathtrace.wgsl's
+    /// `cs_layer`, `cs_layer_pick`, `cs_layer_fix`), which keep their lists after the pixels' records
+    /// in one buffer: the list has room for every pixel the layer is not traced for first, the part
+    /// starts where a storage buffer's offset may, and the shader says the same numbers.
+    #[test]
+    fn the_layers_list_has_room_for_every_pixel_it_may_pick() {
+        for (width, rows) in [(2283u32, 898u32), (1920, 1080), (1, 1), (7, 5), (640, 481)] {
+            let (at, bytes) = layer_work_at(width, rows);
+            assert_eq!(at % 256, 0);
+            assert!(at >= u64::from(width) * u64::from(rows) * MET_BYTES);
+            let traced = u64::from(width.div_ceil(LAYER_STEP)) * u64::from(rows.div_ceil(LAYER_STEP));
+            let words = bytes / 4;
+            let others = u64::from(width) * u64::from(rows) - traced;
+            // (The head, eight words for each traced pixel, then the list.)
+            assert!(words >= u64::from(LAYER_HEAD) + traced * 8 + others, "{width}x{rows}");
+        }
+        let source = include_str!("../shaders/pathtrace.wgsl");
+        assert!(source.contains(&format!("const LAYER_STEP: u32 = {LAYER_STEP}u;")));
+        assert!(source.contains(&format!("const LAYER_HEAD: u32 = {LAYER_HEAD}u;")) && source.contains("const LAYER_WORDS: u32 = 8u;"));
     }
 
     #[test]

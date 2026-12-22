@@ -11,6 +11,7 @@ extern crate sb4_runtime;
 mod anti_lag;
 mod entry_split;
 mod exact;
+mod fit;
 mod framegen;
 mod fsr3;
 mod gpu;
@@ -18,6 +19,7 @@ mod hd;
 mod hold;
 pub mod hdr;
 mod interpolate;
+mod linear;
 mod materials;
 #[cfg(target_os = "macos")]
 mod metalfx;
@@ -27,6 +29,7 @@ mod painter;
 mod pairer;
 #[cfg(windows)]
 mod placement;
+mod presenter;
 pub mod prompts;
 mod renderer;
 mod room;
@@ -35,6 +38,7 @@ mod sky_albedo;
 mod specialize;
 mod trace;
 mod stats;
+mod steady;
 #[cfg(windows)]
 mod titlebar;
 mod touch_controls;

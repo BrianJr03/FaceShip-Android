@@ -1644,6 +1644,13 @@ the card's memory (`Job::fill`) 1.0; copying the frame's vertices, indices and w
 - **Blended words are worked out once each** (`Remembering` in front of `Between::word`, kept by place for the picture); and what finds the
   scene reads the frame's own words for whether a model is mirrored (twelve words) and where it is (six, now three unless it is at the eye),
   once for a model's blocks: a model does not turn inside out between two game frames.
+- **A bone's turn is found once for the pair of frames** (`Pairing::turns`, `Job::turns`). A character's bone that turned by much between
+  two game frames is turned part of the way about its axis in each picture between (`Turn`); the axis is found by an iteration over the
+  matrix (twelve inverses of three by three), which was done again for each such bone in each picture between, for the motion words of
+  the picture shown before, and for each word asked for alone. Filling the blended words (`blend_us` in the frame log) took 0.26 ms a
+  picture in Big Tree and 0.17 in Jungle Glider, where Mario walks among creatures, against 0.10 and 0.085 on 17 December, which had no
+  turns; with the turns found once, 0.13 and 0.09. A picture now asks for `Turn::at` alone. (The log's `cpu_us` is not that work: it
+  includes the thread's waits for the card where the card is the limit. `blend_us` is the work.)
 - **What a set of textures shows is kept** (`units_cache`) until a picture begins, a copy of the framebuffer is made (it changes what a
   texture is), or the upscaler's bias is not the one it was made with (the interface's draws leave it off). What finds the scene takes
   the slots of a set's views and samplers once, and looks for a draw among those that reflect by a binary search (a scan of a thousand
@@ -1753,7 +1760,8 @@ HD pack, the same inputs: the build before the merge beside the merged one), put
   Every sheet as near as the one met is looked at now, in the order `before` has them: 58
   pixels, which is what two runs of one build differ by. (The 12 sheets were not it: 64 changed
   nothing.)
-- **The layer is traced for every pixel** (`LAYER_STEP` is 1, in uber.wgsl and trace.rs; the
+- **The layer is traced for every pixel** (superseded by the twenty-first pass: one pixel in four, and
+  again where the traced ones round a pixel disagree; `LAYER_STEP` is 1 in uber.wgsl and trace.rs; the
   branch has 2). For one pixel in four, the rows between the traced ones found no traced pixel
   of a surface seen edge-on (the pool's far shore: a dashed line of light) nor round what stands
   in the water: 432 pixels against the 58, for 0.11 ms less of the 2.44 ms a picture takes the
@@ -2499,6 +2507,173 @@ held up was mended by hand. Not all of it could be tried: see the end.
   it. Left as it was, for being worth less than its risk: disc reads on the game's own thread,
   and the interface and scene split worked out again for each picture.
 
+### Twenty-first pass (20 December 2026, night; merged on the 21st): FSR 4, how many pictures fit, and when they are shown
+
+On the Radeon RX 7900 XT of the eighth pass (3424x1346, FSR Quality, four bounces, HDR10, HD textures, uncapped on a 175 Hz
+screen), the card to itself. Main showed 60 pictures a second in Cosmic Cove's pool and Big Tree where the build of
+17 December had shown 174 and 138, and FSR 4 60 everywhere. Three things were in it.
+
+- **What a picture costs was measured with the card's clock down.** A Radeon lowers its clock as soon as it has time to
+  spare. In Starship Mario, with three pictures of each game frame shown, a traced one takes 8.0 ms and one between 1.4;
+  with one or two shown, up to 9.7 and 3.3. The rule for the pictures between (`Pace::keep_up`) gave them up where they did not fit
+  and had them back when four thirds of them would, at what they cost *then*: never. (The Mac's rule had met the same,
+  see `PROBE_SETTLE`.) With FSR and XeSS, and with no upscaler on any card but NVIDIA's (whose rule was found out on one, and
+  is as it was), the count of the pictures a game frame has time for (eleventh pass, `Renderer::shown_of_traced`) decides now,
+  by a rule of its own (`crate::fit`): as many as the screen shows to begin with, one fewer where they take most of the time
+  between game frames *and* the game's next frame waits already when one is taken up (that they take nearly all of it says
+  nothing: the clock goes down until they do), and one more *tried*, not reckoned, after a wait that grows from 1 s to 64 with
+  each try that does not hold, or at once when a traced picture costs a tenth less than when it was given up. FSR 4's pictures are counted
+  so with no path tracing as well: it is the network that costs then (60 pictures a second before). So there is
+  something between all and none too: 120 a second where three pictures do not fit and two do. `SB4_PT_LOG` says each change and why,
+  `SB4_PT_SHOWN=<n>` has it at n.
+- **Pictures came to the screen in clumps.** A traced picture is on the card for 8 to 12 ms and those between for 1.4 each, after
+  it: 175 pictures a second were 2 to 3 ms apart and then 13 to 15. The frame log hid it, as it had the times the drawing thread
+  was done; it has the card's now (`gpu_end_us`). A picture between is right for its time and was shown at another.
+  `crate::presenter` hands pictures over from a thread and a queue of their own, each as long after the one before as
+  the game frame's pictures are apart: a present on the game's queue would wait behind the next traced picture, which is on the card by
+  then. The first picture of a game frame is shown when it is done, as before, so nothing newer is held back; those between
+  move into the time the card needs for the next. When the pictures came up on the screen
+  (`SB4_PRESENT_SEEN=1`, by present wait; the hub):
+
+  | Time from one picture to the next (ms) | a tenth under | half under | nine tenths under | 99 of 100 under |
+  |---|---|---|---|---|
+  | as the card is done with them | 1.7 | 3.1 | 13.4 | 15.1 |
+  | by the presenter | 5.7 | 5.7 | 8.2 | 8.6 |
+
+  The swapchain has two images more for it, shared between two queue families (nothing to measure in what a picture costs). On AMD's cards on Windows,
+  where it was measured, without vsync, low latency, frame generation or a headset, and only while pictures go between
+  traced ones; `SB4_PRESENT_APART` is 0 to leave it out and 1 to have it elsewhere (Linux's Radeons have the queue it needs;
+  not run there).
+- **The tracer itself had become slower**: see *Twenty-first pass, the tracer*.
+
+- **Three pictures on their way at once** where the presenter shows them (`Renderer::in_flight`; two elsewhere, as before). With two, a
+  game frame's traced picture, which takes the drawing thread three milliseconds and more to record, was begun when all but one of
+  the frame before were done, and the card stood idle meanwhile: three pictures asked of Cosmic Cove's pool slowed the game to 56
+  frames a second with a tenth of the card's time to spare.
+
+What it came to: main and this branch one after the other in one hold of the card, 21 December, some 12 to 20 seconds of play each (the
+time between two pictures on the screen: half and 99 of 100 are under; main's are not measured there, its pictures come in clumps):
+
+| Place, upscaler | Pictures a second, main | now | On the screen (ms) | A traced picture (ms), main | now |
+|---|---|---|---|---|---|
+| Cosmic Cove's pool, FSR 3.1 | 60 | 175 | 5.7 and 6.5 | 13.8 | 10.6 |
+| Big Tree, FSR 3.1 | 59 | 154 | 5.7 and 8.8 | 12.6 | 12.1 |
+| Jungle Glider, FSR 3.1 | 72 | 175 | 5.7 and 6.6 | 13.7 | 12.9 |
+| Ancient Excavation, FSR 3.1 | 112 | 175 | 5.7 and 6.6 | 11.7 | 10.5 |
+| Bowser's gravity stage, FSR 3.1 | 107 | 126 | 5.7 and 11.0 | 9.3 | 7.8 |
+| Ghost Conveyor, FSR 3.1 | 160 | 174 | 5.7 and 7.9 | 8.4 | 7.3 |
+| Starship Mario, FSR 3.1 | 175 | 171 | 5.7 and 8.3 | 7.9 | 6.9 |
+| Starship Mario, FSR 4 | 124 | 175 | 5.7 and 6.6 | 11.3 | 10.0 |
+| Cosmic Cove's pool, FSR 4 | 54, the game at 54 | 128 | 8.2 and 11.4 | 18.0 | 13.2 |
+| Big Tree, FSR 4 | 55, the game at 55 | 99 | 8.2 and 10.5 | 16.9 | 14.5 |
+| Starship Mario, FSR 4, no path tracing | 60 | 175 | 5.7 and 6.3 | | |
+| Starship Mario, FSR 3.1, no path tracing | 592 | 642 | (uncapped) | | |
+
+The card's own speed varies by a fifth with what it did in the hours before (after eight hours of runs FSR 4 in the hub showed 94 to 127, not
+175), so only runs of one hold are compared. Tried and left out: where one traced picture alone takes longer than a game frame (the first two
+seconds of Big Tree, 18 to 23 ms: the game slows to 45 to 55 frames there, as on main), tracing every other one and making the other from
+it kept the game at 60, and showed doubled flowers and ragged smoke in every other picture of that fast pan.
+
+### Twenty-first pass, the pictures: 25 places beside the fast build's
+
+The same frames of 25 places from the build of 17 December and from main, side by side and looked at (FSR 3.1, SDR; six
+of them again with no path tracing and with no upscaler, four in HDR10; eight in motion). With no path tracing nothing
+had changed. Two faults came with "Path tracing shades a level's own surfaces" (c6d0ee3), which gives the scene's main
+light a part of at least `KEY_LEAST` in what the game does not light:
+
+- **A waterfall was a wall** (Cosmic Cove's pool): the sheet, turned from the sun, came out as an opaque grey-green slab at its
+  foot where it had been pale water. What flows (its draw's textures move over it) is not shaded by the main light now.
+- **A boulder all crinkles** (Yoshi Star Galaxy): on what the game does not light, half of the relief showed in the main light's part, which had been
+  small and is a third at least now, with a hard edge where the boulder's own shadow began. A fifth shows now (`Relief`).
+
+Left as they are, being how that change means to look: a level's walls turned from the light up to a fifth darker (Flower
+Highland's 144 to 116 of 255), the airship's deck and other metals glossy, lava's red on the blue louvres beside it.
+
+The finished build was looked at beside main once more in 22 places. With FSR 3.1 its pictures are main's (0.1 to 0.6 of 255 apart
+on average in the six places compared frame by frame, more only where the waterfall and the globes were put right). What FSR 3.1 tears is torn
+in main and in the build of 17 December as well, and not by FSR 4:
+
+- A waving flag (Bowser's banners in his gravity stage), its emblem a smear. The game moves its points itself, and motion vectors know
+  matrices alone (`clip_position_before`): the whole flag says that nothing moved, and is trusted.
+- What is seen through (the light bars of the glass sign on Starship Mario, where the sky is behind it): it writes no motion and leaves that
+  of what it lies on. Its own, where it covers half or more, would take a pass more for each such draw (as the interface has).
+
+Neither is done: each touches every level. (To compare FSR 3.1 with main's, look in the log for the version: a main that tells the kit the
+graphics card runs 4.1.2 under the name of 3.1, and looked better for it.)
+
+### Twenty-first pass, the tracer: the layer seen through, and the tracer's code
+
+The fast build of 17 December (branch `perf`, b715d73) took 9.5 to 9.7 ms of the card for a traced
+picture of Cosmic Cove's pool (RX 7900 XT, 3424x1346, FSR 3.1 Quality, the owner's settings, `place.sh`
+pool, the median of the traced pictures after game frame 3500); main took 14.3. Both were timed again
+in turns with this branch's, twice each, with one game program on the card (the programs counted every
+8 s, `runs/<name>/procs.txt`): the card's state had changed by then, old 12.0 and 12.1, main 15.6 and
+15.7, this branch 12.3 and 12.0 (the hub, Starship Mario: old 7.9 and 7.9, main 8.6 and 8.7, here 8.1; a
+first run 11.4 in which something else must have been on the card). So: **the same as the fast build
+(+0.0 to +0.3 ms), 3.4 ms under main; not the 9.5 ms asked for**, which the card was too slow to show in
+that hour, and which its first runs (old 9.5 against this branch's 10.1 to 10.6 before the last
+changes below) would put near 9.7 (not measured so). Two runs of one build differ by 0.1 to 0.3 ms; the per-pass lines
+of the trace timer (`SB4_TRACE_TIMER`) change with the place in the run and are compared only between
+ways of one run (`SB4_PT_CYCLE`).
+
+- **The layer seen through** (`cs_layer`, `cs_layer_pick`, `cs_layer_fix`; `layer_disagrees` in
+  pathtrace.wgsl; `traced_light` in uber.wgsl). `cs_layer` traces one pixel in four (`LAYER_STEP` 2) and
+  keeps each result (draw met, the sheet that shows a copy of the screen, whether anything, depth, light,
+  what it reflects, how far the pixel's first surface is: eight words) in `layer_work`, a part of the
+  pixels' buffer (`layer_work_at`). `cs_layer_pick` looks at each of the others with the two or four
+  traced pixels round it: they differ if the draws or sheets differ, if one found something and not the
+  other, if what they reflect or their light differs by more than 0.05 in any colour, if their depths
+  differ by more than half what the raster pass gathers over (3% and a half unit: the slope of a
+  surface seen edge-on), or if the pixel's own first surface lies within a gather's reach of the
+  layer's depth (the foam on the ground; whether it is in front is not told by the traced ones); where
+  none found anything, if a traced pixel's first surface is nearer than the pixel's own (they did not
+  look as far). Those pixels go into a list (one `atomicAdd` a group of 16 by 16, `atomicMax` on the
+  indirect dispatch's group count) and `cs_layer_fix` traces them in 64-thread groups, so that every
+  thread of a wave has a ray to trace. The raster pass gathers three by three round each pixel as
+  before; an untraced pixel has alpha 0 in the picture and takes what its reflection is from those
+  round it (a traced pixel that reflects nothing has alpha -1). In the pool `cs_layer_pick` picks 45 to
+  55 thousand pixels of 2.05 million (3%; the reasons by count: depth spread 40 to 75%, another draw or
+  sheet 30%, reflection 8%, the first surface within reach 8%, light under 1%): the layer goes from
+  3.5 to 1.6 ms (traced for every fourth pixel alone it was 0.85 to 0.9, the old build's 0.35 to 1.1).
+  Looked at beside main's, full size, in the pool from above and under water, its far shore, the foam,
+  the splash and the spray: no dashed light, no specks; but see below for what could be counted.
+- **The nearest-sheet rule stays** (every sheet in one place looked at, `LAYER_SAME_PLACE` 4): with
+  the rule cut to one sheet (side by side in one run, `SB4_PT_SHADER_B`) the layer was 1.73 ms against
+  1.74: the loop ends after the first call where the sheets are few. It costs nothing to keep.
+- **What the direct and bounce passes had gained was code, not work** (as the eleventh pass found for
+  registers: here lines of AMD's disassembly, `SB4_PT_STATS=<folder>`):
+
+  | | direct | bounce | layer |
+  |---|---|---|---|
+  | 17 Dec (b715d73) | 13.5k lines, 96 B scratch | 49k, 480 B | 44.5k, 144 B |
+  | main | 20.9k, 576 B | 85k, 1232 B | 64.8k, 384 B |
+  | now | 14.9k, 384 B | 59k, 928 B | 46k, ~370 B |
+
+  Every call of `light_through` puts its ray queries and texture stages in place (some 6,000 lines),
+  and `direct_light` had two (the second for Mario's shadow gone over to the game's), `light_along` two
+  calls of `given_light_by`, and `cs_bounce` called `glow_light` and `given_light` each with a shadow
+  ray of its own. They are one call each now, in a loop or a `Lighter` (`glow_light_to`,
+  `given_light_to`, `shadowed`), the same maths in the same order. Side by side in one run
+  (`SB4_PT_CYCLE=0,b0`, before in the `b` pipelines): direct 4.25 to 3.44, layer 1.54 to 1.39, bounce
+  1.97 to 1.47 ms (1.5 ms of the card).
+- **The materials** cost 0.28 ms now (direct 3.66 to 3.59, bounce 1.53 to 1.32 with them left out by
+  the new debug value 524288, in one run), of 0.77 in main: the same code size.
+- **Not found**: the shadow rays of what the camera sees took 1.1 ms of the pool's direct pass
+  (3.66 with, 2.54 with what is seen through left out of them, debug 64) and the same on the card's
+  slower days. A try that took the sheets that show a copy of the screen out of every ray but the layer's
+  (a part and a mask of their own) changed none of it (the water's sheets that shade are not those), and
+  was left out.
+- **Development aids**: `SB4_PT_LAYER=1` says every 300 pictures how many pixels were traced again
+  (words 4 to 15 of `layer_work` are for a shader's own counts, as the one that found the reasons
+  above); debug value 524288 leaves the materials out. The build's two tests: `the_layers_list_has_room_for_every_pixel_it_may_pick` (the buffer's sizes and offsets, and that the shader's constants
+  are trace.rs's).
+- **Not tested**: NVIDIA and Intel cards, Linux and macOS (the new passes use nothing of AMD's; a
+  workgroup's shared list, `atomicMax` and an indirect dispatch are plain Vulkan 1.3), HDR, FSR 4 with
+  it; pictures against main by pixel count: the game's frames are not the same in two runs (Mario's
+  pose, a Koopa, the splash differ by what the PC was doing: one build against itself, mean 0.09 to
+  0.11 of 255 and 48 to 70 pixels more than 24 off in the pool, this branch against main 0.12 to 0.21
+  and 47 to 330), so the edges were looked at in crops and not counted.
+
 ## Graphics API
 
 The PC build renders with **Vulkan only**: no Direct3D, OpenGL or Metal path, and no API choice
@@ -2832,7 +3007,15 @@ With no upscaler the default picture is drawn as before.
   pixels round a shown one, the last picture read there through a Catmull-Rom filter, and the colour
   kept near those drawn now, so what has changed is not a ghost; what has come into sight is told by
   the last picture's depth (eighth pass). That takes
-  0.05 ms or less. Motion vectors are from the kit's last picture then, not from the last one shown
+  0.05 ms or less (an RTX 5090 at 1080p; 0.23 ms for 3424x1346 on a Radeon RX 7900 XT, the card of the
+  hub's pictures between on 17 December). By 20 December the pass read twice as many places a pixel
+  (particles, what has changed since, the size then: 0.50 ms there, a fifth of the card's time of
+  every picture shown between), because it asked for all of them at every pixel. Now what each tells is
+  read only where it can matter (the particles' places where a particle is, the wide depth and the
+  slant where the depth is far enough off to be another thing, what has changed round it where the
+  colour is past those drawn): the same pictures, to the bit, and 0.30 ms (hub, path tracing off,
+  `SB4_UPSCALE_TIMER`; the card reads textures at about a fetch a clock, so the pass costs what it
+  fetches). Motion vectors are from the kit's last picture then, not from the last one shown
   (`Renderer::upscaled_last`), for its own next picture too, and a picture between has no jitter.
   Where each picture is far enough from the one before (a frame cap, vsync, interpolation off) the
   kit makes them all, as it does while frames are dumped; `SB4_UPSCALE_EVERY=<n>` has every nth
@@ -2882,8 +3065,62 @@ With no upscaler the default picture is drawn as before.
   pipeline made ahead of time for the blends that add by alpha, too (`has_motion_pass`).
 - **FSR's version**: FidelityFX takes the newest upscaler the card can run unless asked for
   another, which on recent Radeons is FSR 4, a network: 3.9 ms a picture on an RX 7900 XT (the game
-  fell from 663 to 178 frames a second). It is asked for 3.1 by name (`Ffx::versions`;
-  `SB4_FSR=<start of a version>` asks for another, `SB4_FSR_SET=<key>=<value>,...` sets its settings).
+  fell from 663 to 178 frames a second). `Upscaler::Fsr` asks for 3.1 by name (`Ffx::versions`) and
+  `Upscaler::Fsr4` for 4.x (see *FSR 4* below); `SB4_FSR=<start of a version>` asks for another whatever the
+  setting says, `SB4_FSR_SET=<key>=<value>,...` sets its settings.
+- **FSR 4** (`upscaler = "fsr4"`, "AMD FSR 4" in the lists; FSR 4.1.2 of FidelityFX SDK 2.4.0, Vulkan, Windows):
+  the same kit as FSR 3.1, nothing more to fetch. It was never offered because FidelityFX tells which
+  upscalers there are by the device it is asked about, and `QueryVersions.device` was left empty: the answer
+  had 3.1.6 and 2.3.4 and no 4.1.2 (`[render] FSR: FidelityFX has 4.1.2, 3.1.6, 2.3.4` in the log with the device; Linux's library, SDK
+  1.1.4, takes none and has one version). AMD names the Radeon RX 6000 series and newer; here it ran on an RX 7900 XT and on nothing else
+  (no other Radeon, and no Intel or NVIDIA card, where it is the fall back below). The launcher offers it with AMD's kit
+  and a Radeon RX 6000 or newer in the card names (`settings::may_run_fsr4`: of the processors' own graphics only those
+  AMD names, 880M, 890M and 8040S to 8060S, and not the RX 500 and 5000); the game's menu says the same by the names Vulkan gives. Where the card or its driver
+  has none, or the system (not Windows), the kit's FSR 3.1 runs: the log says "FSR 4 was asked for, and this graphics card or its driver has none"
+  and the page puts `FSR4_CARD_NOTE` under the row (`Renderer::lacks_fsr4`, `SettingsMenu::fsr4_falls_back`); with no kit at all the game's own
+  FSR 3.1 passes run (and `FSR4_MISSING_NOTE`). Chosen and not offered, FSR 4 stays what the file says, the row's list keeps it so that it can be put
+  back to Off, and the rows under it are FSR 3.1's (`Kits::stands_in`: render resolution list, no MSAA, sharpening, FSR 3 frame generation),
+  never "kit not fetched". `SB4_FSR=3.1` with `upscaler = "fsr4"` makes the fall back happen on a Radeon. The counter says "FSR 4  2283x898 to 3424x1346".
+  What it costs (3424x1346 window, RX 7900 XT, card to itself, `SB4_UPSCALE_TIMER`, median of the card's time for the upscaler, Big Tree Galaxy, path
+  tracing on, one run each, 20 December): Native 3.43 ms, Quality 3.26, Performance 2.96, Ultra performance 3.11, against FSR 3.1's 0.51 at Quality (2.7 ms more);
+  HDR10 3.33, scRGB 3.33, with FSR 3 frame generation 3.37.
+  It hardly follows the size drawn (1142x449 to 3424x1346 all between 3.0 and 3.5 ms), so the smaller steps save the tracer's time and
+  not the upscaler's. It is
+  the anti-aliasing, as FSR 3.1 is, and goes with FSR 3 frame generation. The kit's stamp text (`crates/kits`) still says
+  "FSR 3.1 upscaling and FSR 3 frame generation": it is compared word for word, and changing it would have every player fetch the 73 MB again.
+- **What FSR 4 is given, and its noise (20 December, evening)**. Checked against AMD's guide for SDK 2.4.0
+  (`ffx.rs`, `upscale.rs`), item by item:
+  - *Colour*: SDR is the console's gamma-coded picture, told as sRGB (`ENABLE_NON_LINEAR_COLORSPACE` at creation,
+    `NON_LINEAR_COLOR_SRGB` at each dispatch): true. HDR was not: the render target holds the signal divided by eight, which
+    FSR 4 was told was sRGB, so white arrived at a seventieth of its brightness and `ENABLE_HIGH_DYNAMIC_RANGE` was never
+    set. Now FSR 4 in HDR is given linear light (white 1, highlights up to 97, `Context::linear`) with the HDR flag and no
+    non-linear flags: a compute pass makes it from the render target's picture, another brings the kit's picture back to
+    the signal divided by eight in place (`linear.rs`, `shaders/linear.wgsl`), so the pictures between two of the kit's, the
+    interface and the present pass see what they saw. FSR 3.1, XeSS, DLSS, SDR and the stretch are untouched (they take
+    the gamma picture as it is); `SB4_FSR4_SRGB=1` gives FSR 4 the old input to compare. Exposure 1, pre-exposure 1, no auto
+    exposure, as before (a larger exposure on the old input did not help).
+  - *Depth* 0 near to 1 far with the camera's near, far and field of view out of the projection, motion in render-target
+    pixels from here to where it was, jitter as drawn with the picture's content shifted by it, phases ceil(8 n^2), mip bias
+    log2(render/display) - 1: as the guide says. The jitter's sign was tried both ways (wrong: a still hub picture changes
+    2.8 times as many pixels by over 4/255 and 8 times by over 8), a fixed frame time and a mip bias half a level coarser
+    changed nothing. Depth is not inverted: with near 10 and far 100000 the 32-bit float's step at 1000 units is 0.006
+    units, far finer than a surface needs, so it was left.
+  - *The mask* is given as FSR 3.1 has it. FSR 4 needs none; with none at all the pool's and the hub's pictures were the same to
+    three digits, so it is left (the pictures between two of the kit's still need it).
+  - *Measured* (3424x1346 Quality, path tracing on and off, 32 consecutive game frames of a still hub, per-pixel deviation over
+    the pixels the no-upscaler picture holds still): FSR 4 moves fine detail (the flower ring, the compass inlay, the far sea)
+    about six times as often over 4/255 as FSR 3.1 (0.66% against 0.11% of pixels with no tracer, 0.48% against 0.10% with it)
+    and is much closer to the native picture (mean difference 0.97 against 1.40 of 255); it is the detail's own variation under
+    jitter, not noise: no setting changed it. In motion (Mario running, the pool, Freezy Flake) the second difference between
+    consecutive pictures and the share of up-and-back pixels are those of FSR 3.1 within a tenth (see the track's results).
+    The pictures between two of the kit's are as sharp as the kit's own (Laplacian within 3%), so nothing pulses.
+  - *What stands still is steadied* (`steady.rs`, `shaders/steady.wgsl`): right as each picture is, that detail flickered to the
+    eye. Where nothing moves (under a third of a shown pixel, for the four drawn pixels round it), the mask trusts the pictures
+    before, and a pixel is within 14 of 255 of what it was, up to 0.85 of what it was is kept, less the more it changed; anywhere
+    else the network's picture is as it is, and what moves is never read from another place, which would blur it. From one
+    picture to the next, over the pixels of the still hub that hold still with no upscaler: 0.24 of 255 on average and 3.0 for the
+    hundredth that changes most before, 0.10 and 1.3 after (FSR 3.1: 0.15 and 1.2); as sharp as before, and no trails behind Mario
+    running or the gulls (looked at enlarged). `SB4_FSR4_STEADY=0` leaves it out.
 - **A window being dragged** has a new size each picture, and FSR takes 70 to 130 ms to be made for
   one: the picture is stretched until a size has stayed for 150 ms (`Upscale::settled`).
 - **Jitter**: Halton (2, 3) less half a pixel, ceil(8 × ratio²) pictures before it comes round
