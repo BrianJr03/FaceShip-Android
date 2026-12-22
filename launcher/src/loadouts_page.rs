@@ -354,8 +354,9 @@ impl State {
         self.mods.loadouts.last = Some(id.to_string());
         self.mods.status = match used.missing.as_slice() {
             [] => format!("{name} is in use: it plays from the game's next start."),
-            [one] => format!("{name} is in use. 1 of its mods is not installed, so it is off: {one}."),
-            many => format!("{name} is in use. {} of its mods are not installed, so they are off: {}.", many.len(), many.join(", ")),
+            // The loadout's row is lit as the one in use, so the foot's room goes to the mods left off.
+            [one] => format!("In use. Not installed, so left off: {one}."),
+            many => format!("In use. {} not installed, so left off: {}.", many.len(), many.join(", ")),
         };
     }
 

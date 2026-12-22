@@ -86,9 +86,11 @@ fn a_loadout_saved_brings_the_mods_back_after_they_change() {
     h.frame(vec![]);
     h.click(button("1", 0));
     assert_eq!(h.state.settings.game.mods, names(&["Alpha"]));
-    assert!(h.state.mods.status_text().contains("1 of its mods is not installed, so it is off: Beta"), "{}", h.state.mods.status_text());
+    assert_eq!(h.state.mods.status_text(), "In use. Not installed, so left off: Beta.");
     assert_eq!(h.state.settings.launcher.loadouts["1"].mods, names(&["Beta", "Alpha"]));
     assert!(texts(&mut h).iter().any(|t| t.contains("1 not installed")));
+    let french = |text: &str| sb4_look::words::say_in(sb4_settings::Language::French, text);
+    assert_eq!((french("1 not installed"), french("2 not installed")), ("1 non installé".to_string(), "2 non installés".to_string()));
 
     // Renamed by typing: the name as written; one another has is refused, and the box stays.
     h.click(Id::new("loadouts_save_new"));
@@ -194,4 +196,49 @@ fn loadouts_work_with_the_keys_alone() {
     h.key(Key::Enter);
     assert!(h.state.settings.launcher.loadouts.is_empty());
     assert_eq!(h.state.settings.game.mods, names(&["Alpha", "Beta"]), "the mods stay as they are");
+}
+
+/// A loadout with the longest name used with mods not installed: the foot names the mods left
+/// off in full, at each window and phone size, in each language. (A mod's name can be of any
+/// length: a list of long ones is cut in its middle, the count before it kept.)
+#[test]
+fn the_mods_left_off_are_named_in_full_in_the_foot() {
+    let Some(game_files) = extracted_game() else {
+        eprintln!("skipped: no extracted game in the checkout to measure the game's font with");
+        return;
+    };
+    let mut failing = Vec::new();
+    for phone in [false, true] {
+        sb4_look::ui::set_phone(phone);
+        let game = crate::assets::tests::build_test_game(&format!("loadouts-foot-{phone}"));
+        let mut h = Harness::with_look(game, load(&game_files, &ThemeOverrides::default()), false);
+        for name in ["Alpha", "Kaizo Mario Galaxy 2", "Beta"] {
+            mod_folder(&mut h, name);
+        }
+        h.state.screen = Screen::Mods;
+        h.state.mods.view = View::Loadouts;
+        h.frame(vec![]);
+        h.click(Id::new("loadouts_save_new"));
+        h.state.settings.launcher.loadouts.get_mut("1").unwrap().name = "W".repeat(crate::loadouts::NAME_MOST);
+        for (gone, said) in [(1, "In use. Not installed, so left off: Kaizo Mario Galaxy 2."), (2, "In use. 2 not installed, so left off: Kaizo Mario Galaxy 2, Beta.")] {
+            for name in ["Kaizo Mario Galaxy 2", "Beta"].iter().take(gone) {
+                let _ = std::fs::remove_dir_all(h.state.mods_dir().join(name));
+            }
+            // (Save to may come and go above the row: its place is read a frame later.)
+            h.frame(vec![]);
+            h.frame(vec![]);
+            h.click(button("1", 0));
+            assert_eq!(h.state.mods.status_text(), said);
+            for language in [sb4_settings::Language::English, sb4_settings::Language::French, sb4_settings::Language::Spanish] {
+                h.state.settings.play.language = language;
+                for &size in window_sizes() {
+                    let place = format!("{language:?}, {gone} left off{}", if phone { ", phone" } else { "" });
+                    failing.extend(watched(&mut h, size, &place).into_iter().filter(|f| !f.allowed));
+                }
+            }
+            h.state.settings.play.language = sb4_settings::Language::English;
+        }
+    }
+    sb4_look::ui::set_phone(false);
+    assert!(failing.is_empty(), "text not shown in full:\n{}", report(&failing));
 }
