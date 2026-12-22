@@ -4,6 +4,8 @@ All notable changes to FaceShip Android (the Android app in `android/`) are list
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-21
+
 ### Added
 - Touch controls are now a whole gamepad on screen: the left stick (still appearing under your thumb), a right stick, the D-pad, A, B, X, Y, LB, RB, LT, RT, Back, Start, and L3 and R3 (pressing a stick in). They're labeled the way the game's prompts name them, so the title screen's "Press A and RT" works: hold A and RT with two fingers at once. A tap on the picture still aims the Star Pointer and shoots.
 - Move, resize and hide the touch controls: Edit layout in Settings > Touch controls, or Touch controls on the pause screen while you play. Drag a control to move it, pinch it (or pick it and use Smaller and Larger) to resize it, and hide the ones you don't use, like L3 and R3. Controls stay on screen and clear of the edges you swipe from; ones that overlap another or the pause button are outlined so you can fix them. Reset to default puts them back, and Done (or Back) saves. A phone, an unfolded or larger screen and an upright window each keep their own layout, so a foldable has one for each screen. Your layouts are backed up with your settings.
